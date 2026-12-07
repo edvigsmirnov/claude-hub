@@ -36,7 +36,8 @@ Per part, with `<old>` the recorded commit:
    `git diff <old> HEAD -- <part path>`. Local change: `diff -ru <base part> <installed part>`.
 2. Files changed only in the hub: copy them. Changed only locally: keep them. Changed on both sides:
    `git merge-file <installed file> <base file> <hub file>`, then show each conflict to the user and resolve it
-   together. New parts: copy. Parts the hub removed: ask before deleting.
+   together. New parts: copy. Parts the hub removed: ask before deleting. Keep `tsconfig.json` and
+   `.claude-plugin/types/` in a plugin folder: Claude Code writes them when it loads a mod.
 3. Write the new commit into the record and check as in Install step 6.
 
 ## Remove `<item path>`

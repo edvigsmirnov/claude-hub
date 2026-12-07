@@ -2,3 +2,5 @@ __pycache__/
 .pytest_cache/
 .idea/
 .vscode/
+**/plugins/*/tsconfig.json
+**/plugins/*/.claude-plugin/types/
