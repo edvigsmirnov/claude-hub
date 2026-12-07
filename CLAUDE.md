@@ -62,6 +62,8 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
 
 - Check: `python3 tools/check-structure.py`. Tests: `python3 tools/run-tests.py`. GitLab CI runs both.
 - A new item starts from `tools/templates/README.md`.
+- An item README addresses the people who install and use the item: what they run and what they get. Audience and
+  style guidance for the model goes in the item's skill or action files, never in the README.
 - Commit messages: one line, `<type>: <subject>`, types `dev`, `feat`, `fix`, `misc`.
 - One commit per plugin (`<item>/plugins/<name>/` and its README lines), one per item's skill changes, one for
   hub-level files (`CLAUDE.md`, `.gitignore`, `tools/`); a README with hunks of several kinds is split by hunk.
