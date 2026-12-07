@@ -1,0 +1,40 @@
+---
+name: hey-improve
+description: Measure how Claude Code sessions on this machine went from their transcripts and propose fixes to rules, hooks and skills. Use for /hey-improve-my-workflow, "improve my workflow", "what slows my sessions down", "where do my sessions waste context".
+argument-hint: "[what you want to improve]"
+---
+
+# Workflow improvement
+
+## Actions
+
+The entry skills invoke this skill with an action as the first word of the arguments. Files named here are in
+`${CLAUDE_SKILL_DIR}`.
+
+| Action | Entry skill | Runs |
+|---|---|---|
+| `workflow [days] [project folder]` | `/hey-improve-my-workflow` | `actions/workflow.md`, read first |
+
+## Scripts
+
+The scripts read Claude Code transcripts in `<claude dir>/projects/*/*.jsonl`, where `<claude dir>` is
+`$CLAUDE_CONFIG_DIR` when set, else `~/.claude`. Run them as `python3 ${CLAUDE_SKILL_DIR}/scripts/<script>`. Times
+are UTC ISO strings (`2026-12-04T16:20`).
+
+| Script | Arguments | Output |
+|---|---|---|
+| `workflow_facts.py` | `[--days N] [--project TEXT] [--output PATH] [--reports PATH]` | baseline `<claude dir>/hey-improve/reports/<date>-workflow[-<project>].json` and its compare with the newest earlier baseline of the same project filter; `<claude dir>/hey-improve/facts.json` with the sessions started in the window: context and start cost, large results and rereads, refused calls by kind and shape, shell edits, tool errors, hook text added to every prompt, corrections and interrupts with a sample, prompts and Bash command sequences repeated in three or more sessions, replies with a "Decisions for you" or "Open questions" section and the prompt after them; each group with up to three evidence entries (session id, time, excerpt), newest first. Lists are cut until the file fits about 15k tokens; `window.list_limit` names the cut |
+| `session_stats.py` | `<since> [<until>]` | per session: project, first-turn context, peak context, turns, tool-result characters, results over 20k, characters read before the first Edit/Write, first prompt |
+| `first_usage.py` | `<project folder>` | last 40 sessions of one project folder: start, first-turn context, assistant records, first prompt |
+| `until.py` | `<transcript> <token cap>` | every tool result of one session with its size and call, until the context passes the cap |
+| `shell_edits.py` | `<since> <cut> [--samples N]` | Bash file writes (`sed -i`, redirects, `tee`, inline Python) split into source, task state and temporary, against Edit/Write calls, before and after the cut |
+| `rewrite_rate.py` | `[<since>]` | rtk-rewritten Bash calls refused by auto mode, per permission mode and command shape; runs only when an rtk hook is installed, and calls `rtk hook check` per command, so it is slow over many days |
+| `refusal_batch.py` | `[<since>]` | refused against run Bash calls, single or in a multi-call response; runs only when an rtk hook is installed |
+
+## Harness facts the numbers depend on
+
+- First-turn context includes the text of a skill started by the first prompt.
+- `/context` lists deferred MCP and system tools as "tokens if all were loaded"; they are not sent. Its total line
+  matches real usage.
+- With an rtk hook, auto mode refuses a Bash call whose input the hook changed after review in about 1% of
+  rewritten calls; a parallel Bash call in the same response is refused far more often.
