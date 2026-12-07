@@ -1,0 +1,414 @@
+import contextlib
+import datetime
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent.parent / "taskview.py"
+spec = importlib.util.spec_from_file_location("taskview", SCRIPT)
+taskview = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(taskview)
+
+PLAN = """# Sample task
+
+Ticket: none
+Autonomy: build: halt-per-step
+Commit: on request; Push: no
+
+## Goal
+
+Goal text.
+
+## Verify
+
+- `make test`
+
+## Decide by
+
+- Smallest change.
+
+## Decisions
+
+- 2026-12-01 Decision one.
+
+## Phases
+
+<!-- kind: research | build -->
+1. [x] research — first phase
+   - 1.1 [x] closed step
+2. [-] build — dropped phase
+3. [ ] build — current phase — check: tests
+   - 3.1 [x] done step
+   - [ ] 3.2 open step
+     with a second line
+4. [ ] review — next phase
+5. [ ] review — later phase
+
+## Inbox
+
+- 2026-12-02 First entry
+  continues here.
+- 2026-12-03 Second entry
+"""
+
+NOTES = """# Notes
+
+## Findings
+
+Finding text.
+
+### Detail
+
+Detail text.
+
+## Measurements
+
+```
+## not a heading inside a fence
+```
+
+- value
+"""
+
+
+def write_task(tasks, slug, plan=PLAN, status="# Status\n\nUpdated: 2026-12-04 10:00\nPhase: 3 of 5\n"):
+    folder = tasks / slug
+    folder.mkdir(parents=True)
+    (folder / "PLAN.md").write_text(plan, encoding="utf-8")
+    (folder / "STATUS.md").write_text(status, encoding="utf-8")
+    (folder / "NOTES.md").write_text(NOTES, encoding="utf-8")
+    (folder / "LOG.md").write_text(
+        "# Log\n\n<!-- format -->\n" + "".join(f"2026-12-0{n} | {n} | line {n}\n" for n in range(1, 8)),
+        encoding="utf-8",
+    )
+    return folder
+
+
+def run_main(*args):
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        try:
+            code = taskview.main(list(args))
+        except SystemExit as exit_signal:
+            code = exit_signal.code
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+class TaskFolderTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name).resolve()
+        self.tasks = self.root / ".claude" / "tasks"
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def init_git(self, branch):
+        subprocess.run(["git", "init", "-q", "-b", branch, str(self.root)], check=True)
+
+
+class FindTaskTest(TaskFolderTest):
+    def test_branch_folder_wins_over_active(self):
+        self.init_git("feature/x-1")
+        branch_folder = write_task(self.tasks, "feature-x-1")
+        write_task(self.tasks, "other")
+        (self.tasks / "ACTIVE").write_text("other\n")
+        sub = self.root / "src"
+        sub.mkdir()
+        self.assertEqual(taskview.find_task(sub), branch_folder)
+
+    def test_active_used_without_branch_folder(self):
+        self.init_git("dev")
+        folder = write_task(self.tasks, "other")
+        (self.tasks / "ACTIVE").write_text("other\n")
+        self.assertEqual(taskview.find_task(self.root), folder)
+
+    def test_active_used_outside_git(self):
+        folder = write_task(self.tasks, "plain")
+        (self.tasks / "ACTIVE").write_text("plain\n")
+        self.assertEqual(taskview.find_task(self.root), folder)
+        (folder / "notes").mkdir()
+        self.assertEqual(taskview.find_task(folder / "notes"), folder)
+
+    def test_nothing_resolves(self):
+        self.assertIsNone(taskview.find_task(self.root))
+        self.tasks.mkdir(parents=True)
+        (self.tasks / "ACTIVE").write_text("missing\n")
+        self.assertIsNone(taskview.find_task(self.root))
+
+
+class PhaseTest(unittest.TestCase):
+    def test_current_phase_skips_ticked_and_dropped(self):
+        lines = PLAN.splitlines()
+        _, sections = taskview.split_plan(lines)
+        start, end = sections["Phases"]
+        phases = taskview.parse_phases(lines[start + 1:end])
+        self.assertEqual([phase_id for phase_id, _, _ in phases], ["1", "2", "3", "4", "5"])
+        current = taskview.find_current_phase(phases)
+        self.assertEqual(phases[current][0], "3")
+        self.assertEqual(len(phases[current][2]), 4)
+
+    def test_phase_ids_with_letters(self):
+        phases = taskview.parse_phases(["2. [x] one", "2b. [ ] two", "   - 2b.1 [ ] step"])
+        self.assertEqual([phase_id for phase_id, _, _ in phases], ["2", "2b"])
+        self.assertEqual(phases[1][2], ["2b. [ ] two", "   - 2b.1 [ ] step"])
+
+    def test_all_closed(self):
+        phases = taskview.parse_phases(["1. [x] one", "2. [X] two", "3. [-] three"])
+        self.assertIsNone(taskview.find_current_phase(phases))
+
+
+class HeadingTest(unittest.TestCase):
+    def test_section_ends_at_same_or_higher_level(self):
+        lines = NOTES.splitlines()
+        headings = {title: (level, start, end) for level, title, start, end in taskview.find_headings(lines)}
+        level, start, end = headings["Findings"]
+        self.assertEqual(lines[end], "## Measurements")
+        level, start, end = headings["Detail"]
+        self.assertEqual(lines[end], "## Measurements")
+        level, start, end = headings["Notes"]
+        self.assertEqual(end, len(lines))
+
+    def test_fenced_hash_lines_are_not_headings(self):
+        titles = [title for _, title, _, _ in taskview.find_headings(NOTES.splitlines())]
+        self.assertNotIn("not a heading inside a fence", titles)
+
+
+class ResumeTest(TaskFolderTest):
+    def resume(self, *extra):
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        return run_main("resume", "--dir", str(self.root), *extra)
+
+    def test_prints_header_current_phase_and_index(self):
+        folder = write_task(self.tasks, "sample")
+        (folder / "notes").mkdir()
+        (folder / "notes" / "3.2.md").write_text("# Step 3.2\n\ntext\n")
+        (folder / "notes" / "3.md").write_text("# Phase 3\n")
+        (folder / "notes" / "1.1.md").write_text("# Step 1.1\n")
+        code, out, _ = self.resume()
+        self.assertEqual(code, 0)
+        self.assertIn("Git: not a git repo", out)
+        self.assertIn("Autonomy: build: halt-per-step", out)
+        self.assertIn("- `make test`", out)
+        self.assertIn("- 2026-12-01 Decision one.", out)
+        self.assertNotIn("Goal text.", out)
+        self.assertIn("Not printed (PLAN.md lines): Goal 7-10", out)
+        self.assertIn("1. [x] research — first phase", out)
+        self.assertNotIn("1.1 [x] closed step", out)
+        self.assertIn("     with a second line", out)
+        self.assertIn("4. [ ] review — next phase", out)
+        self.assertNotIn("later phase", out)
+        self.assertIn("... 1 more phases", out)
+        self.assertIn("## Inbox: 2 entries", out)
+        self.assertIn("- 2026-12-02 First entry continues here.", out)
+        self.assertNotIn("line 2", out)
+        self.assertIn("line 7", out)
+        self.assertLess(out.index("notes/3.md"), out.index("notes/3.2.md"))
+        self.assertIn("notes/: 1 files of other phases", out)
+        self.assertIn("Findings", out)
+        self.assertNotIn("Detail", out)
+        self.assertNotIn("# STATUS.md", out)
+        self.assertNotIn("! Decisions", out)
+
+    def test_status_flag_and_missing_files(self):
+        folder = write_task(self.tasks, "sample")
+        (folder / "LOG.md").unlink()
+        (folder / "NOTES.md").unlink()
+        code, out, _ = self.resume("--status")
+        self.assertEqual(code, 0)
+        self.assertIn("# STATUS.md", out)
+        self.assertIn("Phase: 3 of 5", out)
+
+    def test_decisions_warning(self):
+        decisions = "".join(f"- 2026-12-01 Decision {n} {'x' * 100}\n" for n in range(70))
+        write_task(self.tasks, "sample", plan=PLAN.replace("- 2026-12-01 Decision one.\n", decisions))
+        _, out, _ = self.resume()
+        self.assertIn("! Decisions are", out)
+
+    def test_git_line(self):
+        self.init_git("feature/x")
+        write_task(self.tasks, "feature-x")
+        code, out, _ = run_main("resume", "--dir", str(self.root))
+        self.assertEqual(code, 0)
+        self.assertIn("Git: feature/x @ no commits, 1 changed files", out)
+
+    def test_no_task_exits_with_message(self):
+        code, _, _ = run_main("resume", "--dir", str(self.root))
+        self.assertIn("No task", str(code))
+
+
+class SectionTest(TaskFolderTest):
+    def setUp(self):
+        super().setUp()
+        write_task(self.tasks, "sample")
+        (self.tasks / "ACTIVE").write_text("sample\n")
+
+    def test_prints_matching_section_without_nested_repeat(self):
+        code, out, _ = run_main("section", "--dir", str(self.root), "NOTES.md", "findings")
+        self.assertEqual(code, 0)
+        self.assertIn("== NOTES.md:3-10", out)
+        self.assertIn("Detail text.", out)
+        self.assertNotIn("Measurements", out)
+        _, out, _ = run_main("section", "--dir", str(self.root), "NOTES.md", "e")
+        self.assertEqual(out.count("== NOTES.md:"), 1)
+
+    def test_outline(self):
+        _, out, _ = run_main("section", "--dir", str(self.root), "NOTES.md", "--outline")
+        self.assertEqual(len(out.splitlines()), 4)
+        self.assertIn("### Detail", out)
+
+    def test_no_match_lists_headings(self):
+        code, out, err = run_main("section", "--dir", str(self.root), "NOTES.md", "nothing")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("## Measurements", err)
+
+
+class StatusTest(TaskFolderTest):
+    def test_status_block(self):
+        write_task(self.tasks, "sample")
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        _, out, _ = run_main("status", "--dir", str(self.root))
+        self.assertTrue(out.startswith("Active task `sample`. Status from .claude/tasks/sample/STATUS.md:\n# Status"))
+
+    def test_status_empty_without_task(self):
+        code, out, _ = run_main("status", "--dir", str(self.root))
+        self.assertEqual((code, out), (0, ""))
+
+
+class ListTest(TaskFolderTest):
+    def flags_by_task(self, out):
+        flags = {}
+        current = None
+        for line in out.splitlines():
+            if line.startswith("- "):
+                current = line[2:].split(" ")[0]
+                flags[current] = []
+            elif line.startswith("  ! "):
+                flags[current].append(line[4:])
+        return flags
+
+    def test_flags(self):
+        write_task(self.tasks, "fresh")
+        closed_plan = PLAN.replace("[ ]", "[x]")
+        write_task(self.tasks, "finished", plan=closed_plan)
+        stale = write_task(self.tasks, "stale", status="# Status\n")
+        old = time.time() - 9 * 86400
+        os.utime(stale / "STATUS.md", (old, old))
+        big = write_task(self.tasks, "big", plan=PLAN + "x" * 31 * 1024)
+        (big / "notes").mkdir()
+        (big / "notes" / "3.1.md").write_text("y" * 61 * 1024)
+        (big / "NOTES.md").write_text("z" * 61_500)
+        (self.tasks / "_done").mkdir()
+        (self.tasks / "ACTIVE").write_text("gone\n")
+        out = "\n".join(taskview.build_list(self.root, datetime.date(2026, 12, 6)))
+        flags = self.flags_by_task(out)
+        self.assertIn("! ACTIVE names missing folder `gone`", out)
+        self.assertNotIn("_done", flags)
+        self.assertEqual(flags["fresh"], [])
+        self.assertEqual(flags["finished"], ["all phases ticked, task not closed"])
+        self.assertEqual(len(flags["stale"]), 1)
+        self.assertRegex(flags["stale"][0], r"STATUS.md \d+ days old")
+        self.assertEqual(flags["big"], [
+            "PLAN.md 32 KB, over 30 KB",
+            "NOTES.md 61 KB, over 60 KB",
+            "notes/3.1.md 61 KB, over 60 KB",
+        ])
+
+    def test_files_at_size_limit_are_not_flagged(self):
+        plan = PLAN + "x" * (30 * 1024 - len(PLAN.encode("utf-8")))
+        edge = write_task(self.tasks, "edge", plan=plan)
+        (edge / "NOTES.md").write_text("z" * 60 * 1024)
+        out = "\n".join(taskview.build_list(self.root, datetime.date(2026, 12, 4)))
+        self.assertEqual(self.flags_by_task(out)["edge"], [])
+
+    def test_updated_line_ages_status(self):
+        write_task(self.tasks, "sample", status="Updated: 2026-11-20 09:00\n")
+        out = "\n".join(taskview.build_list(self.root, datetime.date(2026, 12, 4)))
+        self.assertIn("STATUS.md 14 days old", out)
+
+    def test_empty_active(self):
+        write_task(self.tasks, "sample")
+        (self.tasks / "ACTIVE").write_text("")
+        out = "\n".join(taskview.build_list(self.root, datetime.date(2026, 12, 4)))
+        self.assertIn("! ACTIVE is empty", out)
+
+
+class SplitTest(TaskFolderTest):
+    def setUp(self):
+        super().setUp()
+        self.folder = write_task(self.tasks, "sample")
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        self.lines = NOTES.rstrip("\n").split("\n")
+
+    def run_split(self, ranges, *options):
+        map_path = self.root / "map.json"
+        map_path.write_text(json.dumps(ranges), encoding="utf-8")
+        return run_main("split", "--dir", str(self.root), str(map_path), *options)
+
+    def read_folder(self):
+        return {
+            str(path.relative_to(self.folder)): path.read_text(encoding="utf-8")
+            for path in sorted(self.folder.rglob("*")) if path.is_file()
+        }
+
+    def test_plan_only_writes_nothing(self):
+        before = self.read_folder()
+        code, out, _ = self.run_split([[1, 2, "NOTES.md"], [3, 10, "notes/1.md"], [11, len(self.lines), "NOTES.md"]])
+        self.assertEqual(code, 0)
+        self.assertIn("notes/1.md", out)
+        self.assertIn("Plan only", out)
+        self.assertEqual(self.read_folder(), before)
+
+    def test_write_loses_no_line(self):
+        last = len(self.lines)
+        code, out, _ = self.run_split(
+            [[1, 2, "NOTES.md"], [3, 10, "notes/1.md"], [11, last, "NOTES.md"]], "--write"
+        )
+        self.assertEqual(code, 0, out)
+        notes = (self.folder / "NOTES.md").read_text(encoding="utf-8").split("\n")[:-1]
+        step = (self.folder / "notes" / "1.md").read_text(encoding="utf-8").split("\n")[:-1]
+        self.assertEqual(notes, self.lines[0:2] + self.lines[10:last])
+        self.assertEqual(step, self.lines[2:10])
+        self.assertEqual(sorted(notes + step), sorted(self.lines))
+        self.assertEqual((self.folder / "scratch" / "NOTES.md.orig").read_text(encoding="utf-8"), NOTES)
+
+    def test_source_without_range_is_removed(self):
+        (self.folder / "notes").mkdir()
+        (self.folder / "notes" / "1.md").write_text("a\nb\nc\n", encoding="utf-8")
+        code, out, _ = self.run_split(
+            [[1, 1, "notes/1.1.md"], [2, 3, "notes/1.2.md"]], "--source", "notes/1.md", "--write"
+        )
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.folder / "notes" / "1.md").exists())
+        self.assertEqual((self.folder / "notes" / "1.2.md").read_text(encoding="utf-8"), "b\nc\n")
+        self.assertTrue((self.folder / "scratch" / "notes-1.md.orig").is_file())
+
+    def test_refuses_bad_maps_and_writes_nothing(self):
+        last = len(self.lines)
+        (self.folder / "notes").mkdir()
+        (self.folder / "notes" / "2.md").write_text("kept\n", encoding="utf-8")
+        before = self.read_folder()
+        cases = {
+            "lines not covered exactly once: [3]": [[1, 2, "NOTES.md"], [4, last, "NOTES.md"]],
+            "lines not covered exactly once: [2]": [[1, 2, "NOTES.md"], [2, last, "NOTES.md"]],
+            "outside lines": [[1, last + 1, "NOTES.md"]],
+            "target is not": [[1, 2, "../escape.md"], [3, last, "NOTES.md"]],
+            "Targets exist": [[1, 2, "notes/2.md"], [3, last, "NOTES.md"]],
+        }
+        for message, ranges in cases.items():
+            with self.subTest(message):
+                code, _, _ = self.run_split(ranges, "--write")
+                self.assertIn(message, str(code))
+                self.assertEqual(self.read_folder(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,115 @@
+---
+name: hey-task
+description: Track a large or multi-session task in .claude/tasks/<slug>/ (PLAN, STATUS, LOG, NOTES). Use for /hey-task, "start a task", "save progress", "hand off", "where were we", "add to plan", "finish the task", or before /clear on long work.
+argument-hint: "[what you want to do]"
+---
+
+# Task tracking
+
+## Actions
+
+The entry skills invoke this skill with an action as the first word of the arguments. Files named here are in
+`${CLAUDE_SKILL_DIR}`.
+
+| Action | Entry skill | Runs |
+|---|---|---|
+| `start <text>` | `/hey-task-start` | `actions/start.md`, read first |
+| none, or a free text | `/hey-task` | `actions/menu.md`, read first |
+| `continue` | `/hey-task-new-session`, the menu | § Continue |
+| `save` | `/hey-task-save` | § Save |
+| `finish` | `/hey-task-finish` | `actions/finish.md`, read first |
+| `list` | `/hey-task-list` | `actions/list.md`, read first |
+| `help` | `/hey-task-help` | show `HELP.md` as it is |
+
+## Task files
+
+State for a task lives in `<repo>/.claude/tasks/<slug>/`, git-ignored:
+
+| File | Content | Rule |
+|---|---|---|
+| `PLAN.md` | goal, scope, done-when, verify, decide-by, decisions, phases, inbox | changes when a decision changes, a phase or step closes, or an item enters the inbox; at most about 30 KB |
+| `STATUS.md` | where the task stands | at most 40 lines, overwritten on every save; never repeats the plan |
+| `LOG.md` | one line per step or session | append only, at most 160 characters a line; never read in full |
+| `NOTES.md` | task-wide findings, measurements with their command, rejected options | read by section; at most 60 KB |
+| `notes/<id>.md` | one file per step (`notes/4.13.md`) and per phase (`notes/4.md`): step findings and research, step-level decisions, plan text of a closed phase | read by section; at most 60 KB a file |
+
+Templates: `templates/`.
+
+**Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repo (or with `--dir`); it resolves the task folder like the hook.
+
+- `resume [--status]`: plan header, Verify, Decide by, Decisions, the current phase in full with the other phases as one line each, inbox, last log lines, and the notes index of the current phase.
+- `section <file> <heading text>`: each section of a task file whose heading contains the text, to the section end. `section <file> --outline` lists headings with line and size.
+- `status`: the `STATUS.md` block the SessionStart hook injects.
+- `split <map.json> [--source <file>] [--write]`: moves line ranges of `NOTES.md` (or the source) into `notes/<id>.md` files, losing no line; the original stays in `scratch/`.
+
+Read task files through the helper, not with `cat` or wide `sed` ranges.
+
+**Slug:** the git branch with `/` replaced by `-` when the task has its own branch. Otherwise (outside git, or several tasks on one long-lived branch such as `dev` or `main`) a short name, and `.claude/tasks/ACTIVE` holds it. The branch folder wins; `ACTIVE` is the fallback.
+
+**Project overrides:** read `.claude/workflow.md` first when it exists. It wins over this file for verify commands, halt rules, test policy and commit format. A repo with its own pipeline skill does not use this skill for that pipeline.
+
+**Task folder content:** task state and throwaway scratch only. Tools that outlive the task (probes, harnesses, check scripts) live in the repo: `tools/`, or `.claude/tools/` when untracked. Large captures go to `~/.cache/<repo>/` or are deleted at finish.
+
+**Long projects:** a project without an end (a game, a port) keeps one index task whose `PLAN.md` lists each phase in one line; its title ends with `(index)`. A phase that needs more than one session becomes its own task through `/hey-task-start`, and finishes on its own; its `Ticket:` line names the index task and phase, for example `none (index phase 7)`.
+
+## Phases
+
+Every phase in `PLAN.md` names its kind:
+
+- **research**: read the code, look up how the problem is normally solved (engine and framework docs, papers, well-known implementations, the repo's own patterns), compare, and write the chosen approach with its references to the phase notes (`notes/<phase>.md`). Read a large file by its outline first (with the `ast-grep-outline` skill when installed), then only the line ranges the question needs. No source edits, no symptom probes.
+- **design**: turn the research into the structure of the change (files, types, data flow) and end with the steps of the build phase.
+- **build**: change the code. A build phase that adds a feature or reworks a system follows an approved research phase, or starts with a research step.
+- **review**: check the work against Done when, run the `hey-review-my-code` skill and the repo's lint. It reruns no check that already passed on the same code. Every plan keeps its review phase; skipping it marks the phase `[-]` with the user's reason.
+
+**Planning gate:** when a phase starts and `PLAN.md` does not split it into steps, each with its own check and small enough for one session, write those steps into the plan, report them and stop with no code. The report ends with one line on how the steps will run under the plan's autonomy, for example "Runs halt-per-phase: 6.1–6.8 without stops; say 'per step' to change." The user approves them and may change the run mode in the reply.
+
+**Checks:** each step runs its own check. No closing step or phase repeats checks that passed on the same code. The plan holds Claude's work only; manual checks for the user (play tests, QA passes) go into the step report, not into the plan. A step Claude can run itself (launch the app, pick more test cases, one more run) is run, not handed to the user.
+
+**Cause over symptom:** a second fix for the same symptom in the same area stops the work. The next step becomes a research step on that area's design, compared with established practice, ending in a rework plan.
+
+## Plan header
+
+- `Autonomy:` per phase kind, for example `research, design: run-to-done; build: halt-per-step`. Values: `plan-only`, `halt-per-step`, `halt-per-phase`, `run-to-done`. A halt ends the step or phase with its check, report and save. `/hey-task` then starts the next one directly: never ask for a "go".
+- `Commit:` `at step end` (after the check passes, in the repo's format) or `on request`. `Push:` `yes` or `no`.
+- `Sync:` `at step end` (default) or `on request`; sync means § Save.
+
+## Decide by
+
+`PLAN.md § Decide by` lists the criteria that settle choices (no duplication, separation of concerns, performance budget, visual fidelity, contract parity). Apply them to each open choice and record the result as a dated decision. Ask the user only when the criteria leave the choice open, and name the criterion that fails to decide it. A recorded decision and its direct consequences are never asked again.
+
+Questions go through AskUserQuestion only, and only for what goal, scope, done-when, decisions and the code leave open. Each option names its consequence, and one is recommended. A fact or a plan correction is stated as done or to be done, never asked.
+
+## Inbox
+
+"Add to plan", "note", play reports and ideas that arrive during a step go to `PLAN.md § Inbox` with their date. Confirm in one line with the file, line and text written, and continue the current step unchanged; start no work on them. A bug found outside the scope goes there too (or to the task's bug list) and is not fixed without the user. A "from now on" rule skips the inbox and becomes a dated decision at once.
+
+At every step end, triage each new inbox item: one that affects the remaining steps (a criterion, rule or correction) becomes a dated decision or the next step; one that belongs to a later step of this phase moves into that step; new scope stays in the inbox. The step report gives one line per item and where it went. The next phase planning moves the items left into phases or drops them with the user.
+
+A request for a new phase, or for work in an area outside the current task's scope, goes to the index task instead when the project has one: one phase line in its `PLAN.md` phase list, in that list's format, with "(user <date>)" and no owning task yet. Without an index task it goes to the current Inbox, marked "outside scope". Either way the confirmation quotes the file, line number and line written, for example "Added to `.claude/tasks/index/PLAN.md:<line>`: `- 9. [ ] ...`".
+
+## Continue
+
+1. Run `taskview.py resume` (`--status` when the hook did not inject `STATUS.md`). Read more only with `taskview.py section`, and only what the next step needs.
+2. Check git branch, sha and working tree against `STATUS.md`. Name any difference.
+3. If the current phase has no steps, apply the planning gate. Otherwise state the next step in one line and run it within the autonomy in `PLAN.md`.
+
+## Step end
+
+After a step's check passes: tick the step, triage the inbox (§ Inbox), commit when `Commit: at step end` (push when `Push: yes`), save when `Sync: at step end`, then halt or continue by the autonomy. The report names what changed, the check result, the commit, and the next step.
+
+## Save
+
+Run at the end of a step or phase, when a context-size note appears, or before `/clear`.
+
+1. `git status --short` and `git log --oneline -3`.
+2. Overwrite `STATUS.md`: updated time, branch and sha, phase and step, `State:`, what got done, the one next step, and under "Blocked by" only questions already asked and still unanswered. `State:` is `awaiting-approval` when the report waits for the user's approval (planning gate, research approach), `mid-step` when the step's check has not passed yet, otherwise `halted`. No phase list and no text copied from the plan.
+3. Append one `LOG.md` line: `date | phase.step | what | result | commit or uncommitted`, at most 160 characters. Details go to the notes files.
+4. Move the step's findings to `notes/<step>.md`, task-wide findings and measurements to `NOTES.md`; tick finished steps and phases in `PLAN.md`; record any decision change with its date. A decision that only one step depends on goes to that step's notes file when the step closes; `PLAN.md § Decisions` keeps goal, scope, approach and decisions later steps rely on. Move the plan text of a finished phase from `PLAN.md` to `notes/<phase>.md`, keeping its one-line entry, so the plan stays under about 30 KB.
+5. When the user's instructions say where learned preferences go at a save, move them there; otherwise leave memory files alone.
+6. Give the commit message when one is due and `Commit: on request`. Tell the user to run `/hey-task-new-session`.
+
+## New session
+
+`/hey-task-new-session` is a command of the `hey-task-plugin` plugin: it saves when the task files are behind the work, clears the context and runs `/hey-task continue` in the fresh session. Without the plugin: `/hey-task-save`, `/clear`, `/hey-task`.
+
+**Context-size note:** when a note about the context size appears, finish the current edit, run its check if it is short, run § Save, and stop.
