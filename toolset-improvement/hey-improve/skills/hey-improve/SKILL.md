@@ -1,10 +1,10 @@
 ---
 name: hey-improve
-description: Measure how Claude Code sessions on this machine went from their transcripts and propose fixes to rules, hooks and skills. Use for /hey-improve-my-workflow, "improve my workflow", "what slows my sessions down", "where do my sessions waste context".
+description: Measure how Claude Code sessions on this machine went from their transcripts and propose fixes to rules, hooks and skills; review the installed setup against its use. Use for /hey-improve-my-workflow, /hey-improve-my-setup, "improve my workflow", "what slows my sessions down", "where do my sessions waste context", "review my setup", "which skills or plugins do I not use".
 argument-hint: "[what you want to improve]"
 ---
 
-# Workflow improvement
+# Workflow and setup improvement
 
 ## Actions
 
@@ -14,10 +14,11 @@ The entry skills invoke this skill with an action as the first word of the argum
 | Action | Entry skill | Runs |
 |---|---|---|
 | `workflow [days] [project folder]` | `/hey-improve-my-workflow` | `actions/workflow.md`, read first |
+| `setup [days] [claude dir]` | `/hey-improve-my-setup` | `actions/setup.md`, read first |
 
 ## Scripts
 
-The scripts read Claude Code transcripts in `<claude dir>/projects/*/*.jsonl`, where `<claude dir>` is
+The scripts read Claude Code setup files and the transcripts in `<claude dir>/projects/*/*.jsonl`, where `<claude dir>` is
 `$CLAUDE_CONFIG_DIR` when set, else `~/.claude`. Run them as `python3 ${CLAUDE_SKILL_DIR}/scripts/<script>`. Times
 are UTC ISO strings (`2026-12-04T16:20`).
 
@@ -30,11 +31,16 @@ are UTC ISO strings (`2026-12-04T16:20`).
 | `shell_edits.py` | `<since> <cut> [--samples N]` | Bash file writes (`sed -i`, redirects, `tee`, inline Python) split into source, task state and temporary, against Edit/Write calls, before and after the cut |
 | `rewrite_rate.py` | `[<since>]` | rtk-rewritten Bash calls refused by auto mode, per permission mode and command shape; runs only when an rtk hook is installed, and calls `rtk hook check` per command, so it is slow over many days |
 | `refusal_batch.py` | `[<since>]` | refused against run Bash calls, single or in a multi-call response; runs only when an rtk hook is installed |
+| `setup_inventory.py` | `[--claude-dir PATH] [--output PATH]` | every setup item with kind, name, file, layer and origin, from the settings layers, `~/.claude.json` and its projects, `.mcp.json`, plugin records, skill folders and `~/.agents/.skill-lock.json`; prints counts per kind and layer, writes the items as JSON with `--output` |
+| `setup_facts.py` | `[--days N] [--claude-dir PATH] [--output PATH]` | `<claude dir>/hey-improve/setup-facts.json`: the inventory joined with command runs, Skill and Agent calls, MCP calls, hook runs with output and hook blocks of the window (default 30 days, subagent transcripts included), one row per item with the rules it hits (unused, redundant, harmful, broken, own); overlapping descriptions; connectors waiting for authentication; used names with no item. Same cap as `workflow_facts.py` |
 
 ## Harness facts the numbers depend on
 
 - First-turn context includes the text of a skill started by the first prompt.
 - `/context` lists deferred MCP and system tools as "tokens if all were loaded"; they are not sent. Its total line
   matches real usage.
+- Transcripts record a hook run only when the hook prints output (`hook_success`, `hook_additional_context`) or
+  blocks; Stop hooks are listed per run in `stop_hook_summary`.
+- Claude Code deletes transcripts older than `cleanupPeriodDays` (default 30).
 - With an rtk hook, auto mode refuses a Bash call whose input the hook changed after review in about 1% of
   rewritten calls; a parallel Bash call in the same response is refused far more often.

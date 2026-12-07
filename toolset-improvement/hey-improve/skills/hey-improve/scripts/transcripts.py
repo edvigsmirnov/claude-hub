@@ -54,10 +54,11 @@ def get_since(days, now=None):
     return (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M")
 
 
-def list_transcripts(since, project=None, projects_dir=None):
-    """Main session transcripts written at or after the UTC ISO time, optionally of project folders matching a text."""
+def list_transcripts(since, project=None, projects_dir=None, pattern="*/*.jsonl"):
+    """Transcripts written at or after the UTC ISO time, optionally of project folders matching a text.
+    The default pattern finds main sessions only; `*/**/*.jsonl` adds subagent transcripts."""
     cutoff = datetime.fromisoformat(since).replace(tzinfo=timezone.utc).timestamp()
-    for path in sorted((projects_dir or get_projects_dir()).glob("*/*.jsonl")):
+    for path in sorted((projects_dir or get_projects_dir()).glob(pattern)):
         if project and project not in path.parent.name:
             continue
         if path.stat().st_mtime >= cutoff:
