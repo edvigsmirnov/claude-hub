@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{TITLE}}</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+/* Layout: one reading column; summary matrix first, then the eight review sections, then the command log. */
+:root {
+  --bg: #f5f6f8; --surface: #ffffff; --fg: #1a2230; --muted: #5a6575; --line: #dce1e8;
+  --accent: #2d55c8; --code-bg: #eef1f5;
+  --blocker: #b8322a; --should: #a86d12; --nit: #5a6575; --ok: #1d7444; --add: #1d7444; --del: #b8322a;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #11151b; --surface: #19202a; --fg: #e3e8ef; --muted: #98a3b3; --line: #2a3341;
+  --accent: #86a2f7; --code-bg: #0d1116;
+  --blocker: #f07a70; --should: #e2b35a; --nit: #98a3b3; --ok: #6fcf97; --add: #6fcf97; --del: #f07a70;
+  color-scheme: dark;
+} }
+:root[data-theme="dark"] {
+  --bg: #11151b; --surface: #19202a; --fg: #e3e8ef; --muted: #98a3b3; --line: #2a3341;
+  --accent: #86a2f7; --code-bg: #0d1116;
+  --blocker: #f07a70; --should: #e2b35a; --nit: #98a3b3; --ok: #6fcf97; --add: #6fcf97; --del: #f07a70;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font: 15px/1.6 var(--font-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 32px 64px;
+}
+main { max-width: 920px; margin: 0 auto; display: grid; gap: 40px; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; line-height: 1.25; }
+h1 { font-size: 1.9rem; font-weight: 600; }
+h2 { font-size: 1.3rem; font-weight: 600; }
+h3 { font-size: 1.05rem; font-weight: 600; }
+h4 { margin: 0; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+.mono { font-family: var(--font-mono); font-size: 0.85rem; }
+.muted { color: var(--muted); }
+.eyebrow { font: 500 0.75rem var(--font-mono); text-transform: uppercase; letter-spacing: 0.1em; color: var(--accent); }
+
+header.report { display: grid; gap: 14px; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 20px; color: var(--muted); }
+.meta span { min-width: 0; overflow-wrap: anywhere; }
+.verdict { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; padding: 4px 12px; border-radius: 999px; border: 1.5px solid currentColor; width: fit-content; }
+.verdict.ship { color: var(--ok); } .verdict.fix-first { color: var(--should); } .verdict.rework { color: var(--blocker); }
+.task-text { border-left: 2px solid var(--line); padding-left: 12px; color: var(--muted); white-space: pre-wrap; }
+
+.matrix-wrap { overflow-x: auto; }
+table.matrix { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.matrix th, .matrix td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.matrix th:first-child, .matrix td:first-child { text-align: left; }
+.matrix thead th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
+.matrix a { color: var(--fg); text-decoration: none; }
+.matrix a:hover { color: var(--accent); }
+.matrix .zero { color: var(--line); }
+.matrix .n-blocker { color: var(--blocker); font-weight: 600; }
+.matrix .n-should-fix { color: var(--should); font-weight: 600; }
+.matrix caption { text-align: left; padding-bottom: 6px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
+
+.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.filters button {
+  font: 500 0.85rem var(--font-body); color: var(--fg); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; cursor: pointer;
+}
+.filters button[aria-pressed="false"] { color: var(--muted); text-decoration: line-through; background: transparent; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+section.review { display: grid; gap: 16px; scroll-margin-top: 16px; }
+.section-head { display: flex; align-items: baseline; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.section-num { font: 500 0.9rem var(--font-mono); color: var(--accent); }
+.checked { display: grid; gap: 6px; }
+.checked ul { margin: 0; padding-left: 18px; color: var(--muted); }
+.empty { color: var(--muted); font-style: italic; }
+
+article.finding { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; display: grid; gap: 14px; min-width: 0; }
+.finding-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
+.chip { font: 600 0.72rem var(--font-body); text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 8px; border-radius: 4px; border: 1px solid currentColor; }
+.chip.blocker { color: var(--blocker); } .chip.should-fix { color: var(--should); } .chip.nit { color: var(--nit); }
+.chip.origin, .chip.skipped { color: var(--muted); } .chip.fixed { color: var(--ok); }
+.finding-id { font: 500 0.85rem var(--font-mono); color: var(--muted); }
+.chat-number { font: 500 0.85rem var(--font-mono); color: var(--accent); }
+.finding-head h3 { flex: 1 1 280px; min-width: 0; }
+article.finding.closed { background: transparent; border-style: dashed; }
+article.finding.closed > .block { opacity: 0.75; }
+.location { display: grid; gap: 2px; color: var(--accent); overflow-wrap: anywhere; }
+.location .also { color: var(--muted); }
+.patch { color: var(--muted); }
+.block { display: grid; gap: 6px; min-width: 0; }
+pre {
+  margin: 0; background: var(--code-bg); border: 1px solid var(--line); border-radius: 6px;
+  padding: 10px 12px; overflow-x: auto; font: 0.82rem/1.5 var(--font-mono); white-space: pre;
+}
+pre .add { color: var(--add); } pre .del { color: var(--del); }
+pre.command::before { content: "$ "; color: var(--muted); }
+ol.solutions { margin: 0; padding-left: 20px; display: grid; gap: 12px; }
+ol.solutions li { display: grid; gap: 6px; min-width: 0; }
+.verified { font-size: 0.85rem; color: var(--ok); }
+.verified.not-run { color: var(--should); }
+
+.log { display: grid; gap: 10px; }
+.log-item { display: grid; gap: 4px; min-width: 0; }
+@media (max-width: 520px) { h1 { font-size: 1.5rem; } article.finding { padding: 14px; } }
+</style>
+</head>
+<body>
+<main id="report"></main>
+
+<script type="application/json" id="review-data">{{DATA}}</script>
+<script>
+const SCHEMA = {{SCHEMA}};
+const SECTIONS = SCHEMA.sections.map((section) => [section.id, section.title]);
+const SEVERITIES = Object.entries(SCHEMA.severities);
+const VERDICTS = SCHEMA.verdicts;
+const PROOF_LABELS = SCHEMA.proofLabels;
+const ORIGINS = SCHEMA.origins;
+const STATUSES = SCHEMA.statuses;
+
+const data = JSON.parse(document.getElementById("review-data").textContent);
+const root = document.getElementById("report");
+
+function make(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+function makeCode(text, className) {
+  const pre = make("pre", className);
+  const isDiff = /^[+-]/m.test(text) && /^@@|^[+-][^+-]/m.test(text) && !className;
+  for (const line of String(text).split("\n")) {
+    const span = make("span", null, line + "\n");
+    if (isDiff && line.startsWith("+")) span.className = "add";
+    if (isDiff && line.startsWith("-")) span.className = "del";
+    pre.append(span);
+  }
+  return pre;
+}
+
+function renderHeader() {
+  const header = make("header", "report");
+  header.append(make("div", "eyebrow", "Code review"), make("h1", null, data.title));
+  const meta = make("div", "meta mono");
+  meta.append(make("span", null, data.range));
+  if (data.stats) meta.append(make("span", null, data.stats));
+  if (data.coverage) meta.append(make("span", null, "read " + data.coverage.read + " of " + data.coverage.total + " source and test files"));
+  if (data.date) meta.append(make("span", null, data.date));
+  header.append(meta);
+  const verdict = make("div", "verdict " + data.verdict, VERDICTS[data.verdict]);
+  header.append(verdict, make("p", null, data.summary));
+  if (data.task) {
+    const task = make("div", "block");
+    task.append(make("h4", null, "Task" + (data.taskSource ? " · " + data.taskSource : "")), make("p", "task-text", data.task));
+    header.append(task);
+  }
+  const excluded = Object.entries((data.coverage && data.coverage.excluded) || {});
+  if (excluded.length) {
+    const block = make("div", "block");
+    const list = make("ul");
+    for (const [path, reason] of excluded) list.append(make("li", null, path + ": " + reason));
+    block.append(make("h4", null, "Not read"), list);
+    header.append(block);
+  }
+  return header;
+}
+
+function renderMatrix() {
+  const wrap = make("div", "matrix-wrap");
+  const table = make("table", "matrix");
+  table.append(make("caption", null, "Open findings"));
+  const head = make("tr");
+  head.append(make("th", null, "Section"));
+  for (const [, label] of SEVERITIES) head.append(make("th", null, label));
+  const tableHead = make("thead");
+  tableHead.append(head);
+  table.append(tableHead);
+  const body = make("tbody");
+  SECTIONS.forEach(([id, title], index) => {
+    const row = make("tr");
+    const cell = make("td");
+    const link = make("a", null, (index + 1) + ". " + title);
+    link.href = "#" + id;
+    cell.append(link);
+    row.append(cell);
+    const findings = (data.sections[id].findings || []).filter((f) => (f.status || "open") === "open");
+    for (const [severity] of SEVERITIES) {
+      const count = findings.filter((f) => f.severity === severity).length;
+      row.append(make("td", count ? "n-" + severity : "zero", count));
+    }
+    body.append(row);
+  });
+  table.append(body);
+  wrap.append(table);
+  return wrap;
+}
+
+function renderFilters() {
+  const bar = make("div", "filters");
+  bar.append(make("h4", null, "Show"));
+  for (const [severity, label] of SEVERITIES) {
+    const button = make("button", null, label);
+    button.type = "button";
+    button.id = "filter-" + severity;
+    button.setAttribute("aria-pressed", "true");
+    button.addEventListener("click", () => {
+      const pressed = button.getAttribute("aria-pressed") === "true";
+      button.setAttribute("aria-pressed", String(!pressed));
+      applyFilters();
+    });
+    bar.append(button);
+  }
+  return bar;
+}
+
+function applyFilters() {
+  const shown = new Set(SEVERITIES.map(([s]) => s).filter((s) => document.getElementById("filter-" + s).getAttribute("aria-pressed") === "true"));
+  for (const section of document.querySelectorAll("section.review")) {
+    let visible = 0;
+    for (const card of section.querySelectorAll("article.finding")) {
+      card.hidden = !shown.has(card.dataset.severity);
+      if (!card.hidden) visible++;
+    }
+    const note = section.querySelector(".filtered-note");
+    if (note) note.hidden = visible > 0 || section.querySelectorAll("article.finding").length === 0;
+  }
+}
+
+function renderFinding(finding, chatNumber) {
+  const card = make("article", "finding");
+  card.dataset.severity = finding.severity;
+  card.id = finding.id;
+  const status = finding.status || "open";
+  if (status !== "open") card.classList.add("closed");
+  const head = make("div", "finding-head");
+  const severityLabel = SEVERITIES.find(([s]) => s === finding.severity)[1];
+  const number = make("span", "chat-number", chatNumber);
+  number.title = "Number in the chat summary";
+  head.append(make("span", "chip " + finding.severity, severityLabel), number, make("span", "finding-id", finding.id), make("h3", null, finding.title));
+  if (finding.origin === "pre-existing") head.append(make("span", "chip origin", ORIGINS[finding.origin]));
+  if (status !== "open") head.append(make("span", "chip " + status, STATUSES[status]));
+  const location = make("div", "location mono");
+  location.append(make("div", null, finding.location));
+  for (const extra of finding.also || []) location.append(make("div", "also", "Also: " + extra));
+  card.append(head, location);
+
+  const problem = make("div", "block");
+  problem.append(make("h4", null, "Problem"), make("p", null, finding.problem));
+  card.append(problem);
+
+  const proof = make("div", "block");
+  proof.append(make("h4", null, "Proof · " + PROOF_LABELS[finding.proof.method]));
+  proof.append(makeCode(finding.proof.command, "command"), makeCode(finding.proof.output, "output"));
+  card.append(proof);
+
+  const fix = make("div", "block");
+  fix.append(make("h4", null, finding.solutions.length > 1 ? "Fix options" : "Fix"));
+  const list = make("ol", "solutions");
+  for (const solution of finding.solutions) {
+    const item = make("li");
+    item.append(make("strong", null, solution.title));
+    if (solution.detail) item.append(make("p", null, solution.detail));
+    if (solution.code) item.append(makeCode(solution.code));
+    if (solution.patch) item.append(make("p", "patch mono", "Patch: " + solution.patch));
+    const notRun = /^not run/i.test(solution.verified);
+    item.append(make("p", "verified" + (notRun ? " not-run" : ""), (notRun ? "" : "Verified: ") + solution.verified));
+    list.append(item);
+  }
+  fix.append(list);
+  card.append(fix);
+  return card;
+}
+
+function renderSection(id, title, index) {
+  const section = make("section", "review");
+  section.id = id;
+  const head = make("div", "section-head");
+  head.append(make("span", "section-num", String(index + 1)), make("h2", null, title));
+  section.append(head);
+  const content = data.sections[id];
+  if (content.applies === false) {
+    section.append(make("p", "empty", "Does not apply: " + content.reason));
+    return section;
+  }
+  const findings = content.findings || [];
+  if (!findings.length) section.append(make("p", "empty", "No proven findings."));
+  findings.forEach((finding, position) => section.append(renderFinding(finding, (index + 1) + "." + (position + 1))));
+  const note = make("p", "empty filtered-note", "Findings here are hidden by the filter.");
+  note.hidden = true;
+  section.append(note);
+  const checked = make("div", "checked");
+  checked.append(make("h4", null, "Checked"));
+  const list = make("ul");
+  for (const item of content.checked) list.append(make("li", null, item));
+  checked.append(list);
+  section.append(checked);
+  if (content.mutations) section.append(renderMutations(content));
+  return section;
+}
+
+function renderMutations(content) {
+  const block = make("div", "checked");
+  const count = (result) => content.mutations.filter((m) => m.result === result).length;
+  const notRun = content.mutations.length - count("caught") - count("survived");
+  block.append(make("h4", null, "Mutations: " + content.mutations.length + " run against " + content.testCount +
+    " tests, " + count("caught") + " caught, " + count("survived") + " survived, " + notRun + " not run"));
+  const list = make("ul");
+  for (const m of content.mutations) list.append(make("li", null, m.group + " · " + m.change + ": " + m.result));
+  block.append(list);
+  return block;
+}
+
+function renderQuestions() {
+  const section = make("section", "review");
+  section.id = "questions";
+  const head = make("div", "section-head");
+  head.append(make("h2", null, "Needs your decision"));
+  const list = make("ul");
+  for (const question of data.questions) list.append(make("li", null, question));
+  section.append(head, list);
+  return section;
+}
+
+function renderLog() {
+  const section = make("section", "review");
+  section.id = "log";
+  const head = make("div", "section-head");
+  head.append(make("h2", null, "Commands run"));
+  section.append(head);
+  const log = make("div", "log");
+  for (const entry of data.verification) {
+    const item = make("div", "log-item");
+    item.append(makeCode(entry.command, "command"), make("p", "muted", entry.result));
+    log.append(item);
+  }
+  section.append(log);
+  return section;
+}
+
+root.append(renderHeader(), renderMatrix(), renderFilters());
+SECTIONS.forEach(([id, title], index) => root.append(renderSection(id, title, index)));
+if (data.questions && data.questions.length) root.append(renderQuestions());
+root.append(renderLog());
+</script>
+</body>
+</html>

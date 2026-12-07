@@ -37,9 +37,10 @@ Templates: `templates/`.
 
 **Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repo (or with `--dir`); it resolves the task folder like the hook.
 
-- `resume [--status]`: plan header, Verify, Decide by, Decisions, the current phase in full with the other phases as one line each, inbox, last log lines, and the notes index of the current phase.
+- `resume [--status]`: plan header, Verify, Decide by, Decisions (first lines only when over 3k characters), the current phase in full with the other phases as one line each, inbox, last log lines, and the notes index of the current phase.
 - `section <file> <heading text>`: each section of a task file whose heading contains the text, to the section end. `section <file> --outline` lists headings with line and size.
 - `status`: the `STATUS.md` block the SessionStart hook injects.
+- `state`: `state: none | halted | awaiting-approval | mid-step | all-done` and `stale: yes | no` (task or repository files changed after the last save).
 - `split <map.json> [--source <file>] [--write]`: moves line ranges of `NOTES.md` (or the source) into `notes/<id>.md` files, losing no line; the original stays in `scratch/`.
 
 Read task files through the helper, not with `cat` or wide `sed` ranges.
@@ -102,10 +103,10 @@ After a step's check passes: tick the step, triage the inbox (§ Inbox), commit 
 Run at the end of a step or phase, when a context-size note appears, or before `/clear`.
 
 1. `git status --short` and `git log --oneline -3`.
-2. Overwrite `STATUS.md`: updated time, branch and sha, phase and step, `State:`, what got done, the one next step, and under "Blocked by" only questions already asked and still unanswered. `State:` is `awaiting-approval` when the report waits for the user's approval (planning gate, research approach), `mid-step` when the step's check has not passed yet, otherwise `halted`. No phase list and no text copied from the plan.
-3. Append one `LOG.md` line: `date | phase.step | what | result | commit or uncommitted`, at most 160 characters. Details go to the notes files.
-4. Move the step's findings to `notes/<step>.md`, task-wide findings and measurements to `NOTES.md`; tick finished steps and phases in `PLAN.md`; record any decision change with its date. A decision that only one step depends on goes to that step's notes file when the step closes; `PLAN.md § Decisions` keeps goal, scope, approach and decisions later steps rely on. Move the plan text of a finished phase from `PLAN.md` to `notes/<phase>.md`, keeping its one-line entry, so the plan stays under about 30 KB.
-5. When the user's instructions say where learned preferences go at a save, move them there; otherwise leave memory files alone.
+2. Append one `LOG.md` line: `date | phase.step | what | result | commit or uncommitted`, at most 160 characters. Details go to the notes files.
+3. Move the step's findings to `notes/<step>.md`, task-wide findings and measurements to `NOTES.md`; tick finished steps and phases in `PLAN.md`; record any decision change with its date. A decision that only one step depends on goes to that step's notes file when the step closes; `PLAN.md § Decisions` keeps goal, scope, approach and decisions later steps rely on. Move the plan text of a finished phase from `PLAN.md` to `notes/<phase>.md`, keeping its one-line entry, so the plan stays under about 30 KB.
+4. When the user's instructions say where learned preferences go at a save, move them there; otherwise leave memory files alone.
+5. Overwrite `STATUS.md` last, so `taskview.py state` reads the save as fresh: updated time, branch and sha, phase and step, `State:`, what got done, the one next step, and under "Blocked by" only questions already asked and still unanswered. `State:` is `awaiting-approval` when the report waits for the user's approval (planning gate, research approach), `mid-step` when the step's check has not passed yet, otherwise `halted`. No phase list and no text copied from the plan.
 6. Give the commit message when one is due and `Commit: on request`. Tell the user to run `/hey-task-new-session`.
 
 ## New session

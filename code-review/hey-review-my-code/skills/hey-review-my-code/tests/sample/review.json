@@ -1,0 +1,70 @@
+{
+  "title": "shop-api session refresh review",
+  "summary": "One open design issue; the session bug is fixed, the naming nit skipped.",
+  "range": "origin/main...feature/session-refresh (+ uncommitted)",
+  "stats": "6 files, +120 -34",
+  "date": "2026-12-03",
+  "verdict": "fix-first",
+  "task": "Sessions refresh their token before it expires.",
+  "taskSource": "PROJ-42",
+  "questions": ["Keep the old /session/renew endpoint for mobile clients?"],
+  "verification": [
+    {"command": "npm test", "result": "84 passed"},
+    {"command": "python3 probe_session.py", "result": "stale token reproduced before the fix, fresh after"}
+  ],
+  "sections": {
+    "task": {"checked": ["Refresh runs before expiry for web and API clients."], "findings": []},
+    "bugs": {
+      "checked": ["Token refresh, cache invalidation, logout."],
+      "findings": [
+        {
+          "id": "B1", "severity": "blocker", "origin": "change", "status": "fixed",
+          "title": "Session returns the cached token after refresh",
+          "location": "src/auth/session.ts:88", "also": ["src/auth/admin.ts:40-44"],
+          "problem": "Callers get the expired token until the cache entry times out.",
+          "proof": {"method": "script", "command": "python3 probe_session.py", "output": "token=stale-0042"},
+          "solutions": [
+            {"title": "Refresh the cache entry", "detail": "Read through the cache refresh call.",
+             "code": "@@ -88 +88 @@\n-  return cache.get(id);\n+  return cache.refresh(id);",
+             "verified": "Applied in worktree; probe prints token=fresh-0043.", "patch": "fixes/B1.patch"}
+          ]
+        },
+        {
+          "id": "B2", "severity": "nit", "status": "skipped",
+          "title": "Log line names the wrong function",
+          "location": "src/auth/session.ts:120",
+          "problem": "The debug log says renew where the code refreshes.",
+          "proof": {"method": "run", "command": "npm run dev -- --log debug", "output": "renew: session 42"},
+          "solutions": [{"title": "Rename the log label", "verified": "Not run: the build checks the string."}]
+        }
+      ]
+    },
+    "security": {"applies": false, "reason": "No input parsing, network or file handling changed."},
+    "tests": {"checked": ["New tests cover refresh and expiry."], "findings": [], "testCount": 42,
+              "mutations": [
+                {"group": "Session", "change": "session.ts:88 drops the refresh call", "command": "npm test",
+                 "result": "caught"},
+                {"group": "Admin", "change": "admin.ts:41 returns early", "command": "npm test",
+                 "result": "Not run: needs the staging database"}
+              ]},
+    "design": {
+      "checked": ["Session and cache responsibilities."],
+      "findings": [
+        {
+          "id": "D1", "severity": "should-fix", "origin": "pre-existing",
+          "title": "Cache knows about token expiry rules",
+          "location": "src/cache/store.ts:12-30",
+          "problem": "Expiry policy lives in the generic cache, so every cache user inherits session rules.",
+          "proof": {"method": "code", "command": "rg -n expiresAt src/cache", "output": "src/cache/store.ts:14: expiresAt"},
+          "solutions": [
+            {"title": "Move expiry into the session module", "verified": "Not run: needs a wider refactor."},
+            {"title": "Pass an expiry callback to the cache", "verified": "Not run: depends on the open question."}
+          ]
+        }
+      ]
+    },
+    "integration": {"checked": ["Route names follow the existing /session prefix."], "findings": []},
+    "simplicity": {"checked": ["No duplicated refresh logic."], "findings": []},
+    "comments": {"checked": ["New comments are short and current."], "findings": []}
+  }
+}

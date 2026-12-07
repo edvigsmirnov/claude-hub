@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print the parts of a task folder that a step needs.
 
-Commands: resume, section, status, list, split. The task folder resolves like the
+Commands: resume, section, status, state, list, split. The task folder resolves like the
 SessionStart hook: the branch slug folder under the git root, else the slug
 named in .claude/tasks/ACTIVE.
 """
@@ -21,19 +21,22 @@ HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 PHASE = re.compile(r"^(\d[0-9A-Za-z]*)\.\s+\[(.)\]")
 UPDATED = re.compile(r"^Updated:\s*(\d{4}-\d{2}-\d{2})")
+STATE_LINE = re.compile(r"^State:\s*([a-z-]+)")
 SPLIT_TARGET = re.compile(r"^(NOTES\.md|notes/[^/]+\.md|drop)$")
 PLAN_SECTIONS_SHOWN = ("Verify", "Decide by", "Decisions")
 PLAN_SECTIONS_SUMMARIZED = ("Phases", "Inbox")
+SAVED_STATES = ("halted", "awaiting-approval", "mid-step")
+DECISION_HEADS_LIMIT = 3000
+DECISION_HEAD_WIDTH = 120
 DECISIONS_LIMIT = 6000
 PLAN_LIMIT_KB = 30
 NOTES_LIMIT_KB = 60
 STALE_DAYS = 5
 STATUS_LINES = 40
 LOG_LINES = 5
-INBOX_WIDTH = 120
 
 
-def run_git(directory, *args):
+def run_git(directory, *args, strip=True):
     try:
         result = subprocess.run(
             ["git", "-C", str(directory), *args],
@@ -43,7 +46,7 @@ def run_git(directory, *args):
         return None
     if result.returncode != 0:
         return None
-    return result.stdout.strip()
+    return result.stdout.strip() if strip else result.stdout
 
 
 def find_root(directory):
@@ -179,6 +182,15 @@ def shorten(text, width):
     return text if len(text) <= width else text[:width - 3] + "..."
 
 
+def build_decision_heads(section):
+    heads = [line[2:].strip() for line in section[1:] if line.startswith("- ")]
+    return [
+        f"## Decisions: {len(heads)} entries, {format_size(measure(section))}, first lines only;"
+        " full text: taskview.py section PLAN.md Decisions",
+        *(f"- {shorten(head, DECISION_HEAD_WIDTH)}" for head in heads),
+    ]
+
+
 def describe_git(directory):
     branch = run_git(directory, "symbolic-ref", "--short", "HEAD")
     if branch is None and run_git(directory, "rev-parse", "--git-dir") is None:
@@ -218,8 +230,12 @@ def build_resume(folder, directory, with_status):
     header, sections = split_plan(plan)
     out += ["", "# PLAN.md", *strip_blank_tail(header)]
     for title in PLAN_SECTIONS_SHOWN:
-        if title in sections:
-            start, end = sections[title]
+        if title not in sections:
+            continue
+        start, end = sections[title]
+        if title == "Decisions" and measure(plan[start:end]) > DECISION_HEADS_LIMIT:
+            out += ["", *build_decision_heads(plan[start:end])]
+        else:
             out += ["", *strip_blank_tail(plan[start:end])]
     if "Decisions" in sections:
         start, end = sections["Decisions"]
@@ -258,7 +274,7 @@ def build_resume(folder, directory, with_status):
         start, end = sections["Inbox"]
         entries = parse_inbox(plan[start + 1:end])
         out += ["", f"## Inbox: {len(entries)} entries"]
-        out += [f"- {shorten(entry, INBOX_WIDTH)}" for entry in entries]
+        out += [f"- {entry}" for entry in entries]
 
     log = [line for line in read_lines(folder / "LOG.md")
            if line.strip() and not line.startswith("#") and not is_comment(line)]
@@ -304,6 +320,64 @@ def build_status(folder):
         return []
     slug = folder.name
     return [f"Active task `{slug}`. Status from .claude/tasks/{slug}/STATUS.md:", *lines[:STATUS_LINES]]
+
+
+def read_saved_state(status_path):
+    for line in read_lines(status_path):
+        match = STATE_LINE.match(line)
+        if match and match.group(1) in SAVED_STATES:
+            return match.group(1)
+    return "halted"
+
+
+def parse_changed_paths(porcelain):
+    """Return the paths of `git status --porcelain -z` output; renames give their new path."""
+    tokens = porcelain.split("\0")
+    paths = []
+    index = 0
+    while index < len(tokens):
+        entry = tokens[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        if entry[0] in "RC":
+            index += 1
+    return paths
+
+
+def find_newest_change(folder, directory):
+    """Return the newest time of the task files, the changed repository files and the HEAD commit."""
+    paths = [folder / "PLAN.md", folder / "LOG.md", folder / "NOTES.md", *(folder / "notes").glob("*")]
+    times = []
+    top = run_git(directory, "rev-parse", "--show-toplevel")
+    if top:
+        porcelain = run_git(directory, "status", "--porcelain", "-z", "--untracked-files=all", strip=False)
+        changed = [Path(top) / path for path in parse_changed_paths(porcelain or "")]
+        paths += [path for path in changed if not path.is_relative_to(folder.parent)]
+        head_time = run_git(directory, "log", "-1", "--format=%ct")
+        if head_time:
+            times.append(int(head_time))
+    times += [path.stat().st_mtime for path in paths if path.is_file()]
+    return max(times, default=0)
+
+
+def build_state(folder, directory):
+    if folder is None:
+        return ["state: none", "stale: no"]
+    plan = read_lines(folder / "PLAN.md")
+    _, sections = split_plan(plan)
+    phases = []
+    if "Phases" in sections:
+        start, end = sections["Phases"]
+        phases = parse_phases(plan[start + 1:end])
+    status_path = folder / "STATUS.md"
+    if phases and find_current_phase(phases) is None:
+        state = "all-done"
+    else:
+        state = read_saved_state(status_path)
+    stale = not status_path.is_file() or status_path.stat().st_mtime < find_newest_change(folder, directory)
+    return [f"state: {state}", f"stale: {'yes' if stale else 'no'}"]
 
 
 def read_exact_lines(path):
@@ -465,6 +539,7 @@ def main(argv=None):
     section.add_argument("text", nargs="?", help="text the heading contains, case ignored")
     section.add_argument("--outline", action="store_true", help="print headings with line and size instead")
     commands.add_parser("status", parents=[common], help="STATUS.md block for the SessionStart hook")
+    commands.add_parser("state", parents=[common], help="state class and staleness for the menu")
     listing = commands.add_parser("list", parents=[common], help="tasks of the repo with their flags")
     listing.add_argument("--root", type=Path, help="repo root holding .claude/tasks")
     split = commands.add_parser("split", parents=[common], help="split a notes file into notes/<id>.md by line ranges")
@@ -477,6 +552,8 @@ def main(argv=None):
     if args.command == "status":
         folder = find_task(directory)
         out = build_status(folder) if folder else []
+    elif args.command == "state":
+        out = build_state(find_task(directory), directory)
     elif args.command == "list":
         out = build_list(args.root or find_root(directory), datetime.date.today())
     elif args.command == "resume":

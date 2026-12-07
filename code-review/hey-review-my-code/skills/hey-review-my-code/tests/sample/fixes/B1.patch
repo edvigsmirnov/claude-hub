@@ -1,0 +1,6 @@
+diff --git a/src/auth/session.ts b/src/auth/session.ts
+--- a/src/auth/session.ts
++++ b/src/auth/session.ts
+@@ -88 +88 @@
+-  return cache.get(id);
++  return cache.refresh(id);

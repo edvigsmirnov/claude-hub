@@ -1,0 +1,353 @@
+import copy
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SKILL_FOLDER = Path(__file__).resolve().parent.parent
+SCRIPT = SKILL_FOLDER / "build_report.py"
+sys.path.insert(0, str(SKILL_FOLDER))
+sys.dont_write_bytecode = True
+
+import build_report  # noqa: E402
+
+
+def make_finding(finding_id, severity="should-fix", **changes):
+    finding = {
+        "id": finding_id,
+        "severity": severity,
+        "title": f"Finding {finding_id}",
+        "location": "src/app file.py:12-14",
+        "problem": "Callers get a stale value.",
+        "proof": {"method": "script", "command": "python3 probe.py", "output": "stale"},
+        "solutions": [{"title": "Refresh first", "verified": "Applied in worktree; probe prints fresh."}],
+    }
+    finding.update(changes)
+    return finding
+
+
+def make_valid_review():
+    sections = {
+        section["id"]: {"checked": [f"{section['title']} checked."], "findings": []}
+        for section in build_report.SECTIONS
+    }
+    sections["security"] = {"applies": False, "reason": "No input, network or file handling changed."}
+    sections["tests"].update(testCount=12, mutations=[
+        {"group": "Session cache", "change": "src/app.py:3 returns early", "command": "make test",
+         "result": "caught"},
+    ])
+    sections["bugs"]["findings"] = [make_finding("B1", "nit"), make_finding("B2", "blocker", status="fixed")]
+    sections["design"]["findings"] = [make_finding("D1", "should-fix", origin="pre-existing",
+                                                   proof={"method": "code", "command": "rg x", "output": "a:1"})]
+    return {
+        "title": "repo feature review </script><!--",
+        "summary": "One fixed blocker.",
+        "range": "origin/main...feature",
+        "verdict": "ship",
+        "sections": sections,
+        "questions": ["Keep the old endpoint?"],
+        "verification": [{"command": "make test", "result": "12 passed"}],
+        "groups": [{"name": "Session cache", "files": ["src/app.py", "tests/test_app.py"]}],
+        "areas": ["task", "bugs", "tests", "design", "integration", "simplicity", "comments"],
+        "areasSkipped": {"security": "No input, network or file handling changed."},
+    }
+
+
+def write_state(folder):
+    files = [
+        {"path": "src/app.py", "class": "source"},
+        {"path": "src/cli.py", "class": "source"},
+        {"path": "tests/test_app.py", "class": "test"},
+        {"path": "README.md", "class": "docs"},
+    ]
+    (folder / "state.json").write_text(json.dumps({"files": files}))
+
+
+INVALID_CASES = [
+    ("empty groups", lambda data: data.update(groups=[]), "groups: must be a non-empty list"),
+    ("group without files", lambda data: data["groups"][0].update(files=[]),
+     "groups[0].files: must be a non-empty list of paths"),
+    ("group without name", lambda data: data["groups"][0].pop("name"), "groups[0].name: missing text"),
+    ("group not an object", lambda data: data.update(groups=["src/app.py"]), "groups[0].name: missing text"),
+    ("unknown area", lambda data: data["areas"].append("style"), "areas: unknown area 'style'"),
+    ("required area skipped", lambda data: data["areasSkipped"].update(bugs="x"),
+     "areasSkipped.bugs: only security and tests may be skipped"),
+    ("skipped without reason", lambda data: data["areasSkipped"].update(security=""),
+     "areasSkipped.security: missing text"),
+    ("skipped and listed", lambda data: data["areas"].append("security"), "areasSkipped.security: also listed"),
+    ("skipped but applies", lambda data: data["sections"].update(security={"checked": ["x"], "findings": []}),
+     "areasSkipped.security: sections.security must say applies false"),
+    ("excluded not an object", lambda data: data.update(excluded=["docs/x.py"]), "excluded: must be an object"),
+    ("empty areas", lambda data: data.update(areas=[]), "areas: must be a non-empty list"),
+    ("no test count", lambda data: data["sections"]["tests"].pop("testCount"), "sections.tests.testCount: give"),
+    ("no mutations", lambda data: data["sections"]["tests"].pop("mutations"),
+     "sections.tests.mutations: list the mutation runs"),
+    ("group without mutation", lambda data: data["groups"].append({"name": "Login", "files": ["src/login.py"]}),
+     "sections.tests.mutations: no mutation run for group 'Login'"),
+    ("bad mutation result", lambda data: data["sections"]["tests"]["mutations"][0].update(result="ok"),
+     "sections.tests.mutations[0].result: must be caught, survived"),
+    ("mutation without command", lambda data: data["sections"]["tests"]["mutations"][0].pop("command"),
+     "sections.tests.mutations[0].command: missing text"),
+    ("survived without finding", lambda data: data["sections"]["tests"]["mutations"][0].update(result="survived"),
+     "sections.tests.mutations: 1 survived, but no finding is proven by mutation"),
+    ("skipped not an object", lambda data: data.update(areasSkipped=["security"]),
+     "areasSkipped: must be an object"),
+    ("missing title", lambda data: data.pop("title"), "title: missing text"),
+    ("missing summary", lambda data: data.update(summary=" "), "summary: missing text"),
+    ("missing range", lambda data: data.pop("range"), "range: missing text"),
+    ("bad verdict", lambda data: data.update(verdict="maybe"), "verdict: must be one of"),
+    ("no verification", lambda data: data.update(verification=[]), "verification: list the commands run"),
+    ("verification without result", lambda data: data["verification"][0].pop("result"),
+     "verification[0].result: missing text"),
+    ("missing section", lambda data: data["sections"].pop("comments"), "sections.comments: missing"),
+    ("unknown section", lambda data: data["sections"].update(style={"checked": ["x"]}),
+     "sections.style: unknown section"),
+    ("empty checked", lambda data: data["sections"]["task"].update(checked=[]), "sections.task.checked"),
+    ("required section left out", lambda data: data["sections"].update(bugs={"applies": False, "reason": "x"}),
+     "sections.bugs.applies: only security and tests"),
+    ("left out without reason", lambda data: data["sections"]["security"].pop("reason"),
+     "sections.security.reason: missing text"),
+    ("left out with findings", lambda data: data["sections"]["security"].update(findings=[make_finding("X1")]),
+     "sections.security.findings: a section that does not apply"),
+    ("id prefix", lambda data: data["sections"]["bugs"]["findings"][0].update(id="D7"),
+     "must be B and a number in bugs"),
+    ("duplicate id", lambda data: data["sections"]["bugs"]["findings"][1].update(id="B1"), "duplicate id B1"),
+    ("bad severity", lambda data: data["sections"]["bugs"]["findings"][0].update(severity="major"),
+     "severity: must be one of"),
+    ("bad location", lambda data: data["sections"]["bugs"]["findings"][0].update(location="src/app.py"),
+     "must be path:line or path:line-line"),
+    ("bad also location", lambda data: data["sections"]["bugs"]["findings"][0].update(also=["src/b.py:x"]),
+     "also[0]: 'src/b.py:x' must be path:line"),
+    ("bad proof method", lambda data: data["sections"]["bugs"]["findings"][0]["proof"].update(method="hunch"),
+     "proof.method: must be one of"),
+    ("bug proven by code", lambda data: data["sections"]["bugs"]["findings"][0]["proof"].update(method="code"),
+     "a bug needs a run proof"),
+    ("empty proof output", lambda data: data["sections"]["bugs"]["findings"][0]["proof"].update(output=""),
+     "proof.output: missing text"),
+    ("empty proof command", lambda data: data["sections"]["bugs"]["findings"][0]["proof"].pop("command"),
+     "proof.command: missing text"),
+    ("no solutions", lambda data: data["sections"]["bugs"]["findings"][0].update(solutions=[]),
+     "solutions: at least one solution required"),
+    ("solution without title", lambda data: data["sections"]["bugs"]["findings"][0]["solutions"][0].pop("title"),
+     "solutions[0].title: missing text"),
+    ("solution without verified",
+     lambda data: data["sections"]["bugs"]["findings"][0]["solutions"][0].pop("verified"),
+     "solutions[0].verified: missing text"),
+    ("not run without reason",
+     lambda data: data["sections"]["bugs"]["findings"][0]["solutions"][0].update(verified="Not run"),
+     "write 'Not run: <reason>'"),
+    ("missing patch file",
+     lambda data: data["sections"]["bugs"]["findings"][0]["solutions"][0].update(patch="fixes/B1.patch"),
+     "no file fixes/B1.patch"),
+    ("bad origin", lambda data: data["sections"]["bugs"]["findings"][0].update(origin="old"),
+     "origin: must be one of"),
+    ("bad status", lambda data: data["sections"]["bugs"]["findings"][0].update(status="done"),
+     "status: must be one of"),
+    ("ship with open blocker", lambda data: data["sections"]["bugs"]["findings"][1].update(status="open"),
+     "verdict: ship with open blocker or should-fix findings B2"),
+    ("finding not an object", lambda data: data["sections"]["task"].update(findings=["T1"]),
+     "findings[0]: must be an object"),
+]
+
+
+class ValidateTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+
+    def test_valid_review_has_no_problems(self):
+        self.assertEqual(build_report.validate(make_valid_review(), self.folder), [])
+
+    def test_triage_fields_are_optional(self):
+        data = make_valid_review()
+        for key in ("groups", "areas", "areasSkipped"):
+            data.pop(key)
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_each_rule_rejects_its_invalid_sample(self):
+        for name, change, expected in INVALID_CASES:
+            with self.subTest(name):
+                data = make_valid_review()
+                change(data)
+                problems = build_report.validate(data, self.folder)
+                self.assertTrue(any(expected in problem for problem in problems), problems)
+
+    def test_existing_patch_and_not_run_reason_pass(self):
+        data = make_valid_review()
+        (self.folder / "fixes").mkdir()
+        (self.folder / "fixes" / "B1.patch").write_text("diff\n")
+        solution = data["sections"]["bugs"]["findings"][0]["solutions"][0]
+        solution.update(patch="fixes/B1.patch", verified="Not run: needs the device build.")
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_pre_existing_should_fix_allows_ship(self):
+        data = make_valid_review()
+        self.assertEqual(data["sections"]["design"]["findings"][0]["origin"], "pre-existing")
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_work_folder_state_requires_every_source_and_test_file_read(self):
+        write_state(self.folder)
+        problems = build_report.validate(make_valid_review(), self.folder)
+        self.assertEqual(problems, ["triage: source and test files in no group and not excluded (1):\n  src/cli.py"])
+        data = make_valid_review()
+        data["excluded"] = {"src/cli.py": "entry point stub, no logic"}
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_mutation_rules_follow_tests_section_and_source_groups(self):
+        data = make_valid_review()
+        data["sections"]["tests"] = {"applies": False, "reason": "No tested behaviour changed."}
+        data["areasSkipped"]["tests"] = "No tested behaviour changed."
+        data["areas"].remove("tests")
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+        write_state(self.folder)
+        data = make_valid_review()
+        data["excluded"] = {"src/cli.py": "entry point stub, no logic"}
+        data["groups"].append({"name": "Test helpers", "files": ["tests/test_app.py"]})
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+        mutation = data["sections"]["tests"]["mutations"][0]
+        mutation["result"] = "Not run: needs the device build."
+        self.assertEqual(build_report.validate(data, self.folder), [])
+        mutation["result"] = "survived"
+        finding = make_finding("Q1", "nit", proof={"method": "mutation", "command": "make test", "output": "12 passed"})
+        data["sections"]["tests"]["findings"] = [finding]
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_non_object_data_is_rejected(self):
+        self.assertEqual(build_report.validate([1, 2]), ["review data must be a JSON object"])
+
+
+class CommandTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="report test ")
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.data_path = self.folder / "review.json"
+
+    def run_script(self, *args):
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), *args], capture_output=True, text=True)
+
+    def test_malformed_json_names_line_and_column(self):
+        self.data_path.write_text('{\n  "title": "x",\n  "summary" "y"\n}\n')
+        result = self.run_script("--check", str(self.data_path))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("review.json:3:13: Expecting ':' delimiter", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_check_validates_without_writing(self):
+        self.data_path.write_text(json.dumps(make_valid_review()))
+        result = self.run_script("--check", str(self.data_path))
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "review data valid"))
+        self.assertEqual(list(self.folder.iterdir()), [self.data_path])
+
+    def test_invalid_data_exits_with_problems(self):
+        data = make_valid_review()
+        data.pop("summary")
+        self.data_path.write_text(json.dumps(data))
+        result = self.run_script("--check", str(self.data_path))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("summary: missing text", result.stderr)
+
+    def test_page_sorts_findings_and_injects_schema(self):
+        self.data_path.write_text(json.dumps(make_valid_review()))
+        page_path = self.folder / "report.html"
+        result = self.run_script(str(self.data_path), str(page_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = page_path.read_text()
+        self.assertNotIn("{{", page)
+        self.assertEqual(page.count("</script>"), 2)
+        embedded = re.search(r'id="review-data">(.*?)</script>', page, re.DOTALL).group(1)
+        data = json.loads(embedded)
+        self.assertEqual([finding["id"] for finding in data["sections"]["bugs"]["findings"]], ["B2", "B1"])
+        schema = json.loads(re.search(r"const SCHEMA = (.*?);\n", page).group(1))
+        self.assertEqual([section["letter"] for section in schema["sections"]], list("TBXQDISC"))
+
+    def test_page_embeds_coverage_from_work_folder(self):
+        write_state(self.folder)
+        data = make_valid_review()
+        data["excluded"] = {"src/cli.py": "entry point stub, no logic"}
+        self.data_path.write_text(json.dumps(data))
+        page_path = self.folder / "report.html"
+        result = self.run_script(str(self.data_path), str(page_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        embedded = re.search(r'id="review-data">(.*?)</script>', page_path.read_text(), re.DOTALL).group(1)
+        self.assertEqual(json.loads(embedded)["coverage"],
+                         {"read": 2, "total": 3, "excluded": {"src/cli.py": "entry point stub, no logic"}})
+
+    def test_page_is_full_document(self):
+        page = build_report.render_page(make_valid_review())
+        self.assertTrue(page.startswith("<!DOCTYPE html>\n<html lang=\"en\">"), page[:80])
+        head = page[:page.index("</head>")]
+        self.assertIn('<meta charset="utf-8">', head)
+        self.assertIn('content="width=device-width', head)
+        self.assertTrue(page.rstrip().endswith("</body>\n</html>"), page[-80:])
+
+    def test_sorting_keeps_input_file_order(self):
+        original = make_valid_review()
+        sorted_copy = build_report.sort_findings(copy.deepcopy(original))
+        self.assertEqual([finding["id"] for finding in original["sections"]["bugs"]["findings"]], ["B1", "B2"])
+        self.assertEqual([finding["id"] for finding in sorted_copy["sections"]["bugs"]["findings"]], ["B2", "B1"])
+
+
+SAMPLE = Path(__file__).resolve().parent / "sample" / "review.json"
+CHROME = next(filter(None, map(shutil.which, ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"])), None)
+
+
+@unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")
+class RenderTest(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        data = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        assert build_report.validate(data, SAMPLE.parent) == []
+        data["coverage"] = {"read": 3, "total": 4, "excluded": {"src/legacy.ts": "removed next release"}}
+        with tempfile.TemporaryDirectory(prefix="report render ") as folder:
+            page = Path(folder) / "report.html"
+            page.write_text(build_report.render_page(data), encoding="utf-8")
+            result = subprocess.run(
+                [CHROME, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={folder}/profile",
+                 "--host-resolver-rules=MAP * ~NOTFOUND", "--dump-dom", page.as_uri()],
+                capture_output=True, text=True, timeout=60)
+        cls.dom = result.stdout
+
+    def get_matrix_counts(self, section_id):
+        row = re.search(rf'<a href="#{section_id}">.*?</tr>', self.dom).group(0)
+        return [int(count) for count in re.findall(r"<td[^>]*>(\d+)</td>", row)]
+
+    def test_script_ran_to_end(self):
+        self.assertIn("<h2>Commands run</h2>", self.dom)
+
+    def test_new_fields_render(self):
+        for text in ("Also: src/auth/admin.ts:40-44", ">Pre-existing<", ">Fixed<", ">Skipped<",
+                     "Patch: fixes/B1.patch", 'class="finding closed" data-severity="blocker" id="B1"'):
+            with self.subTest(text):
+                self.assertIn(text, self.dom)
+        self.assertEqual(self.dom.count(">Pre-existing<"), 1)
+
+    def test_coverage_and_not_read_list_render(self):
+        self.assertIn("<span>read 3 of 4 source and test files</span>", self.dom)
+        self.assertIn("<h4>Not read</h4><ul><li>src/legacy.ts: removed next release</li></ul>", self.dom)
+
+    def test_mutations_render_with_test_count(self):
+        self.assertIn("<h4>Mutations: 2 run against 42 tests, 1 caught, 0 survived, 1 not run</h4>", self.dom)
+        self.assertIn("<li>Session · session.ts:88 drops the refresh call: caught</li>", self.dom)
+
+    def test_cards_show_chat_numbers(self):
+        self.assertRegex(self.dom, r'id="D1">.*?>5\.1</span><span class="finding-id">D1<')
+        self.assertRegex(self.dom, r'id="B2">.*?>2\.2</span><span class="finding-id">B2<')
+
+    def test_matrix_counts_open_findings_only(self):
+        self.assertEqual(self.get_matrix_counts("bugs"), [0, 0, 0])
+        self.assertEqual(self.get_matrix_counts("design"), [0, 1, 0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -232,6 +232,34 @@ class ResumeTest(TaskFolderTest):
         _, out, _ = self.resume()
         self.assertIn("! Decisions are", out)
 
+    def test_decision_heads_over_limit(self):
+        decisions = "".join(
+            f"- 2026-12-01 Decision {n} {'x' * 150}\n  continuation {n} {'y' * 100}\n" for n in range(12)
+        )
+        write_task(self.tasks, "sample", plan=PLAN.replace("- 2026-12-01 Decision one.\n", decisions))
+        _, out, _ = self.resume()
+        self.assertIn("## Decisions: 12 entries, ", out)
+        self.assertIn("full text: taskview.py section PLAN.md Decisions", out)
+        heads = [line for line in out.splitlines() if line.startswith("- 2026-12-01 Decision")]
+        self.assertEqual(len(heads), 12)
+        self.assertTrue(all(len(line) == 2 + taskview.DECISION_HEAD_WIDTH for line in heads))
+        self.assertTrue(heads[0].endswith("..."))
+        self.assertNotIn("continuation", out)
+        self.assertNotIn("! Decisions are", out)
+
+    def test_decisions_in_full_under_limit(self):
+        decisions = "- 2026-12-01 Decision one.\n  Its second line.\n"
+        write_task(self.tasks, "sample", plan=PLAN.replace("- 2026-12-01 Decision one.\n", decisions))
+        _, out, _ = self.resume()
+        self.assertIn("## Decisions\n\n- 2026-12-01 Decision one.\n  Its second line.", out)
+        self.assertNotIn("first lines only", out)
+
+    def test_inbox_entries_in_full(self):
+        entry = "- 2026-12-03 Second entry " + "z" * 300 + "\n"
+        write_task(self.tasks, "sample", plan=PLAN.replace("- 2026-12-03 Second entry\n", entry))
+        _, out, _ = self.resume()
+        self.assertIn(entry.strip(), out)
+
     def test_git_line(self):
         self.init_git("feature/x")
         write_task(self.tasks, "feature-x")
@@ -281,6 +309,101 @@ class StatusTest(TaskFolderTest):
     def test_status_empty_without_task(self):
         code, out, _ = run_main("status", "--dir", str(self.root))
         self.assertEqual((code, out), (0, ""))
+
+
+class StateTest(TaskFolderTest):
+    def write_sample(self, plan=PLAN, status="# Status\n"):
+        folder = write_task(self.tasks, "sample", plan=plan, status=status)
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        return folder
+
+    def set_times(self, folder, status_time, other_time):
+        for path in folder.rglob("*"):
+            os.utime(path, (other_time, other_time))
+        os.utime(folder / "STATUS.md", (status_time, status_time))
+
+    def state(self):
+        code, out, _ = run_main("state", "--dir", str(self.root))
+        self.assertEqual(code, 0)
+        return out.splitlines()
+
+    def test_no_task(self):
+        self.assertEqual(self.state(), ["state: none", "stale: no"])
+
+    def test_saved_states(self):
+        folder = self.write_sample()
+        cases = {
+            "State: halted\n": "halted",
+            "State: awaiting-approval\n": "awaiting-approval",
+            "State: mid-step (check failed)\n": "mid-step",
+            "State: unknown\n": "halted",
+            "Phase: 3 of 5\n": "halted",
+        }
+        for line, expected in cases.items():
+            with self.subTest(line):
+                (folder / "STATUS.md").write_text("# Status\n\n" + line, encoding="utf-8")
+                self.assertEqual(self.state()[0], f"state: {expected}")
+
+    def test_all_done_with_dropped_phase(self):
+        self.write_sample(plan=PLAN.replace("[ ]", "[x]"), status="State: mid-step\n")
+        self.assertEqual(self.state()[0], "state: all-done")
+
+    def test_fresh_status(self):
+        folder = self.write_sample()
+        (folder / "notes").mkdir()
+        (folder / "notes" / "3.1.md").write_text("# Step\n")
+        now = time.time()
+        self.set_times(folder, now, now - 60)
+        self.assertEqual(self.state()[1], "stale: no")
+
+    def test_task_file_newer(self):
+        folder = self.write_sample()
+        now = time.time()
+        self.set_times(folder, now - 60, now - 120)
+        os.utime(folder / "PLAN.md", (now, now))
+        self.assertEqual(self.state()[1], "stale: yes")
+        (folder / "notes").mkdir()
+        (folder / "notes" / "3.1.md").write_text("# Step\n")
+        os.utime(folder / "PLAN.md", (now - 120, now - 120))
+        self.assertEqual(self.state()[1], "stale: yes")
+
+    def test_missing_status_is_stale(self):
+        folder = self.write_sample()
+        (folder / "STATUS.md").unlink()
+        self.assertEqual(self.state(), ["state: halted", "stale: yes"])
+
+    def test_repository_change_newer(self):
+        self.init_git("dev")
+        folder = self.write_sample()
+        source = self.root / "src" / "main.py"
+        source.parent.mkdir()
+        source.write_text("print()\n")
+        now = time.time()
+        self.set_times(folder, now - 60, now - 120)
+        os.utime(source, (now - 120, now - 120))
+        scratch = folder / "scratch" / "capture.txt"
+        scratch.parent.mkdir()
+        scratch.write_text("x\n")
+        self.assertEqual(self.state()[1], "stale: no")
+        os.utime(source, (now, now))
+        self.assertEqual(self.state()[1], "stale: yes")
+
+    def test_head_commit_newer(self):
+        self.init_git("dev")
+        (self.root / ".gitignore").write_text(".claude/\n")
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+        subprocess.run(["git", "-C", str(self.root), *identity, "add", ".gitignore"], check=True)
+        subprocess.run(["git", "-C", str(self.root), *identity, "commit", "-q", "-m", "first"], check=True)
+        folder = self.write_sample()
+        now = time.time()
+        self.set_times(folder, now - 3600, now - 7200)
+        self.assertEqual(self.state()[1], "stale: yes")
+        self.set_times(folder, now + 60, now - 7200)
+        self.assertEqual(self.state()[1], "stale: no")
+
+    def test_changed_paths_of_renames(self):
+        porcelain = " M a.py\0R  new.py\0old.py\0?? dir/b c.py\0"
+        self.assertEqual(taskview.parse_changed_paths(porcelain), ["a.py", "new.py", "dir/b c.py"])
 
 
 class ListTest(TaskFolderTest):
