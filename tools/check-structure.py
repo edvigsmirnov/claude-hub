@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""Check the hub layout, item READMEs and part names."""
+import argparse
+import ast
+import hashlib
+import json
+import posixpath
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+CATEGORIES = (
+    "task-management",
+    "code-review",
+    "code-quality",
+    "context-efficiency",
+    "reply-language",
+    "toolset-improvement",
+    "projects",
+)
+PROJECTS_CATEGORY = "projects"
+TOP_LEVEL_FILES = {"README.md", "CLAUDE.md", ".gitlab-ci.yml", ".gitignore"}
+TOP_LEVEL_FOLDERS = {"tools", *CATEGORIES}
+SKIPPED_NAMES = {".git", ".claude", ".idea", ".vscode", "__pycache__", ".pytest_cache"}
+ITEM_ENTRIES = {"README.md", "skills", "plugins"}
+REQUIRED_HEADINGS = ("## What it does", "## How to use")
+SCOPES = {"user", "project"}
+NAME_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+FRONTMATTER_KEY = re.compile(r"^([A-Za-z][\w-]*):\s*(.*)$")
+PERSONAL_PATH = re.compile(r"/home/[a-z_][\w.-]*/|/Users/[A-Za-z][\w.-]*/|C:\\Users\\", re.IGNORECASE)
+PLUGIN_ROOT_PATH = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\s\"']+)")
+DUPLICATE_MIN_BYTES = 200
+
+
+@dataclass(frozen=True)
+class Finding:
+    path: str
+    rule: int
+    message: str
+
+    def __str__(self):
+        return f"{self.path}: rule {self.rule}: {self.message}"
+
+
+class Checker:
+    def __init__(self, root):
+        self.root = root
+        self.findings = []
+        self.items = []
+        self.part_owners = {}
+        self.file_owners = {}
+
+    def report(self, path, rule, message):
+        relative = path.relative_to(self.root).as_posix() if path.is_absolute() else str(path)
+        self.findings.append(Finding(relative or ".", rule, message))
+
+    def run(self):
+        self.check_top_level()
+        for category in CATEGORIES:
+            folder = self.root / category
+            if folder.is_dir():
+                self.check_category(folder)
+        return self.findings
+
+    def check_top_level(self):
+        for entry in list_entries(self.root):
+            allowed = TOP_LEVEL_FOLDERS if entry.is_dir() else TOP_LEVEL_FILES
+            if entry.name not in allowed:
+                self.report(entry, 1, "not allowed at the top level")
+
+    def check_category(self, category):
+        for entry in list_entries(category):
+            if not entry.is_dir():
+                self.report(entry, 2, "file outside an item folder")
+            elif category.name == PROJECTS_CATEGORY:
+                self.check_projects_group(entry)
+            else:
+                self.check_item(entry)
+
+    def check_projects_group(self, group):
+        if (group / "README.md").exists():
+            self.report(group, 2, "item folder directly under projects/; use projects/<repository-name>/ or projects/shared/")
+            return
+        self.check_name(group)
+        for entry in list_entries(group):
+            if entry.is_dir():
+                self.check_item(entry)
+            else:
+                self.report(entry, 2, "file outside an item folder")
+
+    def check_name(self, folder):
+        if not NAME_PATTERN.match(folder.name):
+            self.report(folder, 3, "name is not lowercase words joined by hyphens")
+        elif "repo" in folder.name.split("-"):
+            self.report(folder, 4, 'name uses the word "repo"; write "repository"')
+
+    def check_item(self, folder):
+        self.check_name(folder)
+        for entry in list_entries(folder):
+            if entry.name not in ITEM_ENTRIES:
+                self.report(entry, 5, "item folder holds only README.md, skills/ and plugins/")
+        skills = self.list_parts(folder / "skills")
+        plugins = self.list_parts(folder / "plugins")
+        self.check_item_readme(folder, has_plugin=bool(plugins))
+        self.items.append(folder)
+        for skill in skills:
+            self.check_part_name(skill)
+            self.check_skill(skill)
+        for plugin in plugins:
+            self.check_part_name(plugin)
+            self.check_plugin(plugin, {part.name: part for part in skills + plugins})
+        for part in skills + plugins:
+            self.check_python_imports(part)
+        self.check_files(folder)
+
+    def list_parts(self, folder):
+        if not folder.is_dir():
+            return []
+        parts = []
+        for entry in list_entries(folder):
+            if entry.is_dir():
+                parts.append(entry)
+            else:
+                self.report(entry, 5, f"{folder.name}/ holds only folders")
+        return parts
+
+    def check_item_readme(self, folder, has_plugin):
+        readme = folder / "README.md"
+        if not readme.is_file():
+            self.report(folder, 6, "README.md is missing")
+            return
+        text = readme.read_text(encoding="utf-8")
+        header = parse_frontmatter(text)
+        if header.get("name") != folder.name:
+            self.report(readme, 6, f"name must be {folder.name!r}")
+        for key in ("description", "author"):
+            if not header.get(key):
+                self.report(readme, 6, f"{key} is missing")
+        if "\n" in header.get("description", ""):
+            self.report(readme, 6, "description must be one line")
+        if folder.relative_to(self.root).parts[0] == PROJECTS_CATEGORY and not header.get("repositories"):
+            self.report(readme, 6, "repositories is missing")
+        scope = header.get("scope")
+        if scope is not None and scope not in SCOPES:
+            self.report(readme, 6, "scope must be user or project")
+        if scope == "project" and has_plugin:
+            self.report(readme, 6, "an item with a plugin installs at user scope")
+        lines = text.splitlines()
+        for heading in REQUIRED_HEADINGS:
+            if heading not in lines:
+                self.report(readme, 6, f"heading {heading!r} is missing")
+
+    def check_part_name(self, part):
+        self.check_name(part)
+        owner = self.part_owners.setdefault(part.name, part)
+        if owner != part:
+            self.report(part, 8, f"part name also used by {owner.relative_to(self.root).as_posix()}")
+
+    def check_skill(self, skill):
+        skill_file = skill / "SKILL.md"
+        if not skill_file.is_file():
+            self.report(skill, 7, "SKILL.md is missing")
+            return
+        header = parse_frontmatter(skill_file.read_text(encoding="utf-8"))
+        if header.get("name") != skill.name:
+            self.report(skill_file, 7, f"name must be {skill.name!r}")
+        if not header.get("description"):
+            self.report(skill_file, 7, "description is missing")
+
+    def check_plugin(self, plugin, install_parts):
+        manifest = read_json(plugin / ".claude-plugin" / "plugin.json")
+        if manifest is None:
+            self.report(plugin, 9, ".claude-plugin/plugin.json is missing or not valid JSON")
+        elif manifest.get("name") != plugin.name:
+            self.report(plugin / ".claude-plugin" / "plugin.json", 9, f"name must be {plugin.name!r}")
+        hooks_file = plugin / "hooks" / "hooks.json"
+        if not hooks_file.exists():
+            return
+        hooks = read_json(hooks_file)
+        if hooks is None:
+            self.report(hooks_file, 9, "not valid JSON")
+            return
+        for text in collect_strings(hooks):
+            for path in PLUGIN_ROOT_PATH.findall(text):
+                if not resolve_installed(plugin.name, path, install_parts):
+                    self.report(hooks_file, 9, f"${{CLAUDE_PLUGIN_ROOT}}/{path} does not exist after install")
+        for module in hooks.get("modules", []) if isinstance(hooks, dict) else []:
+            if not (hooks_file.parent / module).is_file():
+                self.report(hooks_file, 9, f"module {module} does not exist")
+
+    def check_python_imports(self, part):
+        python_files = [path for path in walk_files(part) if path.suffix == ".py"]
+        local_modules = {path.stem for path in python_files}
+        allowed = set(sys.stdlib_module_names) | {"__future__"} | local_modules
+        for path in python_files:
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except SyntaxError as error:
+                self.report(path, 11, f"does not parse: {error.msg}")
+                continue
+            for module in list_imported_modules(tree):
+                if module not in allowed:
+                    self.report(path, 11, f"imports {module}, which is not in the standard library")
+
+    def check_files(self, item):
+        for path in walk_files(item):
+            data = path.read_bytes()
+            if PERSONAL_PATH.search(data.decode("utf-8", errors="ignore")):
+                self.report(path, 10, "contains a personal path")
+            if len(data) <= DUPLICATE_MIN_BYTES:
+                continue
+            digest = hashlib.sha256(data).hexdigest()
+            owner_item, owner_path = self.file_owners.setdefault(digest, (item, path))
+            if owner_item != item:
+                self.report(path, 12, f"same content as {owner_path.relative_to(self.root).as_posix()}")
+
+def list_entries(folder):
+    return sorted(entry for entry in folder.iterdir() if entry.name not in SKIPPED_NAMES)
+
+
+def walk_files(folder):
+    for entry in list_entries(folder):
+        if entry.is_dir():
+            yield from walk_files(entry)
+        elif entry.is_file():
+            yield entry
+
+
+def parse_frontmatter(text):
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    header = {}
+    key = None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        match = FRONTMATTER_KEY.match(line)
+        if match:
+            key = match.group(1)
+            header[key] = match.group(2).strip().strip("\"'")
+        elif key and line.startswith((" ", "\t")):
+            header[key] = f"{header[key]}\n{line.strip()}".strip()
+    return header
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def collect_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from collect_strings(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from collect_strings(child)
+
+
+def resolve_installed(plugin_name, path, install_parts):
+    installed = posixpath.normpath(posixpath.join(plugin_name, path))
+    part_name, _, inner = installed.partition("/")
+    part = install_parts.get(part_name)
+    return part is not None and (part / inner).exists()
+
+
+def list_imported_modules(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            yield node.module.split(".")[0]
+
+
+def check(root):
+    return Checker(Path(root).resolve()).run()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent, help="hub folder")
+    arguments = parser.parse_args()
+    checker = Checker(arguments.root.resolve())
+    findings = checker.run()
+    for finding in findings:
+        print(finding)
+    if findings:
+        return 1
+    print(f"ok: {len(checker.items)} items")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

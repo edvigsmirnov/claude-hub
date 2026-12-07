@@ -1,0 +1,108 @@
+import importlib.util
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent.parent
+SCRIPT = TOOLS / "check-structure.py"
+VALID = Path(__file__).resolve().parent / "fixtures" / "valid"
+ITEM = "code-review/sample-item"
+SHARED_ITEM = "projects/shared/sample-shared-item"
+SKILL = f"{ITEM}/skills/sample-skill"
+HOOKS = f"{ITEM}/plugins/sample-plugin/hooks/hooks.json"
+
+specification = importlib.util.spec_from_file_location("check_structure", SCRIPT)
+check_structure = importlib.util.module_from_spec(specification)
+specification.loader.exec_module(check_structure)
+
+
+def write(root, path, text):
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+def replace(root, path, old, new):
+    target = root / path
+    text = target.read_text(encoding="utf-8")
+    if old not in text:
+        raise AssertionError(f"{old!r} not in {path}")
+    target.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def rename_item(root, new_name):
+    (root / ITEM).rename(root / "code-review" / new_name)
+    replace(root, f"code-review/{new_name}/README.md", "name: sample-item", f"name: {new_name}")
+
+
+BREAK_CASES = {
+    "top-level folder": (1, lambda root: write(root, "misc/notes.md", "x")),
+    "item directly under projects": (2, lambda root: write(root, "projects/stray-item/README.md", "x")),
+    "file outside an item": (2, lambda root: write(root, "code-review/notes.md", "x")),
+    "name format": (3, lambda root: rename_item(root, "Sample_Item")),
+    "word repo": (4, lambda root: rename_item(root, "repo-tools")),
+    "item entry": (5, lambda root: write(root, f"{ITEM}/scripts/tool.sh", "true")),
+    "author missing": (6, lambda root: replace(root, f"{ITEM}/README.md", "author: Sample Author\n", "")),
+    "project scope with plugin": (
+        6,
+        lambda root: replace(root, f"{ITEM}/README.md", "requires: python3", "requires: python3\nscope: project"),
+    ),
+    "skill name": (7, lambda root: replace(root, f"{SKILL}/SKILL.md", "name: sample-skill", "name: other")),
+    "duplicate part name": (
+        8,
+        lambda root: write(
+            root, f"{SHARED_ITEM}/skills/sample-skill/SKILL.md", "---\nname: sample-skill\ndescription: Copy.\n---\n"
+        ),
+    ),
+    "missing hook script": (9, lambda root: replace(root, HOOKS, "hooks/guard.py", "hooks/missing.py")),
+    "personal path": (10, lambda root: write(root, f"{SKILL}/notes.md", "See /home/someone/notes.")),
+    "third-party import": (11, lambda root: replace(root, f"{SKILL}/run.py", "import json", "import requests")),
+    "copied file": (
+        12,
+        lambda root: [write(root, f"{part}/data.txt", "x" * 300) for part in (SKILL, f"{SHARED_ITEM}/skills/sample-shared-skill")],
+    ),
+}
+
+
+class CheckStructureTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name) / "hub"
+        shutil.copytree(VALID, self.root)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_valid_fixture_passes(self):
+        self.assertEqual(check_structure.check(self.root), [])
+
+    def test_hub_passes(self):
+        findings = check_structure.check(TOOLS.parent)
+        self.assertEqual(findings, [], [str(finding) for finding in findings])
+
+    def test_each_break_case_reports_its_rule(self):
+        for name, (rule, apply_break) in BREAK_CASES.items():
+            with self.subTest(name):
+                shutil.rmtree(self.root)
+                shutil.copytree(VALID, self.root)
+                apply_break(self.root)
+                findings = check_structure.check(self.root)
+                self.assertEqual([finding.rule for finding in findings], [rule], [str(f) for f in findings])
+
+    def test_every_rule_has_a_break_case(self):
+        self.assertEqual(sorted({rule for rule, _ in BREAK_CASES.values()}), list(range(1, 13)))
+
+    def test_command_line_exit_codes(self):
+        passing = subprocess.run([sys.executable, SCRIPT, "--root", self.root], capture_output=True, text=True)
+        self.assertEqual((passing.returncode, passing.stdout), (0, "ok: 2 items\n"))
+        write(self.root, "misc/notes.md", "x")
+        failing = subprocess.run([sys.executable, SCRIPT, "--root", self.root], capture_output=True, text=True)
+        self.assertEqual(failing.returncode, 1)
+        self.assertEqual(failing.stdout, "misc: rule 1: not allowed at the top level\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
