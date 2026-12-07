@@ -115,18 +115,21 @@ you: <area> is wrong everywhere, plan a rework
 
 ## Helper
 
+`<skill dir>` is the installed `hey-task` folder: `~/.claude/skills/hey-task` by default, under
+`$CLAUDE_CONFIG_DIR/skills/` when that is set, or `<project>/.claude/skills/` for a project install.
+
 ```
-python3 ~/.claude/skills/hey-task/taskview.py resume [--status]       # what /hey-task reads
-python3 ~/.claude/skills/hey-task/taskview.py section NOTES.md Findings  # sections whose heading contains the text
-python3 ~/.claude/skills/hey-task/taskview.py section notes/4.13.md --outline
-python3 ~/.claude/skills/hey-task/taskview.py status                  # STATUS block of the SessionStart hook
-python3 ~/.claude/skills/hey-task/taskview.py state                   # state class and staleness for the menu
-python3 ~/.claude/skills/hey-task/taskview.py list                    # /hey-task-list
-python3 ~/.claude/skills/hey-task/taskview.py split map.json [--source notes/4.md] [--write]  # move line ranges to notes files
+python3 <skill dir>/taskview.py resume [--status]       # what /hey-task reads
+python3 <skill dir>/taskview.py section NOTES.md Findings  # sections whose heading contains the text
+python3 <skill dir>/taskview.py section notes/4.13.md --outline
+python3 <skill dir>/taskview.py status                  # STATUS block of the SessionStart hook
+python3 <skill dir>/taskview.py state                   # state class and staleness for the menu
+python3 <skill dir>/taskview.py list                    # /hey-task-list
+python3 <skill dir>/taskview.py split map.json [--source notes/4.md] [--write]  # move line ranges to notes files
 ```
 
 `split` reads a JSON list of `[first line, last line, target]` (1-based, inclusive; target `NOTES.md`, `notes/<id>.md` or `drop`) that covers every line of the source once. Without `--write` it prints the plan; with it, it keeps the original in `scratch/` and checks that no line is lost.
 
-All commands take `--dir <path>` to resolve the task from another folder. Tests: `python3 -m unittest discover -s ~/.claude/skills/hey-task/tests`.
+All commands take `--dir <path>` to resolve the task from another folder. Tests: `python3 -m unittest discover -s <skill dir>/tests`.
 
 Tools that outlive the task go to the repository (`tools/` or `.claude/tools/`), not the task folder. Project overrides: `.claude/workflow.md`.
