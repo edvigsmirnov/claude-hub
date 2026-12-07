@@ -26,9 +26,10 @@ as a question, never listed as a finding.
 | `/hey-review-my-code` | without text: a menu by review state (start a review of the branch, the uncommitted changes or all code; continue; fix; new review) |
 | `/hey-review-my-code <what to review, and the task>` | reviews the target named in words: "my branch", "the uncommitted changes", "MR 42", "src/auth", "all code", optionally "task: PROJ-101" |
 | `/hey-review-my-code-fix [IDs \| all]` | applies the saved fix patches; without IDs it asks |
+| `/hey-review-my-code-new-session` | clears the context and continues the review in the fresh session |
 
-A review too large for one session stops at a group boundary and continues after `/clear` and
-`/hey-review-my-code`.
+A review too large for one session stops at a group boundary and continues with
+`/hey-review-my-code-new-session`. The plugin `hey-review-my-code-plugin` adds that command.
 
 Optional tools:
 
@@ -51,6 +52,9 @@ before fix mode, and fix mode never stages or commits. Delete old work folders w
 ## Install notes
 
 On Windows use Git Bash; when `python3` is missing, Claude runs `python` or `py -3`.
+
+`/hey-review-my-code-new-session` is a mod command and needs a Claude Code version with mods; without them, or
+when managed settings block skills-directory plugins, use `/clear` and `/hey-review-my-code`.
 
 Changing the skill: keep `skills/hey-review-my-code/SKILL.md` below about 5,000 tokens, the most Claude Code
 re-attaches after a compaction, and run `python3 -m unittest discover -s tests` in that folder after a change to
