@@ -11,6 +11,7 @@ Commands (run inside the reviewed repo or folder):
   worktree create | reset | link PATH ... | remove
   patch save ID
   apply ID ... | apply all
+  mutate SPEC.json [--timeout SECONDS]
 
 --work DIR before the command picks a work folder; the default is the newest one.
 """
@@ -22,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -40,6 +42,7 @@ READ_CLASSES = {"source", "test", "docs"}
 GROUPED_CLASSES = {"source", "test"}
 BYTES_PER_TOKEN = 4
 SESSION_READ_TOKENS = 80_000
+MUTATION_KEYS = ("group", "path", "find", "replace", "command", "note")
 
 LOCK_FILES = {
     "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "cargo.lock", "poetry.lock", "composer.lock",
@@ -620,9 +623,33 @@ def print_session_plan(state, review):
         print(f"next: group-{number} {name} (session {session} of {sessions})")
 
 
+def count_open_findings(review):
+    if not isinstance(review, dict):
+        return 0
+    return sum(
+        finding.get("status", "open") == "open"
+        for section in (review.get("sections") or {}).values()
+        for finding in section.get("findings") or []
+    )
+
+
+def get_review_state(state, review):
+    if "report" not in state["steps"]:
+        return "in-progress"
+    return "findings-open" if count_open_findings(review) else "fixed"
+
+
 def run_status(arguments):
-    work = find_work(arguments)
+    try:
+        work = find_work(arguments)
+    except ReviewError:
+        if arguments.work:
+            raise
+        print("state: none")
+        return
     state = load_state(work)
+    review = load_review(work)
+    print(f"state: {get_review_state(state, review)}")
     print(f"work dir: {work}")
     base_text = f"{state['base_ref']} ({state['base'][:7]})" if state["base"] else "none"
     print(f"mode: {state['mode']}; base: {base_text}; created: {state['created']}")
@@ -630,7 +657,6 @@ def run_status(arguments):
         same = get_tree_key(state) == state["tree_key"]
         print(f"code since init: {'unchanged' if same else 'changed'}")
     print(f"steps done: {', '.join(state['steps']) or 'none'}")
-    review = load_review(work)
     print(f"findings: {summarize_findings(review)}")
     print_session_plan(state, review)
     patches = list_patch_ids(work)
@@ -764,10 +790,10 @@ def reset_worktree(work, worktree):
     run_git_without_hooks(work, path, "clean", "-fdq", *keep)
 
 
-def normalize_link_path(relative):
+def normalize_link_path(relative, purpose="link"):
     normalized = Path(os.path.normpath(relative)).as_posix()
     if Path(relative).is_absolute() or normalized == "." or normalized.split("/")[0] == "..":
-        raise ReviewError(f"link {relative}: give a path inside the repo, relative to its top folder")
+        raise ReviewError(f"{purpose} {relative}: give a path inside the repo, relative to its top folder")
     return normalized
 
 
@@ -916,6 +942,111 @@ def run_apply(arguments):
         sys.exit(1)
 
 
+def load_mutation_spec(spec_path):
+    try:
+        entries = json.loads(Path(spec_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ReviewError(f"mutation spec {spec_path}: {error}") from error
+    if not isinstance(entries, list) or not entries:
+        raise ReviewError("mutation spec must be a non-empty JSON list")
+    problems = []
+    for index, entry in enumerate(entries):
+        entry = entry if isinstance(entry, dict) else {}
+        missing = [key for key in MUTATION_KEYS if not isinstance(entry.get(key), str)]
+        if missing:
+            problems.append(f"entry {index}: missing text for {', '.join(missing)}")
+    if problems:
+        raise ReviewError("mutation spec rejected:\n" + "\n".join(problems))
+    return entries
+
+
+def count_occurrences(text, part):
+    return len(re.findall(f"(?={re.escape(part)})", text)) if part else 0
+
+
+def stop_process_tree(process):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
+    else:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def run_mutation_command(command, folder, log_path, timeout):
+    """Returns caught when the command fails, survived when it passes, or a Not run reason on timeout."""
+    environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    if os.name == "nt":
+        group_option = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    else:
+        group_option = {"start_new_session": True}
+    with open(log_path, "wb") as log:
+        process = subprocess.Popen(
+            command, shell=True, cwd=folder, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            env=environment, **group_option,
+        )
+        try:
+            exit_code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_process_tree(process)
+            return f"Not run: timed out after {timeout} seconds"
+    return "caught" if exit_code else "survived"
+
+
+def apply_mutation(worktree, entry, log_path, timeout):
+    """Mutates one worktree file, runs the entry's command and restores the file; returns (line, result)."""
+    try:
+        relative = normalize_link_path(entry["path"], "mutation")
+    except ReviewError as error:
+        return None, f"Not run: {error}"
+    if any(relative == link or relative.startswith(link + "/") for link in worktree.get("links", [])):
+        return None, f"Not run: {relative} is inside a linked path, the user's copy"
+    path = Path(worktree["path"]) / relative
+    if not path.is_file():
+        return None, f"Not run: no file {relative} in the worktree"
+    original = path.read_bytes()
+    try:
+        text = original.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, f"Not run: {relative} is not UTF-8 text"
+    count = count_occurrences(text, entry["find"])
+    if count != 1:
+        return None, f"Not run: find text occurs {count} times in {relative}"
+    line = text.count("\n", 0, text.index(entry["find"])) + 1
+    try:
+        path.write_bytes(text.replace(entry["find"], entry["replace"]).encode("utf-8"))
+        result = run_mutation_command(entry["command"], worktree["path"], log_path, timeout)
+    finally:
+        path.write_bytes(original)
+    return line, result
+
+
+def run_mutate(arguments):
+    work = find_work(arguments)
+    state = load_state(work)
+    require_git_state(state)
+    worktree = state["worktree"]
+    if not worktree:
+        raise ReviewError("no worktree; run worktree create")
+    entries = load_mutation_spec(arguments.spec)
+    results_path = work / "mutations.json"
+    results = json.loads(results_path.read_text(encoding="utf-8")) if results_path.is_file() else []
+    logs = work / "mutation-logs"
+    logs.mkdir(exist_ok=True)
+    for entry in entries:
+        log_path = logs / f"{len(results) + 1}.log"
+        line, result = apply_mutation(worktree, entry, log_path, arguments.timeout)
+        location = f"{entry['path']}:{line}" if line else entry["path"]
+        results.append({
+            "group": entry["group"], "change": f"{location} {entry['note']}", "command": entry["command"],
+            "result": result,
+        })
+        results_path.write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        log_text = f"log {log_path.name}" if log_path.is_file() else "no log"
+        print(f"{result:<9} {location} {entry['note']}  [{entry['group']}; {log_text}]")
+    print(f"results: {results_path}")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work", help="work folder; default: newest of this repo or folder")
@@ -965,6 +1096,11 @@ def build_parser():
     apply = commands.add_parser("apply", help="apply saved fix patches to the working tree")
     apply.add_argument("ids", nargs="+", metavar="ID")
     apply.set_defaults(handler=run_apply)
+
+    mutate = commands.add_parser("mutate", help="run mutations in the worktree and record caught or survived")
+    mutate.add_argument("spec", help="JSON list of {group, path, find, replace, command, note}")
+    mutate.add_argument("--timeout", type=int, default=600, help="seconds per command (default 600)")
+    mutate.set_defaults(handler=run_mutate)
     return parser
 
 

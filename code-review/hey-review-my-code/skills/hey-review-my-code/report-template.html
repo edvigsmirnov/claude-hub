@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
 <style>
-/* Layout: one reading column; summary matrix first, then the eight review sections, then the command log. */
+/* Layout: one reading column; summary matrix first, then the eight review sections, the command log and the next step. */
 :root {
   --bg: #f5f6f8; --surface: #ffffff; --fg: #1a2230; --muted: #5a6575; --line: #dce1e8;
   --accent: #2d55c8; --code-bg: #eef1f5;
@@ -191,10 +191,16 @@ function renderMatrix() {
     link.href = "#" + id;
     cell.append(link);
     row.append(cell);
-    const findings = (data.sections[id].findings || []).filter((f) => (f.status || "open") === "open");
     for (const [severity] of SEVERITIES) {
-      const count = findings.filter((f) => f.severity === severity).length;
-      row.append(make("td", count ? "n-" + severity : "zero", count));
+      const findings = data.openFindings[id][severity];
+      const cell = make("td", findings.length ? "n-" + severity : "zero", findings.length);
+      for (const finding of findings) {
+        const findingLink = make("a", "finding-link mono", finding.id);
+        findingLink.href = "#" + finding.id;
+        findingLink.title = finding.title;
+        cell.append(" ", findingLink);
+      }
+      row.append(cell);
     }
     body.append(row);
   });
@@ -349,6 +355,9 @@ root.append(renderHeader(), renderMatrix(), renderFilters());
 SECTIONS.forEach(([id, title], index) => root.append(renderSection(id, title, index)));
 if (data.questions && data.questions.length) root.append(renderQuestions());
 root.append(renderLog());
+const next = make("p", "next");
+next.append(make("strong", null, "Next: "), data.next);
+root.append(next);
 </script>
 </body>
 </html>

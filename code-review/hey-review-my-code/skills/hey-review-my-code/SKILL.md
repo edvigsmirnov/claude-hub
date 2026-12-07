@@ -106,7 +106,7 @@ A candidate becomes a finding only with a proof recorded as the exact command an
 | `script` | a throwaway script or test that reproduces the problem |
 | `run` | running the program or a REPL call that shows the behaviour |
 | `build` | compiler, type checker or linter output |
-| `mutation` | a mutation in the worktree that the tests do not catch |
+| `mutation` | a mutation the tests do not catch, run with `mutate` (`areas.md`, Tests) |
 | `exploit` | an input that reaches the vulnerable sink, run against local code only |
 | `code` | design, reuse, convention, naming, duplication and comment findings: the search command and its matches, quoting `path:line` |
 

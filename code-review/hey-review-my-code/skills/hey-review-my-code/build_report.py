@@ -43,6 +43,7 @@ NOT_RUN_WITH_REASON = re.compile(r"^Not run:\s*\S")
 MUTATION_RESULTS = ("caught", "survived")
 SECTION_BY_ID = {section["id"]: section for section in SECTIONS}
 SEVERITY_ORDER = list(SEVERITIES)
+FIX_COMMAND = "/hey-review-my-code-fix"
 
 
 def has_text(value):
@@ -318,6 +319,33 @@ def sort_findings(data):
     return ordered
 
 
+def get_open_findings(data):
+    """Returns the open findings of sorted data as {section id: {severity: [{id, title}]}}."""
+    open_findings = {}
+    for section in SECTIONS:
+        by_severity = {severity: [] for severity in SEVERITIES}
+        for finding in data["sections"][section["id"]].get("findings") or []:
+            if finding.get("status", "open") == "open":
+                by_severity[finding["severity"]].append({"id": finding["id"], "title": finding["title"]})
+        open_findings[section["id"]] = by_severity
+    return open_findings
+
+
+def get_next_line(open_findings, questions):
+    open_ids = [
+        finding["id"]
+        for by_severity in open_findings.values()
+        for findings in by_severity.values()
+        for finding in findings
+    ]
+    parts = []
+    if open_ids:
+        parts.append(f"Fix: {FIX_COMMAND} all or {FIX_COMMAND} {' '.join(open_ids)}")
+    if questions:
+        parts.append(f"Questions: {len(questions)} open, listed above")
+    return "; ".join(parts) or "Nothing open"
+
+
 def get_schema():
     return {
         "sections": [{key: section[key] for key in ("id", "letter", "title")} for section in SECTIONS],
@@ -335,10 +363,13 @@ def embed_json(value):
 
 def render_page(data):
     template = Path(__file__).with_name("report-template.html").read_text(encoding="utf-8")
+    ordered = sort_findings(data)
+    ordered["openFindings"] = get_open_findings(ordered)
+    ordered["next"] = get_next_line(ordered["openFindings"], ordered.get("questions"))
     values = {
         "TITLE": html.escape(data["title"]),
         "SCHEMA": embed_json(get_schema()),
-        "DATA": embed_json(sort_findings(data)),
+        "DATA": embed_json(ordered),
     }
     return re.sub(r"\{\{(TITLE|SCHEMA|DATA)\}\}", lambda match: values[match.group(1)], template)
 

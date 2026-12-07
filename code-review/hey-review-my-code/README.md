@@ -44,8 +44,9 @@ The report names the fallback used for each missing tool.
 
 `review.py init` creates a work folder at `.git/hey-review-my-code/<date>-<time>-<commit>/` (in
 `~/.cache/hey-review-my-code/` for a folder outside git) holding `state.json`, `review.json`, `fixes/*.patch`,
-`scratch/` and `report.html`. Nothing is written to the working tree before fix mode, and fix mode never stages or
-commits. Delete old work folders with `rm -rf .git/hey-review-my-code/<name>`.
+`mutations.json` with `mutation-logs/`, `scratch/` and `report.html`. Nothing is written to the working tree
+before fix mode, and fix mode never stages or commits. Delete old work folders with
+`rm -rf .git/hey-review-my-code/<name>`.
 
 ## Install notes
 

@@ -45,8 +45,10 @@ Proof: `exploit` with a crafted input run against local code, a test or a script
 
 Applies when the change adds or changes tests, changes behaviour that tests cover, or adds behaviour of a kind the repo tests (count the comparable tests).
 
-- Each new or changed test fails when the code it covers breaks: mutate that code in the worktree (invert a condition, drop a call, return early), run the test, then `worktree reset`. A test that still passes is a finding.
-- Mutate the code of every reading group that holds source at least once, also where no test changed, and run its covering tests. Record each run in `sections.tests.mutations` as `{"group": "<group name>", "change": "<path:line and what changed>", "command": "...", "result": "caught | survived | Not run: <reason>"}` and the number of tests those runs executed in `testCount`; the report states the mutations against that count. A survived mutation is a finding with a `mutation` proof.
+- Each new or changed test fails when the code it covers breaks: mutate that code (invert a condition, drop a call, return early) and run the test. A test that still passes is a finding.
+- Mutate the code of every reading group that holds source at least once, also where no test changed, and run its covering tests.
+- Run mutations with `mutate <work>/scratch/<name>.json` after `worktree create`, never by hand edits. The spec is a JSON list of `{"group": "<group name>", "path": "<repo path>", "find": "<text that occurs once>", "replace": "<mutated text>", "command": "<covering tests>", "note": "<what changed>"}`. Each entry changes the worktree file, runs the command there (`--timeout` seconds, default 600), restores the file, and appends `{"group", "change", "command", "result"}` to `<work>/mutations.json`, the output to `<work>/mutation-logs/<n>.log`. A failing command is `caught`; `find` missing or repeated, a path inside a `worktree link`, or a timeout is `Not run: <reason>`.
+- Copy the results into `sections.tests.mutations` and the number of tests those runs executed into `testCount`; the report states the mutations against that count. A survived mutation is a finding with a `mutation` proof that quotes its log.
 - State in `checked` what each test asserts and the condition under which it fails.
 - No tests that pin structure instead of behaviour (field counts, private names, call order the caller does not rely on), and no tests the task does not need; their fix is deletion.
 - Changed behaviour without a covering test, when the repo tests that kind of code (count the comparable tests).

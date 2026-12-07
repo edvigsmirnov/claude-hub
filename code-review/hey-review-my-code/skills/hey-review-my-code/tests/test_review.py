@@ -376,6 +376,66 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("no recorded checks", self.review("check", "list"))
         self.assertIn("code since init: changed", self.review("status"))
 
+    def test_status_first_line_names_review_state(self):
+        self.assertEqual(self.review("status"), "state: none\n")
+        work, _state = self.init_review()
+        self.assertTrue(self.review("status").startswith("state: in-progress\n"))
+        finding = {"id": "B1", "severity": "blocker"}
+        (work / "review.json").write_text(json.dumps({"sections": {"bugs": {"findings": [finding]}}}))
+        self.review("mark", "report")
+        self.assertTrue(self.review("status").startswith("state: findings-open\n"))
+        finding["status"] = "fixed"
+        (work / "review.json").write_text(json.dumps({"sections": {"bugs": {"findings": [finding]}}}))
+        self.assertTrue(self.review("status").startswith("state: fixed\n"))
+
+    def test_mutate_records_results_and_restores_each_file(self):
+        work, _state = self.init_review()
+        worktree = Path(self.review("worktree", "create").strip().removeprefix("worktree: "))
+        original = (worktree / "src/app.py").read_text()
+        check = f'"{sys.executable}" -c "exec(open(\'src/app.py\').read()); raise SystemExit(run() != 2)"'
+        sleep = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+        entry = {"group": "app", "path": "src/app.py", "command": check}
+        spec = [
+            dict(entry, find="return 2", replace="return 3", note="returns 3"),
+            dict(entry, find="def run():", replace="def run():  ", note="adds spaces"),
+            dict(entry, find="return 9", replace="return 3", note="missing text"),
+            dict(entry, find="r", replace="x", note="repeated text"),
+            dict(entry, find="return 2", replace="return 3", note="hangs", command=sleep),
+            dict(entry, path="../outside.py", find="x", replace="y", note="outside"),
+        ]
+        spec_path = work / "scratch" / "spec.json"
+        spec_path.parent.mkdir()
+        spec_path.write_text(json.dumps(spec))
+
+        started = time.monotonic()
+        output = self.review("mutate", str(spec_path), "--timeout", "2")
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual((worktree / "src/app.py").read_text(), original)
+        results = json.loads((work / "mutations.json").read_text())
+        self.assertEqual([result["result"] for result in results], [
+            "caught", "survived", "Not run: find text occurs 0 times in src/app.py",
+            "Not run: find text occurs 3 times in src/app.py", "Not run: timed out after 2 seconds",
+            "Not run: mutation ../outside.py: give a path inside the repo, relative to its top folder",
+        ])
+        self.assertEqual(results[0], {"group": "app", "change": "src/app.py:2 returns 3", "command": check,
+                                      "result": "caught"})
+        self.assertEqual(results[1]["change"], "src/app.py:1 adds spaces")
+        self.assertEqual(results[2]["change"], "src/app.py missing text")
+        self.assertIn("caught    src/app.py:2 returns 3  [app; log 1.log]", output)
+
+        spec_path.write_text(json.dumps(spec[:1]))
+        self.review("mutate", str(spec_path))
+        self.assertEqual(len(json.loads((work / "mutations.json").read_text())), 7)
+
+    def test_mutate_refuses_bad_spec_and_missing_worktree(self):
+        work, _state = self.init_review()
+        spec_path = work / "spec.json"
+        spec_path.write_text(json.dumps([{"group": "app", "path": "src/app.py"}]))
+        self.assertIn("no worktree", self.read_review_error("mutate", str(spec_path)))
+        self.review("worktree", "create")
+        error = self.read_review_error("mutate", str(spec_path))
+        self.assertIn("entry 0: missing text for find, replace, command, note", error)
+
     def test_check_record_from_log_refuses_older_log(self):
         self.init_review()
         log = self.top / "round log.txt"

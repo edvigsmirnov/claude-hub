@@ -290,6 +290,29 @@ class CommandTest(unittest.TestCase):
         self.assertIn('content="width=device-width', head)
         self.assertTrue(page.rstrip().endswith("</body>\n</html>"), page[-80:])
 
+    def test_page_lists_open_findings_and_next_line(self):
+        data = make_valid_review()
+        data["sections"]["bugs"]["findings"][1]["status"] = "open"
+        page = build_report.render_page(data)
+        embedded = json.loads(re.search(r'id="review-data">(.*?)</script>', page, re.DOTALL).group(1))
+        self.assertEqual(embedded["openFindings"]["bugs"], {
+            "blocker": [{"id": "B2", "title": "Finding B2"}], "should-fix": [],
+            "nit": [{"id": "B1", "title": "Finding B1"}],
+        })
+        self.assertEqual(embedded["openFindings"]["security"], {"blocker": [], "should-fix": [], "nit": []})
+        self.assertEqual(embedded["next"], "Fix: /hey-review-my-code-fix all or /hey-review-my-code-fix B2 B1 D1; "
+                                           "Questions: 1 open, listed above")
+
+    def test_next_line_without_open_findings(self):
+        data = build_report.sort_findings(make_valid_review())
+        for content in data["sections"].values():
+            for finding in content.get("findings", []):
+                finding["status"] = "fixed"
+        open_findings = build_report.get_open_findings(data)
+        self.assertEqual(build_report.get_next_line(open_findings, data["questions"]),
+                         "Questions: 1 open, listed above")
+        self.assertEqual(build_report.get_next_line(open_findings, []), "Nothing open")
+
     def test_sorting_keeps_input_file_order(self):
         original = make_valid_review()
         sorted_copy = build_report.sort_findings(copy.deepcopy(original))
@@ -320,7 +343,7 @@ class RenderTest(unittest.TestCase):
 
     def get_matrix_counts(self, section_id):
         row = re.search(rf'<a href="#{section_id}">.*?</tr>', self.dom).group(0)
-        return [int(count) for count in re.findall(r"<td[^>]*>(\d+)</td>", row)]
+        return [int(count) for count in re.findall(r"<td[^>]*>(\d+)", row)]
 
     def test_script_ran_to_end(self):
         self.assertIn("<h2>Commands run</h2>", self.dom)
@@ -347,6 +370,14 @@ class RenderTest(unittest.TestCase):
     def test_matrix_counts_open_findings_only(self):
         self.assertEqual(self.get_matrix_counts("bugs"), [0, 0, 0])
         self.assertEqual(self.get_matrix_counts("design"), [0, 1, 0])
+
+    def test_matrix_cells_link_open_findings(self):
+        self.assertIn('<td class="n-should-fix">1 <a class="finding-link mono" href="#D1" '
+                      'title="Cache knows about token expiry rules">D1</a></td>', self.dom)
+
+    def test_page_ends_with_next_line(self):
+        self.assertIn('<p class="next"><strong>Next: </strong>Fix: /hey-review-my-code-fix all or '
+                      '/hey-review-my-code-fix D1; Questions: 1 open, listed above</p></main>', self.dom)
 
 
 if __name__ == "__main__":
