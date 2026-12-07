@@ -1,0 +1,1 @@
+{ "name": "context-guard", "version": "1.0.0", "description": "Adds a note when the context passes a token threshold, then again at each further step" }

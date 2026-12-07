@@ -1,0 +1,1 @@
+{ "name": "large-read-guard", "version": "1.0.0", "description": "Adds a note after a whole-file read that returned more than 20k characters" }
