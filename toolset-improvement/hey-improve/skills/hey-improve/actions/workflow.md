@@ -31,14 +31,14 @@ A finding needs numbers from at least two sessions. One-off events are not findi
 |---|---|---|
 | `context` | high first-turn or start cost, frequent compaction | shorter `CLAUDE.md` or skill text, a hook that injects less, a skill split into actions |
 | `results` | large results or rereads repeat on the same paths or tools | a read rule (outline first, ranges), a hook against whole-file reads |
-| `refusals` | a kind or shape repeats | a rule for the shape (one Bash call per response, no shell edits); allowlists come from `fewer-permission-prompts`, not from this report |
-| `shell_edits` | source shell edits above a few percent | a rule or a blocking hook for the commands in the evidence |
+| `refusals` | a kind or shape repeats | a rule or hook for the refused shape; allowlists come from `fewer-permission-prompts`, not from this report |
+| `shell_edits` | the user's instructions ask for the file-editing tools, and source shell edits still occur in two or more sessions | a hook that enforces the existing rule for the commands in the evidence |
 | `tool_errors` | the same error in many sessions | a rule or a script for the failing call; a grep without a match is normal |
 | `prompt_hooks` | hook text on every prompt costs more than it adds | a shorter text, or the text moved to a session start hook |
 | `follow_ups` | the same correction in two or more sessions | a rule in `CLAUDE.md` with the user's words; group the corrections by what was corrected |
 | `repeated_prompts` | a prompt in many sessions | a command or skill |
 | `repeated_command_sequences` | a sequence that changes or builds something | a script or skill; reading runs (`grep`, `sed -n`, `cat`) are normal |
-| `closing_sections` | headings that hand decisions or open questions to the user close replies in two or more sessions, more so without a question mark | a rule to ask through a question with options, or to decide |
+| `closing_sections` | headings that hand decisions or open questions to the user close replies in two or more sessions, and the user's instructions or follow-up corrections reject such sections | a sharper wording of the existing rule, or a hook |
 
 `follow_ups` and `closing_sections` in the facts only count; the candidates file holds their prompts and
 headings, in any language. Judge them by meaning:
