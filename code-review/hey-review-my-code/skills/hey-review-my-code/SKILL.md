@@ -167,6 +167,8 @@ A finding:
 }
 ```
 
+When the user writes in a language other than English, write every text of `review.json` in that language, set `"language"` to its code (`"de"`), and add `"labels"` with the page texts translated: `build_report.py --labels` prints the English defaults by group (`page`, `sections`, `severities`, `verdicts`, `proofLabels`, `origins`, `statuses`); a group or key left out stays English, and each `{name}` placeholder must stay. `Not run:` at the start of `verified` and of a mutation `result`, and the mutation results `caught` and `survived`, are fixed keywords: keep them in English, the reason after `Not run:` in the user's language; the page shows them through the labels.
+
 Only `security` and `tests` may say `"applies": false`. When `tests` applies, every group with source needs a mutation run. `ship` is refused while a `blocker` or `should-fix` of origin `change` is open. Build the page; the script rejects data that breaks the contract with a list of problems — fix the data, never the script:
 
 ```bash
@@ -175,7 +177,7 @@ python3 "${CLAUDE_SKILL_DIR}/build_report.py" "<work>/review.json" "<work>/repor
 
 **Publish.** With artifact tools, read their guide once per session and publish a new private page with the review title, the first way that works: a file-publishing tool (`publish_files`) with `<work>/report.html`; when it refuses that path, a copy in a folder the session may attach (its own temp folder, never the user's working tree); else a tool that takes the HTML content (`publish_version`). Run `artifact <slug> <version>`. A later run republishes the same way to the recorded slug with the recorded version as `base_version`, then records the new version. Without artifact tools, give the local path of `report.html`.
 
-**Chat summary.** Post this, nothing after it, also when another skill or workflow started the review. Sections keep these numbers and findings run blocker first, as on the page, so the user can answer "5.1 fix" (section 5, first finding):
+**Chat summary.** Post this, nothing after it, also when another skill or workflow started the review. Sections keep these numbers and findings run blocker first, as on the page, so the user can answer "5.1 fix" (section 5, first finding). Titles and labels follow the page's language:
 
 ```
 **<title>**: <verdict label>. Report: <link or local path>

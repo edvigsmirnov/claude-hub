@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{LANG}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -123,6 +123,15 @@ const VERDICTS = SCHEMA.verdicts;
 const PROOF_LABELS = SCHEMA.proofLabels;
 const ORIGINS = SCHEMA.origins;
 const STATUSES = SCHEMA.statuses;
+const PAGE = SCHEMA.page;
+
+function fill(text, values) {
+  return text.replace(/\{([A-Za-z]+)\}/g, (match, name) => (name in values ? String(values[name]) : match));
+}
+
+function getNotRunReason(text) {
+  return text.replace(/^Not run:\s*/, "");
+}
 
 const data = JSON.parse(document.getElementById("review-data").textContent);
 const root = document.getElementById("report");
@@ -148,18 +157,18 @@ function makeCode(text, className) {
 
 function renderHeader() {
   const header = make("header", "report");
-  header.append(make("div", "eyebrow", "Code review"), make("h1", null, data.title));
+  header.append(make("div", "eyebrow", PAGE.eyebrow), make("h1", null, data.title));
   const meta = make("div", "meta mono");
   meta.append(make("span", null, data.range));
   if (data.stats) meta.append(make("span", null, data.stats));
-  if (data.coverage) meta.append(make("span", null, "read " + data.coverage.read + " of " + data.coverage.total + " source and test files"));
+  if (data.coverage) meta.append(make("span", null, fill(PAGE.coverage, data.coverage)));
   if (data.date) meta.append(make("span", null, data.date));
   header.append(meta);
   const verdict = make("div", "verdict " + data.verdict, VERDICTS[data.verdict]);
   header.append(verdict, make("p", null, data.summary));
   if (data.task) {
     const task = make("div", "block");
-    task.append(make("h4", null, "Task" + (data.taskSource ? " · " + data.taskSource : "")), make("p", "task-text", data.task));
+    task.append(make("h4", null, PAGE.task + (data.taskSource ? " · " + data.taskSource : "")), make("p", "task-text", data.task));
     header.append(task);
   }
   const excluded = Object.entries((data.coverage && data.coverage.excluded) || {});
@@ -167,7 +176,7 @@ function renderHeader() {
     const block = make("div", "block");
     const list = make("ul");
     for (const [path, reason] of excluded) list.append(make("li", null, path + ": " + reason));
-    block.append(make("h4", null, "Not read"), list);
+    block.append(make("h4", null, PAGE.notRead), list);
     header.append(block);
   }
   return header;
@@ -176,9 +185,9 @@ function renderHeader() {
 function renderMatrix() {
   const wrap = make("div", "matrix-wrap");
   const table = make("table", "matrix");
-  table.append(make("caption", null, "Open findings"));
+  table.append(make("caption", null, PAGE.openFindings));
   const head = make("tr");
-  head.append(make("th", null, "Section"));
+  head.append(make("th", null, PAGE.section));
   for (const [, label] of SEVERITIES) head.append(make("th", null, label));
   const tableHead = make("thead");
   tableHead.append(head);
@@ -211,7 +220,7 @@ function renderMatrix() {
 
 function renderFilters() {
   const bar = make("div", "filters");
-  bar.append(make("h4", null, "Show"));
+  bar.append(make("h4", null, PAGE.show));
   for (const [severity, label] of SEVERITIES) {
     const button = make("button", null, label);
     button.type = "button";
@@ -249,35 +258,38 @@ function renderFinding(finding, chatNumber) {
   const head = make("div", "finding-head");
   const severityLabel = SEVERITIES.find(([s]) => s === finding.severity)[1];
   const number = make("span", "chat-number", chatNumber);
-  number.title = "Number in the chat summary";
+  number.title = PAGE.chatNumber;
   head.append(make("span", "chip " + finding.severity, severityLabel), number, make("span", "finding-id", finding.id), make("h3", null, finding.title));
   if (finding.origin === "pre-existing") head.append(make("span", "chip origin", ORIGINS[finding.origin]));
   if (status !== "open") head.append(make("span", "chip " + status, STATUSES[status]));
   const location = make("div", "location mono");
   location.append(make("div", null, finding.location));
-  for (const extra of finding.also || []) location.append(make("div", "also", "Also: " + extra));
+  for (const extra of finding.also || []) location.append(make("div", "also", fill(PAGE.also, { location: extra })));
   card.append(head, location);
 
   const problem = make("div", "block");
-  problem.append(make("h4", null, "Problem"), make("p", null, finding.problem));
+  problem.append(make("h4", null, PAGE.problem), make("p", null, finding.problem));
   card.append(problem);
 
   const proof = make("div", "block");
-  proof.append(make("h4", null, "Proof · " + PROOF_LABELS[finding.proof.method]));
+  proof.append(make("h4", null, fill(PAGE.proof, { method: PROOF_LABELS[finding.proof.method] })));
   proof.append(makeCode(finding.proof.command, "command"), makeCode(finding.proof.output, "output"));
   card.append(proof);
 
   const fix = make("div", "block");
-  fix.append(make("h4", null, finding.solutions.length > 1 ? "Fix options" : "Fix"));
+  fix.append(make("h4", null, finding.solutions.length > 1 ? PAGE.fixOptions : PAGE.fix));
   const list = make("ol", "solutions");
   for (const solution of finding.solutions) {
     const item = make("li");
     item.append(make("strong", null, solution.title));
     if (solution.detail) item.append(make("p", null, solution.detail));
     if (solution.code) item.append(makeCode(solution.code));
-    if (solution.patch) item.append(make("p", "patch mono", "Patch: " + solution.patch));
-    const notRun = /^not run/i.test(solution.verified);
-    item.append(make("p", "verified" + (notRun ? " not-run" : ""), (notRun ? "" : "Verified: ") + solution.verified));
+    if (solution.patch) item.append(make("p", "patch mono", fill(PAGE.patch, { file: solution.patch })));
+    const notRun = /^Not run:/.test(solution.verified);
+    const verified = notRun
+      ? fill(PAGE.notRun, { reason: getNotRunReason(solution.verified) })
+      : fill(PAGE.verified, { text: solution.verified });
+    item.append(make("p", "verified" + (notRun ? " not-run" : ""), verified));
     list.append(item);
   }
   fix.append(list);
@@ -293,17 +305,17 @@ function renderSection(id, title, index) {
   section.append(head);
   const content = data.sections[id];
   if (content.applies === false) {
-    section.append(make("p", "empty", "Does not apply: " + content.reason));
+    section.append(make("p", "empty", fill(PAGE.doesNotApply, { reason: content.reason })));
     return section;
   }
   const findings = content.findings || [];
-  if (!findings.length) section.append(make("p", "empty", "No proven findings."));
+  if (!findings.length) section.append(make("p", "empty", PAGE.noFindings));
   findings.forEach((finding, position) => section.append(renderFinding(finding, (index + 1) + "." + (position + 1))));
-  const note = make("p", "empty filtered-note", "Findings here are hidden by the filter.");
+  const note = make("p", "empty filtered-note", PAGE.hiddenByFilter);
   note.hidden = true;
   section.append(note);
   const checked = make("div", "checked");
-  checked.append(make("h4", null, "Checked"));
+  checked.append(make("h4", null, PAGE.checked));
   const list = make("ul");
   for (const item of content.checked) list.append(make("li", null, item));
   checked.append(list);
@@ -316,10 +328,13 @@ function renderMutations(content) {
   const block = make("div", "checked");
   const count = (result) => content.mutations.filter((m) => m.result === result).length;
   const notRun = content.mutations.length - count("caught") - count("survived");
-  block.append(make("h4", null, "Mutations: " + content.mutations.length + " run against " + content.testCount +
-    " tests, " + count("caught") + " caught, " + count("survived") + " survived, " + notRun + " not run"));
+  block.append(make("h4", null, fill(PAGE.mutations, {
+    count: content.mutations.length, tests: content.testCount,
+    caught: count("caught"), survived: count("survived"), notRun: notRun,
+  })));
+  const getResultText = (result) => (result === "caught" || result === "survived" ? PAGE[result] : fill(PAGE.notRun, { reason: getNotRunReason(result) }));
   const list = make("ul");
-  for (const m of content.mutations) list.append(make("li", null, m.group + " · " + m.change + ": " + m.result));
+  for (const m of content.mutations) list.append(make("li", null, m.group + " · " + m.change + ": " + getResultText(m.result)));
   block.append(list);
   return block;
 }
@@ -328,7 +343,7 @@ function renderQuestions() {
   const section = make("section", "review");
   section.id = "questions";
   const head = make("div", "section-head");
-  head.append(make("h2", null, "Needs your decision"));
+  head.append(make("h2", null, PAGE.questions));
   const list = make("ul");
   for (const question of data.questions) list.append(make("li", null, question));
   section.append(head, list);
@@ -339,7 +354,7 @@ function renderLog() {
   const section = make("section", "review");
   section.id = "log";
   const head = make("div", "section-head");
-  head.append(make("h2", null, "Commands run"));
+  head.append(make("h2", null, PAGE.commands));
   section.append(head);
   const log = make("div", "log");
   for (const entry of data.verification) {
@@ -356,7 +371,7 @@ SECTIONS.forEach(([id, title], index) => root.append(renderSection(id, title, in
 if (data.questions && data.questions.length) root.append(renderQuestions());
 root.append(renderLog());
 const next = make("p", "next");
-next.append(make("strong", null, "Next: "), data.next);
+next.append(make("strong", null, PAGE.next + " "), data.next);
 root.append(next);
 </script>
 </body>

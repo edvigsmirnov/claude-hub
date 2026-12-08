@@ -57,6 +57,27 @@ def make_valid_review():
     }
 
 
+GERMAN = {
+    "language": "de",
+    "labels": {
+        "page": {
+            "commands": "Ausgeführte Befehle",
+            "mutations": "Mutationen: {count} gegen {tests} Tests, {caught} erkannt, {survived} überlebt, "
+                         "{notRun} nicht ausgeführt",
+            "caught": "erkannt",
+            "notRun": "Nicht ausgeführt: {reason}",
+            "next": "Weiter:",
+            "nextFix": "Beheben: {command} all oder {command} {ids}",
+            "nextQuestions": "Fragen: {count} offen, oben aufgeführt",
+            "nothingOpen": "Nichts offen",
+        },
+        "sections": {"bugs": "Fehler und Versäumnisse"},
+        "severities": {"should-fix": "Beheben"},
+        "verdicts": {"fix-first": "Vor dem Merge beheben"},
+    },
+}
+
+
 def write_state(folder):
     files = [
         {"path": "src/app.py", "class": "source"},
@@ -82,6 +103,19 @@ INVALID_CASES = [
     ("skipped but applies", lambda data: data["sections"].update(security={"checked": ["x"], "findings": []}),
      "areasSkipped.security: sections.security must say applies false"),
     ("excluded not an object", lambda data: data.update(excluded=["docs/x.py"]), "excluded: must be an object"),
+    ("bad language", lambda data: data.update(language="German"), "language: must be a language code"),
+    ("labels not an object", lambda data: data.update(labels=["de"]), "labels: must be an object"),
+    ("unknown label group", lambda data: data.update(labels={"buttons": {}}), "labels.buttons: unknown group"),
+    ("label group not an object", lambda data: data.update(labels={"page": "Seite"}),
+     "labels.page: must be an object"),
+    ("unknown label key", lambda data: data.update(labels={"severities": {"major": "Schwer"}}),
+     "labels.severities.major: unknown key"),
+    ("empty label", lambda data: data.update(labels={"verdicts": {"ship": " "}}),
+     "labels.verdicts.ship: missing text"),
+    ("label drops placeholder", lambda data: data.update(labels={"page": {"nextFix": "Beheben: {command} alle"}}),
+     "labels.page.nextFix: placeholders must be {command}, {ids}"),
+    ("label adds placeholder", lambda data: data.update(labels={"page": {"show": "Zeige {count}"}}),
+     "labels.page.show: placeholders must be none"),
     ("empty areas", lambda data: data.update(areas=[]), "areas: must be a non-empty list"),
     ("no test count", lambda data: data["sections"]["tests"].pop("testCount"), "sections.tests.testCount: give"),
     ("no mutations", lambda data: data["sections"]["tests"].pop("mutations"),
@@ -313,6 +347,29 @@ class CommandTest(unittest.TestCase):
                          "Questions: 1 open, listed above")
         self.assertEqual(build_report.get_next_line(open_findings, []), "Nothing open")
 
+    def test_german_labels_set_language_schema_and_next_line(self):
+        data = {**make_valid_review(), **copy.deepcopy(GERMAN)}
+        data["sections"]["bugs"]["findings"][1]["status"] = "open"
+        data["verdict"] = "fix-first"
+        self.assertEqual(build_report.validate(data), [])
+        page = build_report.render_page(data)
+        self.assertTrue(page.startswith('<!DOCTYPE html>\n<html lang="de">'), page[:80])
+        schema = json.loads(re.search(r"const SCHEMA = (.*?);\n", page).group(1))
+        self.assertEqual(schema["sections"][1]["title"], "Fehler und Versäumnisse")
+        self.assertEqual(schema["sections"][0]["title"], "Task fit and edge cases")
+        self.assertEqual(schema["severities"], {"blocker": "Blocker", "should-fix": "Beheben", "nit": "Nit"})
+        self.assertEqual(schema["page"]["commands"], "Ausgeführte Befehle")
+        self.assertEqual(schema["page"]["problem"], "Problem")
+        embedded = json.loads(re.search(r'id="review-data">(.*?)</script>', page, re.DOTALL).group(1))
+        self.assertEqual(embedded["next"], "Beheben: /hey-review-my-code-fix all oder /hey-review-my-code-fix B2 B1 D1; "
+                                           "Fragen: 1 offen, oben aufgeführt")
+
+    def test_labels_option_prints_every_default(self):
+        result = self.run_script("--labels")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), build_report.DEFAULT_LABELS)
+        self.assertEqual(set(build_report.DEFAULT_LABELS["sections"]), set(build_report.SECTION_BY_ID))
+
     def test_sorting_keeps_input_file_order(self):
         original = make_valid_review()
         sorted_copy = build_report.sort_findings(copy.deepcopy(original))
@@ -324,22 +381,56 @@ SAMPLE = Path(__file__).resolve().parent / "sample" / "review.json"
 CHROME = next(filter(None, map(shutil.which, ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"])), None)
 
 
+def read_sample(**changes):
+    data = json.loads(SAMPLE.read_text(encoding="utf-8"))
+    data.update(copy.deepcopy(changes))
+    assert build_report.validate(data, SAMPLE.parent) == []
+    data["coverage"] = {"read": 3, "total": 4, "excluded": {"src/legacy.ts": "removed next release"}}
+    return data
+
+
+def render_dom(data):
+    with tempfile.TemporaryDirectory(prefix="report render ") as folder:
+        page = Path(folder) / "report.html"
+        page.write_text(build_report.render_page(data), encoding="utf-8")
+        result = subprocess.run(
+            [CHROME, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={folder}/profile",
+             "--host-resolver-rules=MAP * ~NOTFOUND", "--dump-dom", page.as_uri()],
+            capture_output=True, text=True, timeout=60)
+    return result.stdout
+
+
+@unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")
+class GermanRenderTest(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dom = render_dom(read_sample(**GERMAN))
+
+    def test_overridden_labels_render(self):
+        for text in ('<html lang="de">', "<h2>Ausgeführte Befehle</h2>", "<h2>Fehler und Versäumnisse</h2>",
+                     "<h4>Mutationen: 2 gegen 42 Tests, 1 erkannt, 0 überlebt, 1 nicht ausgeführt</h4>",
+                     "session.ts:88 drops the refresh call: erkannt</li>", "<strong>Weiter: </strong>Beheben:"):
+            with self.subTest(text):
+                self.assertIn(text, self.dom)
+
+    def test_not_run_keyword_renders_as_label(self):
+        report = re.search(r'<main id="report">.*?</main>', self.dom, re.DOTALL).group(0)
+        self.assertIn(": Nicht ausgeführt: needs the staging database</li>", report)
+        self.assertIn('class="verified not-run">Nicht ausgeführt: the build checks the string.</p>', report)
+        self.assertNotIn("Not run:", report)
+
+    def test_labels_left_out_stay_english(self):
+        self.assertIn("<h4>Problem</h4>", self.dom)
+        self.assertIn("<h2>Task fit and edge cases</h2>", self.dom)
+
+
 @unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")
 class RenderTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        data = json.loads(SAMPLE.read_text(encoding="utf-8"))
-        assert build_report.validate(data, SAMPLE.parent) == []
-        data["coverage"] = {"read": 3, "total": 4, "excluded": {"src/legacy.ts": "removed next release"}}
-        with tempfile.TemporaryDirectory(prefix="report render ") as folder:
-            page = Path(folder) / "report.html"
-            page.write_text(build_report.render_page(data), encoding="utf-8")
-            result = subprocess.run(
-                [CHROME, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={folder}/profile",
-                 "--host-resolver-rules=MAP * ~NOTFOUND", "--dump-dom", page.as_uri()],
-                capture_output=True, text=True, timeout=60)
-        cls.dom = result.stdout
+        cls.dom = render_dom(read_sample())
 
     def get_matrix_counts(self, section_id):
         row = re.search(rf'<a href="#{section_id}">.*?</tr>', self.dom).group(0)

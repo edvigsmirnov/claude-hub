@@ -3,6 +3,7 @@
 
 Usage: build_report.py <review.json> <output.html>
        build_report.py --check <review.json>
+       build_report.py --labels
 Exits 1 with a list of problems when the data breaks the report contract.
 """
 import argparse
@@ -37,6 +38,48 @@ PROOF_METHODS = {
 }
 ORIGINS = {"change": "From this change", "pre-existing": "Pre-existing"}
 STATUSES = {"open": "Open", "fixed": "Fixed", "skipped": "Skipped"}
+PAGE_TEXTS = {
+    "eyebrow": "Code review",
+    "coverage": "read {read} of {total} source and test files",
+    "task": "Task",
+    "notRead": "Not read",
+    "openFindings": "Open findings",
+    "section": "Section",
+    "show": "Show",
+    "chatNumber": "Number in the chat summary",
+    "also": "Also: {location}",
+    "problem": "Problem",
+    "proof": "Proof · {method}",
+    "fix": "Fix",
+    "fixOptions": "Fix options",
+    "patch": "Patch: {file}",
+    "verified": "Verified: {text}",
+    "notRun": "Not run: {reason}",
+    "doesNotApply": "Does not apply: {reason}",
+    "noFindings": "No proven findings.",
+    "hiddenByFilter": "Findings here are hidden by the filter.",
+    "checked": "Checked",
+    "mutations": "Mutations: {count} run against {tests} tests, {caught} caught, {survived} survived, {notRun} not run",
+    "caught": "caught",
+    "survived": "survived",
+    "questions": "Needs your decision",
+    "commands": "Commands run",
+    "next": "Next:",
+    "nextFix": "Fix: {command} all or {command} {ids}",
+    "nextQuestions": "Questions: {count} open, listed above",
+    "nothingOpen": "Nothing open",
+}
+DEFAULT_LABELS = {
+    "page": PAGE_TEXTS,
+    "sections": {section["id"]: section["title"] for section in SECTIONS},
+    "severities": SEVERITIES,
+    "verdicts": VERDICTS,
+    "proofLabels": PROOF_METHODS,
+    "origins": ORIGINS,
+    "statuses": STATUSES,
+}
+PLACEHOLDER = re.compile(r"\{([A-Za-z]+)\}")
+LANGUAGE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]+)*$")
 LOCATION = re.compile(r"^.+:[0-9]+(-[0-9]+)?$")
 NOT_RUN = re.compile(r"^not run", re.IGNORECASE)
 NOT_RUN_WITH_REASON = re.compile(r"^Not run:\s*\S")
@@ -200,6 +243,38 @@ def check_triage(problems, data):
             problems.append(f"{where}: sections.{area} must say applies false")
 
 
+def check_labels(problems, data):
+    """Checks the optional page language and the label overrides against the English defaults."""
+    language = data.get("language")
+    if language is not None and not (isinstance(language, str) and LANGUAGE.match(language)):
+        problems.append("language: must be a language code such as de or pt-BR")
+    labels = data.get("labels")
+    if labels is None:
+        return
+    if not isinstance(labels, dict):
+        problems.append("labels: must be an object of label groups")
+        return
+    for group, texts in labels.items():
+        defaults = DEFAULT_LABELS.get(group)
+        if defaults is None:
+            problems.append(f"labels.{group}: unknown group; known: {', '.join(DEFAULT_LABELS)}")
+            continue
+        if not isinstance(texts, dict):
+            problems.append(f"labels.{group}: must be an object of key and text")
+            continue
+        for key, text in texts.items():
+            where = f"labels.{group}.{key}"
+            if key not in defaults:
+                problems.append(f"{where}: unknown key; known: {', '.join(defaults)}")
+            elif not has_text(text):
+                problems.append(f"{where}: missing text")
+            else:
+                expected = set(PLACEHOLDER.findall(defaults[key]))
+                if set(PLACEHOLDER.findall(text)) != expected:
+                    names = ", ".join("{" + name + "}" for name in sorted(expected)) or "none"
+                    problems.append(f"{where}: placeholders must be {names}")
+
+
 def is_ship_blocker(finding):
     return (
         isinstance(finding, dict)
@@ -287,6 +362,7 @@ def validate(data, base_folder=None):
     if not isinstance(questions, list) or not all(has_text(question) for question in questions):
         problems.append("questions: must be a list of texts")
     check_triage(problems, data)
+    check_labels(problems, data)
 
     sections = data.get("sections")
     if not isinstance(sections, dict):
@@ -331,7 +407,17 @@ def get_open_findings(data):
     return open_findings
 
 
-def get_next_line(open_findings, questions):
+def fill_text(text, values):
+    return PLACEHOLDER.sub(lambda match: str(values.get(match.group(1), match.group(0))), text)
+
+
+def get_labels(data):
+    """Returns the English default labels with the review data's overrides applied."""
+    overrides = data.get("labels") or {}
+    return {group: {**defaults, **overrides.get(group, {})} for group, defaults in DEFAULT_LABELS.items()}
+
+
+def get_next_line(open_findings, questions, page_texts=PAGE_TEXTS):
     open_ids = [
         finding["id"]
         for by_severity in open_findings.values()
@@ -340,20 +426,24 @@ def get_next_line(open_findings, questions):
     ]
     parts = []
     if open_ids:
-        parts.append(f"Fix: {FIX_COMMAND} all or {FIX_COMMAND} {' '.join(open_ids)}")
+        parts.append(fill_text(page_texts["nextFix"], {"command": FIX_COMMAND, "ids": " ".join(open_ids)}))
     if questions:
-        parts.append(f"Questions: {len(questions)} open, listed above")
-    return "; ".join(parts) or "Nothing open"
+        parts.append(fill_text(page_texts["nextQuestions"], {"count": len(questions)}))
+    return "; ".join(parts) or page_texts["nothingOpen"]
 
 
-def get_schema():
+def get_schema(labels):
     return {
-        "sections": [{key: section[key] for key in ("id", "letter", "title")} for section in SECTIONS],
-        "severities": SEVERITIES,
-        "verdicts": VERDICTS,
-        "proofLabels": PROOF_METHODS,
-        "origins": ORIGINS,
-        "statuses": STATUSES,
+        "sections": [
+            {"id": section["id"], "letter": section["letter"], "title": labels["sections"][section["id"]]}
+            for section in SECTIONS
+        ],
+        "severities": labels["severities"],
+        "verdicts": labels["verdicts"],
+        "proofLabels": labels["proofLabels"],
+        "origins": labels["origins"],
+        "statuses": labels["statuses"],
+        "page": labels["page"],
     }
 
 
@@ -363,15 +453,17 @@ def embed_json(value):
 
 def render_page(data):
     template = Path(__file__).with_name("report-template.html").read_text(encoding="utf-8")
+    labels = get_labels(data)
     ordered = sort_findings(data)
     ordered["openFindings"] = get_open_findings(ordered)
-    ordered["next"] = get_next_line(ordered["openFindings"], ordered.get("questions"))
+    ordered["next"] = get_next_line(ordered["openFindings"], ordered.get("questions"), labels["page"])
     values = {
+        "LANG": html.escape(data.get("language") or "en"),
         "TITLE": html.escape(data["title"]),
-        "SCHEMA": embed_json(get_schema()),
+        "SCHEMA": embed_json(get_schema(labels)),
         "DATA": embed_json(ordered),
     }
-    return re.sub(r"\{\{(TITLE|SCHEMA|DATA)\}\}", lambda match: values[match.group(1)], template)
+    return re.sub(r"\{\{(LANG|TITLE|SCHEMA|DATA)\}\}", lambda match: values[match.group(1)], template)
 
 
 def load_data(path):
@@ -387,9 +479,15 @@ def load_data(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="validate only, write no page")
-    parser.add_argument("data", type=Path, help="review.json")
+    parser.add_argument("--labels", action="store_true", help="print the English default labels and exit")
+    parser.add_argument("data", type=Path, nargs="?", help="review.json")
     parser.add_argument("output", type=Path, nargs="?", help="report page to write")
     arguments = parser.parse_args()
+    if arguments.labels:
+        print(json.dumps(DEFAULT_LABELS, indent=2, ensure_ascii=False))
+        return
+    if arguments.data is None:
+        parser.error("give the review data path")
     if not arguments.check and arguments.output is None:
         parser.error("give an output path or --check")
 
