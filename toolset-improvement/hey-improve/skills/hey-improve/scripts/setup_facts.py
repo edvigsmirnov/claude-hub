@@ -42,12 +42,9 @@ SKILL_LINE_LIMIT = 500
 DESCRIPTION_LIMIT = 1024
 OVERLAP_LIMIT = 0.35
 OVERLAP_PAIRS = 10
-DESCRIPTION_WORD = re.compile(r"[a-z]{4,}")
-COMMON_WORDS = frozenset((
-    "about", "also", "asks", "code", "file", "files", "from", "have", "into", "like", "make", "more", "only", "other",
-    "skill", "such", "than", "that", "them", "then", "this", "those", "user", "users", "when", "whenever", "with",
-    "your", "what", "which", "while", "will", "work", "used", "using", "before", "after", "should", "trigger",
-))
+DESCRIPTION_WORD = re.compile(r"[^\W\d_]{4,}")
+COMMON_SHARE = 0.2
+COMMON_MIN_DESCRIPTIONS = 5
 SCRIPT_SUFFIXES = (".py", ".sh", ".js", ".mjs", ".ts", ".rb", ".pl")
 PATH_VARIABLE = re.compile(r"\$\{?(HOME|CLAUDE_PLUGIN_ROOT|CLAUDE_PROJECT_DIR)\}?")
 
@@ -299,13 +296,22 @@ def apply_redundant_rules(items):
 
 
 def get_description_words(description):
-    return set(DESCRIPTION_WORD.findall(description.lower())) - COMMON_WORDS
+    return set(DESCRIPTION_WORD.findall(description.lower()))
+
+
+def list_common_words(word_sets):
+    """Words in so many descriptions that they say nothing about one of them, in any language."""
+    counts = Counter(word for words in word_sets for word in words)
+    limit = max(COMMON_MIN_DESCRIPTIONS, COMMON_SHARE * len(word_sets))
+    return {word for word, count in counts.items() if count >= limit}
 
 
 def list_overlapping_descriptions(items):
     """Skill and agent pairs whose descriptions share many words, as candidates for a closer look."""
     described = [(item, get_description_words(item.get("description") or "")) for item in items
                  if item["kind"] in ("skill", "agent") and item.get("description")]
+    common = list_common_words([words for _, words in described])
+    described = [(item, words - common) for item, words in described]
     pairs = []
     for index, (first, first_words) in enumerate(described):
         for second, second_words in described[index + 1:]:

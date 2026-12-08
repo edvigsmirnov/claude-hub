@@ -54,6 +54,9 @@ class TranscriptCase(unittest.TestCase):
         scans = workflow_facts.collect_scans(SINCE, projects_dir=self.projects)
         return workflow_facts.build_facts(scans, SINCE, 14, None)
 
+    def collect_candidates(self):
+        return workflow_facts.build_candidates(workflow_facts.collect_scans(SINCE, projects_dir=self.projects))
+
 
 class ReaderTest(TranscriptCase):
     def test_skips_api_request_lines_and_broken_lines(self):
@@ -206,23 +209,51 @@ def make_reply(text, time="2026-12-02T10:00:01.000Z"):
         {"type": "text", "text": text}]}}
 
 
-class CorrectionSignalTest(TranscriptCase):
-    def test_corrections_and_interrupts(self):
+def at(clock):
+    return f"2026-12-02T{clock}.000Z"
+
+
+class FollowUpSignalTest(TranscriptCase):
+    def test_quick_prompts_and_prompts_after_a_stop_are_kept_in_any_language(self):
         facts = self.collect([
-            make_prompt("add the button"),
-            make_assistant(),
-            make_reply("I moved the whole menu."),
-            make_prompt("No, I said only the button"),
-            make_prompt("[Request interrupted by user]"),
-            make_assistant([("b1", "Bash", {"command": "sleep 60"})]),
-            make_result("b1", "[Request interrupted by user for tool use]", is_error=True),
-            make_prompt("<task-notification> done again </task-notification>"),
+            make_prompt("Füge den Button hinzu", at("10:00:00")),
+            make_assistant(time=at("10:00:10")),
+            make_reply("Ich habe das ganze Menü verschoben.", at("10:00:30")),
+            make_prompt("Nein, ich sagte nur den Button", at("10:01:00")),
+            make_reply("Erledigt.", at("10:01:30")),
+            make_prompt("Lang " * 70, at("10:02:00")),
+            make_reply("Gut.", at("10:03:00")),
+            make_prompt("Mach weiter", at("10:30:00")),
+            make_assistant([("b1", "Bash", {"command": "sleep 60"})], time=at("10:30:10")),
+            make_result("b1", "[Request interrupted by user for tool use]", is_error=True, time=at("10:30:20")),
+            make_prompt("Halt, falsches Verzeichnis", at("11:00:00")),
+            make_assistant([("e1", "Edit", {"file_path": "a.py"})], time=at("11:00:10")),
+            make_result("e1", "The user doesn't want to proceed with this tool use.", is_error=True,
+                        time=at("11:00:20")),
+            make_prompt("So nicht", at("12:00:00")),
+            make_prompt("<task-notification> done again </task-notification>", at("12:00:05")),
         ])
-        corrections = facts["corrections"]
-        self.assertEqual(corrections["correction_prompts"], 1)
-        self.assertEqual(corrections["sample"][0]["previous_reply"], "I moved the whole menu.")
-        self.assertEqual(corrections["interrupts"], 2)
-        self.assertEqual(facts["prompt_hooks"]["prompts"], 2)
+        follow_ups = facts["follow_ups"]
+        self.assertEqual(follow_ups["prompts"], 3)
+        self.assertEqual(follow_ups["after"], {"quick": 1, "interrupt": 1, "rejected": 1})
+        self.assertEqual(follow_ups["interrupts"], 1)
+        self.assertEqual(facts["prompt_hooks"]["prompts"], 6)
+        self.assertEqual([candidate["excerpt"] for candidate in self.collect_candidates()["follow_ups"]],
+                         ["So nicht"])
+
+    def test_candidates_hold_newest_follow_up_of_each_session(self):
+        for index in range(2):
+            self.write_transcript([
+                make_prompt("Baue es", at(f"1{index}:00:00")),
+                make_assistant(time=at(f"1{index}:00:10")),
+                make_reply("Ich habe das ganze Menü verschoben.", at(f"1{index}:00:30")),
+                make_prompt(f"Nein, nur den Button {index}", at(f"1{index}:01:00")),
+            ], session=f"{index}-session")
+        candidates = self.collect_candidates()["follow_ups"]
+        self.assertEqual([candidate["excerpt"] for candidate in candidates],
+                         ["Nein, nur den Button 1", "Nein, nur den Button 0"])
+        self.assertEqual(candidates[0]["previous_reply"], "Ich habe das ganze Menü verschoben.")
+        self.assertEqual(candidates[0]["after"], "quick")
 
 
 class RepeatSignalTest(TranscriptCase):
@@ -241,23 +272,39 @@ class RepeatSignalTest(TranscriptCase):
         self.assertEqual(facts["repeated_command_sequences"][0]["sessions"], 3)
 
 
-class DecisionReplySignalTest(TranscriptCase):
-    def test_headings_question_mark_and_next_prompt(self):
+class ClosingSectionSignalTest(TranscriptCase):
+    def test_heading_of_the_closing_list(self):
+        cases = {
+            "Plan steht.\n\n## Offene Fragen 2\n\n- Welche Datenbank?": "offene fragen N",
+            "Fertig.\n\n**Entscheidungen für dich:**\n1. Alte API behalten\n   (sie hat Nutzer)": "entscheidungen für dich",
+            "Done.\n\nDecisions for you:\n* keep the old API": "decisions for you",
+            "I changed this.\n- a": None,
+            "## Summary\n\nAll done, nothing left.": None,
+            "Text only.": None,
+        }
+        for text, heading in cases.items():
+            self.assertEqual(workflow_facts.get_closing_heading(text), heading, text)
+
+    def test_turn_end_replies_grouped_by_heading(self):
         facts = self.collect([
             make_prompt("plan it"),
             make_assistant(),
-            make_reply("Plan ready.\n\n## Open questions\n\n- Which database?"),
+            make_reply("Plan steht.\n\n## Offene Fragen\n\n- Welche Datenbank?"),
             make_prompt("Postgres"),
+            make_reply("Fertig.\n\n**Offene Fragen**\n- keine"),
+            make_prompt("gut"),
+            make_reply("## Summary\n- one"),
+            make_assistant([("r1", "Read", {"file_path": "a.py"})]),
             make_reply("Done.\n\nDecisions for you:\n- keep the old API"),
-            make_prompt("keep it"),
-            make_reply("**Open questions for ops**\n- none yet"),
-            make_reply("There are no open questions left, and the decisions for you are recorded."),
         ])
-        replies = facts["decision_replies"]
-        self.assertEqual(replies["replies"], 3)
-        self.assertEqual(replies["without_question_mark"], 2)
-        self.assertEqual(replies["evidence"][2]["next_prompt"], "Postgres")
-        self.assertEqual(replies["evidence"][0]["next_prompt"], "")
+        self.assertEqual(facts["closing_sections"], {"replies": 3, "headings": 2})
+        headings = self.collect_candidates()["closing_headings"]
+        self.assertEqual([heading["heading"] for heading in headings], ["offene fragen", "decisions for you"])
+        self.assertEqual(headings[0]["replies"], 2)
+        self.assertEqual(headings[0]["without_question_mark"], 1)
+        self.assertEqual(headings[0]["example"]["next_prompt"], "gut")
+        self.assertEqual(headings[0]["example"]["excerpt"], "Fertig. **Offene Fragen** - keine")
+        self.assertEqual(headings[1]["example"]["next_prompt"], "")
 
 
 class BaselineTest(TranscriptCase):
@@ -271,7 +318,8 @@ class BaselineTest(TranscriptCase):
         self.assertEqual(current["sessions"], 1)
         self.assertEqual(current["first_turn_tokens_median"], 4000)
         self.assertEqual(current["tool_errors_per_session"], 1.0)
-        self.assertEqual(current["corrections_per_session"], 1.0)
+        self.assertEqual(current["interrupts_per_session"], 0.0)
+        self.assertNotIn("corrections_per_session", current)
         previous = dict(current, tool_errors_per_session=3.0, removed_metric=1)
         compared = workflow_facts.compare_baselines(previous, current)
         self.assertEqual(compared["tool_errors_per_session"], {"previous": 3.0, "current": 1.0, "change": -2.0})
@@ -305,6 +353,12 @@ class FormatFactsTest(unittest.TestCase):
         trimmed = json.loads(text)
         self.assertEqual(trimmed["window"]["list_limit"], 5)
         self.assertEqual(len(trimmed["items"]), 5)
+
+    def test_candidates_have_one_entry_per_line(self):
+        candidates = {"follow_ups": [{"excerpt": "Nein"}, {"excerpt": "Halt"}], "closing_headings": []}
+        text = workflow_facts.format_candidates(candidates)
+        self.assertEqual(json.loads(text), candidates)
+        self.assertIn('\n{"excerpt": "Halt"}\n', text)
 
     def test_small_facts_stay_whole(self):
         text = workflow_facts.format_facts({"window": {}, "items": [1, 2, 3]}, cap_characters=4000)

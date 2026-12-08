@@ -275,6 +275,24 @@ class RulesTest(SetupFactsCase):
         self.assertTrue(any(pair.startswith("deploy-one (own) and deploy-two (own): ") for pair in pairs), pairs)
         self.assertFalse(any("deploy-three" in pair and "deploy-four" in pair for pair in pairs))
 
+    def test_overlap_ignores_words_most_descriptions_share_in_any_language(self):
+        lead = "Verwende diese Fähigkeit immer dann, wenn "
+        texts = {
+            "rechnung-pdf": lead + "Rechnungen als PDF erstellt und per Mail an Kunden versendet werden",
+            "rechnung-check": lead + "Rechnungen als PDF für Kunden erstellt und Beträge geprüft werden",
+            "kalender": lead + "Termine im Kalender eingetragen werden",
+            "wetter": lead + "das Wetter für morgen gefragt ist",
+            "uebersetzen": lead + "Texte übersetzt werden sollen",
+            "notizen": lead + "Notizen gesucht werden",
+        }
+        items = [{"kind": "skill", "name": name, "origin": "own", "description": text} for name, text in texts.items()]
+        word_sets = [setup_facts.get_description_words(text) for text in texts.values()]
+        self.assertEqual(setup_facts.list_common_words(word_sets), {"verwende", "diese", "fähigkeit", "immer", "dann",
+                                                                   "wenn", "werden"})
+        pairs = setup_facts.list_overlapping_descriptions(items)
+        self.assertEqual(len(pairs), 1, pairs)
+        self.assertTrue(pairs[0].startswith("rechnung-pdf (own) and rechnung-check (own): "), pairs)
+
     def test_harmful_blocks_prompt_text_and_large_instructions(self):
         write(self.setup.project / "CLAUDE.md", "x" * 40001)
         blocks = [make_hook_block("PreToolUse", "Bash", f"t{index}", self.guard) for index in range(10)]

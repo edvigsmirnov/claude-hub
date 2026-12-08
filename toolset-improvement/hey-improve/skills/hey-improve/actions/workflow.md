@@ -9,8 +9,8 @@ changes no setup file: every fix is a draft for the user.
 ## 1. Collect
 
 Run `python3 ${CLAUDE_SKILL_DIR}/scripts/workflow_facts.py --days <days>`, with `--project <project>` when given.
-It prints the facts file with its size, the baseline it wrote, the run it compared with, and the report path.
-Read the facts file whole; it is capped at about 15k tokens.
+It prints the facts and candidates files with their sizes, the baseline it wrote, the run it compared with, and
+the report path. Read both files whole; the facts are capped at about 15k tokens, the candidates hold at most about 11k.
 
 When `refusals` has `auto mode no verdict`, also run `refusal_batch.py <window since>`: it tells single calls from
 calls in a multi-call response. Both rtk scripts skip themselves without an rtk hook.
@@ -35,16 +35,30 @@ A finding needs numbers from at least two sessions. One-off events are not findi
 | `shell_edits` | source shell edits above a few percent | a rule or a blocking hook for the commands in the evidence |
 | `tool_errors` | the same error in many sessions | a rule or a script for the failing call; a grep without a match is normal |
 | `prompt_hooks` | hook text on every prompt costs more than it adds | a shorter text, or the text moved to a session start hook |
-| `corrections` | the same correction in two or more sessions | a rule in `CLAUDE.md` with the user's words; group the sample by what was corrected |
+| `follow_ups` | the same correction in two or more sessions | a rule in `CLAUDE.md` with the user's words; group the corrections by what was corrected |
 | `repeated_prompts` | a prompt in many sessions | a command or skill |
 | `repeated_command_sequences` | a sequence that changes or builds something | a script or skill; reading runs (`grep`, `sed -n`, `cat`) are normal |
-| `decision_replies` | replies that end in a decision section, more so without a question mark | a rule to ask through a question with options, or to decide |
+| `closing_sections` | headings that hand decisions or open questions to the user close replies in two or more sessions, more so without a question mark | a rule to ask through a question with options, or to decide |
+
+`follow_ups` and `closing_sections` in the facts only count; the candidates file holds their prompts and
+headings, in any language. Judge them by meaning:
+
+- A `follow_ups` candidate is a correction when the user rejects, repeats or reverses what the reply before it
+  did or said (`previous_reply`). `after` tells why the script kept it: `interrupt`, `rejected` (a refused tool
+  call) or `quick` (short and soon after the reply). Count the corrections and the sessions they come from.
+- A `closing_headings` entry is a decision section when it asks the user to decide or answer, such as "Open
+  questions" or "Offene Fragen"; summaries, sources, next steps and change lists are not. Add up `replies` and
+  `sessions` of the decision headings.
+
+Both counts are judged, so the baseline does not hold them: write them into the report's finding, where the
+next run compares them.
 
 ## 4. Compare
 
 When the facts have `compare`, list each metric that moved, with previous and current values, and say which
 earlier fixes worked or did not. `previous_days` differs from this run's window when the user chose another one;
-rates per session stay comparable, counts do not.
+rates per session stay comparable, counts do not. For the judged counts of corrections and decision sections,
+read the finding of the previous report beside the baseline (same name, `.md`).
 
 ## 5. Report
 

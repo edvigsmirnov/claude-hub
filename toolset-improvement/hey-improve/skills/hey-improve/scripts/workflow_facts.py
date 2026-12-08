@@ -1,6 +1,7 @@
-"""Deterministic workflow signals over the session transcripts of a window, written to facts.json.
+"""Deterministic workflow signals over the session transcripts of a window, written to facts.json, and the
+candidates Claude judges by meaning, written to candidates.json.
 
-Usage: workflow_facts.py [--days N] [--project TEXT] [--output PATH]
+Usage: workflow_facts.py [--days N] [--project TEXT] [--output PATH] [--candidates PATH] [--reports PATH]
 """
 import argparse
 import collections
@@ -36,14 +37,17 @@ ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 START_COST_NAMES = ("skills", "session start hooks", "instructions")
 COMMAND_NAME = re.compile(r"<command-name>(/[^<]+)</command-name>")
 COMMAND_ARGUMENTS = re.compile(r"<command-args>([^<]*)</command-args>")
-CORRECTION = re.compile(r"^\s*(no|nope|stop|wrong)\b|\b(don't|do not|i said|i told you|i asked|not what i|again)\b",
-                        re.IGNORECASE)
-DECISION_HEADING = re.compile(
-    r"^[ \t]*(#{1,6}[ \t]*|\*\*|__)?(decisions for you|open questions)\b([^\n]*\*\*|[^\n]*:[^\n]*|[ \t]*)$",
-    re.IGNORECASE | re.MULTILINE,
-)
-CORRECTION_SAMPLE = 25
-PREVIOUS_REPLY_LIMIT = 150
+LIST_ITEM = re.compile(r"^\s*([-*+]|\d+[.)])\s+\S")
+CONTINUATION_LINE = re.compile(r"^\s+\S")
+HEADING_LINE = re.compile(r"^\s*(#{1,6}\s+(?P<hash>.+?)|\*\*(?P<bold>[^*]+)\*\*:?|__(?P<under>[^_]+)__:?"
+                          r"|(?P<colon>[^\s#*_-][^:]{0,58}):)\s*$")
+HEADING_LIMIT = 60
+FOLLOW_UP_SECONDS = 120
+FOLLOW_UP_CHARACTERS = 300
+FOLLOW_UP_SESSIONS = 40
+CLOSING_HEADING_COUNT = 30
+CANDIDATE_PROMPT_LIMIT = 160
+PREVIOUS_REPLY_LIMIT = 120
 REPEAT_MIN_SESSIONS = 3
 SEQUENCE_LENGTH = 3
 FACTS_CAP_CHARACTERS = 33000
@@ -91,6 +95,24 @@ def normalize_prompt(text):
         arguments = COMMAND_ARGUMENTS.search(text)
         text = command.group(1) + " " + (arguments.group(1) if arguments else "")
     return re.sub(r"\d+", "N", " ".join(text.lower().split()))[:80]
+
+
+def get_closing_heading(text):
+    """Heading of the list that ends [text], normalized, or None when the reply ends otherwise."""
+    lines = [line for line in text.rstrip().splitlines() if line.strip()]
+    items = 0
+    while lines and (LIST_ITEM.match(lines[-1]) or CONTINUATION_LINE.match(lines[-1])):
+        items += 1 if LIST_ITEM.match(lines.pop()) else 0
+    heading = HEADING_LINE.match(lines[-1]) if lines and items else None
+    if not heading:
+        return None
+    words = next(group for group in heading.group("hash", "bold", "under", "colon") if group)
+    return re.sub(r"\d+", "N", " ".join(words.strip(" *_:").lower().split()))[:HEADING_LIMIT]
+
+
+def parse_time(record):
+    stamp = record.get("timestamp")
+    return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")) if stamp else None
 
 
 def get_shape(call):
@@ -153,9 +175,11 @@ class SessionScan:
         self.shell_edit_evidence = []
         self.prompt_hooks = []
         self.last_reply = ""
-        self.open_decision_reply = None
-        self.decision_replies = []
-        self.corrections = []
+        self.last_reply_time = None
+        self.stop_before_prompt = None
+        self.open_closing_reply = None
+        self.closing_replies = []
+        self.follow_ups = []
         self.interrupts = []
         self.prompt_texts = []
         self.steps = []
@@ -191,32 +215,54 @@ class SessionScan:
         if not text.strip():
             return
         self.last_reply = text
-        if DECISION_HEADING.search(text):
-            self.open_decision_reply = {
-                "evidence": make_evidence(self.session, record, text),
+        self.last_reply_time = parse_time(record)
+        heading = get_closing_heading(text)
+        self.open_closing_reply = None
+        if heading:
+            self.open_closing_reply = {
+                "heading": heading,
+                "evidence": make_evidence(self.session, record, text[-CANDIDATE_PROMPT_LIMIT:]),
                 "has_question": "?" in text,
                 "next_prompt": "",
             }
-            self.decision_replies.append(self.open_decision_reply)
+
+    def close_turn(self, next_prompt):
+        if self.open_closing_reply:
+            self.open_closing_reply["next_prompt"] = make_excerpt(next_prompt)
+            self.closing_replies.append(self.open_closing_reply)
+            self.open_closing_reply = None
 
     def add_prompt(self, record, text):
         kind = get_prompt_kind(text.lstrip())
         if kind == "interrupt":
             self.interrupts.append(make_evidence(self.session, record, self.last_reply))
+            self.stop_before_prompt = "interrupt"
+            self.open_closing_reply = None
             return
         if kind == "system":
             return
         self.prompts += 1
         self.prompt_texts.append((normalize_prompt(text), make_evidence(self.session, record, text)))
-        if self.open_decision_reply:
-            self.open_decision_reply["next_prompt"] = make_excerpt(text)
-            self.open_decision_reply = None
-        if kind == "plain" and CORRECTION.search(text):
-            correction = make_evidence(self.session, record, text)
-            correction["previous_reply"] = make_excerpt(self.last_reply)[:PREVIOUS_REPLY_LIMIT]
-            self.corrections.append(correction)
+        self.close_turn(text)
+        if kind == "plain" and self.last_reply:
+            self.add_follow_up(record, text)
+        self.stop_before_prompt = None
+
+    def add_follow_up(self, record, text):
+        """Keeps a prompt that may correct the reply before it: after a stop, or short and soon after the reply."""
+        reason = self.stop_before_prompt
+        prompt_time = parse_time(record)
+        if not reason and prompt_time and self.last_reply_time and len(text.strip()) <= FOLLOW_UP_CHARACTERS:
+            if (prompt_time - self.last_reply_time).total_seconds() <= FOLLOW_UP_SECONDS:
+                reason = "quick"
+        if reason:
+            follow_up = make_evidence(self.session, record, text)
+            follow_up["after"] = reason
+            follow_up["previous_reply"] = make_excerpt(self.last_reply)[:PREVIOUS_REPLY_LIMIT]
+            self.follow_ups.append(follow_up)
 
     def add_call(self, record, call):
+        self.open_closing_reply = None
         name = call.get("name")
         arguments = call.get("input") or {}
         if name in FILE_TOOLS:
@@ -265,8 +311,11 @@ class SessionScan:
     def add_error(self, record, call, text):
         if text.startswith(INTERRUPT):
             self.interrupts.append(make_evidence(self.session, record, f"{get_shape(call)}: {self.last_reply}"))
+            self.stop_before_prompt = "interrupt"
             return
         kind = get_refusal_kind(text)
+        if kind == "user rejected":
+            self.stop_before_prompt = "rejected"
         if kind:
             shape = get_shape(call)
             self.refusals.append((kind, shape, make_evidence(self.session, record, f"{shape}: {text}")))
@@ -301,6 +350,7 @@ def scan_transcript(path):
     scan = SessionScan(Path(path).stem[:SESSION_ID_LENGTH])
     for record in read_records(path):
         scan.add(record)
+    scan.close_turn("")
     return scan
 
 
@@ -442,16 +492,16 @@ def build_prompt_hooks(scans):
     }
 
 
-def build_corrections(scans):
-    corrections = [correction for scan in scans for correction in scan.corrections]
+def build_follow_ups(scans):
+    follow_ups = [follow_up for scan in scans for follow_up in scan.follow_ups]
     interrupts = [interrupt for scan in scans for interrupt in scan.interrupts]
     return {
-        "correction_prompts": len(corrections),
-        "correction_sessions": len({correction["session"] for correction in corrections}),
+        "prompts": len(follow_ups),
+        "sessions": len({follow_up["session"] for follow_up in follow_ups}),
+        "after": dict(collections.Counter(follow_up["after"] for follow_up in follow_ups)),
         "interrupts": len(interrupts),
         "interrupt_sessions": len({interrupt["session"] for interrupt in interrupts}),
         "interrupt_evidence": get_recent(interrupts),
-        "sample": get_recent(corrections, CORRECTION_SAMPLE),
     }
 
 
@@ -490,14 +540,47 @@ def build_repeated_sequences(scans):
     return repeated[:TOP_COUNT]
 
 
-def build_decision_replies(scans):
-    replies = [reply for scan in scans for reply in scan.decision_replies]
-    return {
-        "replies": len(replies),
-        "sessions": len({reply["evidence"]["session"] for reply in replies}),
-        "without_question_mark": sum(1 for reply in replies if not reply["has_question"]),
-        "evidence": get_recent(replies),
-    }
+def group_closing_replies(scans):
+    groups = collections.defaultdict(list)
+    for scan in scans:
+        for reply in scan.closing_replies:
+            groups[reply["heading"]].append(reply)
+    return groups
+
+
+def build_closing_sections(scans):
+    groups = group_closing_replies(scans)
+    return {"replies": sum(len(replies) for replies in groups.values()), "headings": len(groups)}
+
+
+def build_candidates(scans):
+    """Prompts and headings that Claude judges by meaning: one recent follow-up per session, the top headings."""
+    follow_ups = []
+    for scan in sorted(scans, key=lambda scan: scan.start, reverse=True):
+        if scan.follow_ups and len(follow_ups) < FOLLOW_UP_SESSIONS:
+            follow_up = scan.follow_ups[-1]
+            follow_ups.append(dict(follow_up, excerpt=follow_up["excerpt"][:CANDIDATE_PROMPT_LIMIT]))
+    ordered = sorted(group_closing_replies(scans).items(), key=lambda item: len(item[1]), reverse=True)
+    headings = []
+    for heading, replies in ordered[:CLOSING_HEADING_COUNT]:
+        latest = replies[-1]
+        headings.append({
+            "heading": heading,
+            "replies": len(replies),
+            "sessions": len({reply["evidence"]["session"] for reply in replies}),
+            "without_question_mark": sum(1 for reply in replies if not reply["has_question"]),
+            "example": dict(latest["evidence"], next_prompt=latest["next_prompt"][:PREVIOUS_REPLY_LIMIT]),
+        })
+    return {"follow_ups": follow_ups, "closing_headings": headings}
+
+
+def format_candidates(candidates):
+    """JSON text with one candidate per line."""
+    groups = []
+    for key, items in candidates.items():
+        lines = ",\n".join(json.dumps(item, ensure_ascii=False) for item in items)
+        groups.append(f'"{key}": [\n{lines}\n]')
+    return "{\n" + ",\n".join(groups) + "\n}\n"
 
 
 def build_facts(scans, since, days, project):
@@ -510,10 +593,10 @@ def build_facts(scans, since, days, project):
         "shell_edits": build_shell_edits(scans),
         "tool_errors": build_tool_errors(scans),
         "prompt_hooks": build_prompt_hooks(scans),
-        "corrections": build_corrections(scans),
+        "follow_ups": build_follow_ups(scans),
         "repeated_prompts": build_repeated_prompts(scans),
         "repeated_command_sequences": build_repeated_sequences(scans),
-        "decision_replies": build_decision_replies(scans),
+        "closing_sections": build_closing_sections(scans),
     }
 
 
@@ -576,10 +659,7 @@ def build_baseline(facts):
     metrics["tool_errors_per_session"] = get_rate(facts["tool_errors"]["count"], sessions)
     hook_tokens = sum(hook["tokens_total"] for hook in hooks["hooks"])
     metrics["prompt_hook_tokens_per_prompt"] = get_rate(hook_tokens, hooks["prompts"])
-    metrics["corrections_per_session"] = get_rate(facts["corrections"]["correction_prompts"], sessions)
-    metrics["interrupts_per_session"] = get_rate(facts["corrections"]["interrupts"], sessions)
-    metrics["decision_replies"] = facts["decision_replies"]["replies"]
-    metrics["decision_replies_without_question_mark"] = facts["decision_replies"]["without_question_mark"]
+    metrics["interrupts_per_session"] = get_rate(facts["follow_ups"]["interrupts"], sessions)
     return metrics
 
 
@@ -615,6 +695,7 @@ def parse_arguments():
     parser.add_argument("--days", type=int, default=DEFAULT_DAYS)
     parser.add_argument("--project", help="text in the project folder name under projects/")
     parser.add_argument("--output", type=Path, default=get_claude_dir() / "hey-improve" / "facts.json")
+    parser.add_argument("--candidates", type=Path, default=get_claude_dir() / "hey-improve" / "candidates.json")
     parser.add_argument("--reports", type=Path, default=get_claude_dir() / "hey-improve" / "reports")
     return parser.parse_args()
 
@@ -634,12 +715,16 @@ def main():
     text = format_facts(facts)
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
     arguments.output.write_text(text, encoding="utf-8")
+    candidates = format_candidates(build_candidates(scans))
+    arguments.candidates.parent.mkdir(parents=True, exist_ok=True)
+    arguments.candidates.write_text(candidates, encoding="utf-8")
     stem = get_report_stem(date, arguments.project)
     arguments.reports.mkdir(parents=True, exist_ok=True)
     baseline_path = arguments.reports / f"{stem}.json"
     baseline_path.write_text(json.dumps(baseline, indent=1), encoding="utf-8")
     print(f"{arguments.output}: {len(text)} characters, about {estimate_json_tokens(text)} tokens, "
           f"{len(scans)} sessions since {since}")
+    print(f"{arguments.candidates}: {len(candidates)} characters, about {estimate_json_tokens(candidates)} tokens")
     print(f"baseline: {baseline_path}; compared with: {previous['date'] if previous else 'none'}")
     print(f"report: {arguments.reports / (stem + '.md')}")
 
