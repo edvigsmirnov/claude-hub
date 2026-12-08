@@ -62,7 +62,8 @@ read the finding of the previous report beside the baseline (same name, `.md`).
 
 ## 5. Report
 
-Write the report to the path the collector printed, in Markdown:
+Write the report to the path the collector printed, in Markdown and in the user's language; headings may be
+translated:
 
 - `# Workflow report <date>`: window, project, sessions.
 - `## Summary`: the plain summary of the five costliest findings, as described for the chat answer below.
@@ -76,7 +77,8 @@ Write the report to the path the collector printed, in Markdown:
   their output.
 
 In chat: the plain summary and the report path. The summary is for readers who are not engineers and have little
-time. Per finding, a numbered title and three labelled lines, each one short direct sentence:
+time. Per finding, a numbered title and three labelled lines, each one short direct sentence, labels translated
+into the user's language:
 
 ```
 1. <title>

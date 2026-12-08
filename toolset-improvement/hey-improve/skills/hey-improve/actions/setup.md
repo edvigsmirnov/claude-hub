@@ -55,7 +55,7 @@ Hooks have no `unused` hit: Claude Code records a hook run only when the hook pr
 ## 4. Report
 
 Write `<running claude dir>/hey-improve/reports/<date>-setup.md`, where the running claude dir is
-`$CLAUDE_CONFIG_DIR` when set, else `~/.claude`:
+`$CLAUDE_CONFIG_DIR` when set, else `~/.claude`, in the user's language; headings may be translated:
 
 - `# Setup report <date>`: window, sessions, item counts per kind.
 - `## Summary`: the plain summary described for the chat answer below.
