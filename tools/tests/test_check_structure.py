@@ -45,7 +45,6 @@ BREAK_CASES = {
     "item directly under projects": (2, lambda root: write(root, "projects/stray-item/README.md", "x")),
     "file outside an item": (2, lambda root: write(root, "code-review/notes.md", "x")),
     "name format": (3, lambda root: rename_item(root, "Sample_Item")),
-    "word repo": (4, lambda root: rename_item(root, "repo-tools")),
     "item entry": (5, lambda root: write(root, f"{ITEM}/scripts/tool.sh", "true")),
     "rule file type": (5, lambda root: write(root, f"{ITEM}/rules/notes.txt", "x")),
     "rule subfolder": (5, lambda root: write(root, f"{ITEM}/rules/python/style.md", "x")),
@@ -116,7 +115,7 @@ class CheckStructureTest(unittest.TestCase):
                 self.assertEqual([finding.rule for finding in findings], [rule], [str(f) for f in findings])
 
     def test_every_rule_has_a_break_case(self):
-        self.assertEqual(sorted({rule for rule, _ in BREAK_CASES.values()}), list(range(1, 15)))
+        self.assertEqual(sorted({rule for rule, _ in BREAK_CASES.values()}), [1, 2, 3, *range(5, 15)])
 
     def test_command_line_exit_codes(self):
         passing = subprocess.run([sys.executable, SCRIPT, "--root", self.root], capture_output=True, text=True)

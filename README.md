@@ -50,7 +50,7 @@ when Claude reads or edits a matching file. Format:
 
 ## Rules
 
-- Names: lowercase words joined by hyphens, full words, "repository" never "repo". Skill and plugin folder names
+- Names: lowercase words joined by hyphens. Skill and plugin folder names
   are unique across the hub and equal the `name` in their `SKILL.md` or `plugin.json`. Rule file names are unique
   across the hub.
 - Item README: frontmatter `name` (the folder name), `description` (one line) and `author`; `repositories` for

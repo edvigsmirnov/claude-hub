@@ -92,8 +92,6 @@ class Checker:
         name = name or path.name
         if not NAME_PATTERN.match(name):
             self.report(path, 3, "name is not lowercase words joined by hyphens")
-        elif "repo" in name.split("-"):
-            self.report(path, 4, 'name uses the word "repo"; write "repository"')
 
     def check_item(self, folder):
         self.check_name(folder)
