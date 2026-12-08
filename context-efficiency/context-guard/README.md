@@ -27,5 +27,3 @@ The hook runs on its own once the plugin is installed. Settings are environment 
 |---|---|---|
 | `CONTEXT_GUARD_FIRST_WARNING` | `250000` | tokens at the first note |
 | `CONTEXT_GUARD_WARNING_STEP` | `50000` | tokens between later notes |
-
-The current band of each session is kept in the system temporary folder (`context-guard-<session id>`).

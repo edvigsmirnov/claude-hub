@@ -43,10 +43,12 @@ def main():
     if not transcript_path or not os.path.exists(transcript_path):
         return
     tokens = read_context_tokens(transcript_path)
+    state_path = os.path.join(tempfile.gettempdir(), f"context-guard-{hook_input.get('session_id', 'none')}")
     if tokens < first_warning:
+        if os.path.exists(state_path):
+            os.remove(state_path)
         return
     band = (tokens - first_warning) // warning_step
-    state_path = os.path.join(tempfile.gettempdir(), f"context-guard-{hook_input.get('session_id', 'none')}")
     try:
         with open(state_path) as state:
             warned_band = int(state.read().strip())

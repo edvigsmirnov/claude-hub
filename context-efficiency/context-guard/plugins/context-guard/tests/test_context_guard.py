@@ -53,6 +53,11 @@ class ContextGuardTest(unittest.TestCase):
         self.assertIsNone(self.get_note(290_000, "same"))
         self.assertIsNotNone(self.get_note(310_000, "same"))
 
+    def test_note_returns_after_context_drops_below_threshold(self):
+        self.assertIsNotNone(self.get_note(310_000, "compacted"))
+        self.assertIsNone(self.get_note(120_000, "compacted"))
+        self.assertIsNotNone(self.get_note(260_000, "compacted"))
+
     def test_threshold_settings(self):
         self.assertIsNone(self.get_note(260_000, CONTEXT_GUARD_FIRST_WARNING="300000"))
         self.assertIsNotNone(self.get_note(110_000, "low", CONTEXT_GUARD_FIRST_WARNING="100000",
