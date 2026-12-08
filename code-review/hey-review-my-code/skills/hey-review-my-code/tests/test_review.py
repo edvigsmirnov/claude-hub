@@ -393,7 +393,8 @@ class ReviewScriptTest(unittest.TestCase):
         worktree = Path(self.review("worktree", "create").strip().removeprefix("worktree: "))
         original = (worktree / "src/app.py").read_text()
         check = f'"{sys.executable}" -c "exec(open(\'src/app.py\').read()); raise SystemExit(run() != 2)"'
-        sleep = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+        sleep = f'"{sys.executable}" -c "exec(open(\'src/app.py\').read()); import time; time.sleep(30 * (run() == 3))"'
+        broken = f'"{sys.executable}" -c "raise SystemExit(1)"'
         entry = {"group": "app", "path": "src/app.py", "command": check}
         spec = [
             dict(entry, find="return 2", replace="return 3", note="returns 3"),
@@ -402,6 +403,7 @@ class ReviewScriptTest(unittest.TestCase):
             dict(entry, find="r", replace="x", note="repeated text"),
             dict(entry, find="return 2", replace="return 3", note="hangs", command=sleep),
             dict(entry, path="../outside.py", find="x", replace="y", note="outside"),
+            dict(entry, find="return 2", replace="return 3", note="fails unmutated", command=broken),
         ]
         spec_path = work / "scratch" / "spec.json"
         spec_path.parent.mkdir()
@@ -416,6 +418,7 @@ class ReviewScriptTest(unittest.TestCase):
             "caught", "survived", "Not run: find text occurs 0 times in src/app.py",
             "Not run: find text occurs 3 times in src/app.py", "Not run: timed out after 2 seconds",
             "Not run: mutation ../outside.py: give a path inside the repo, relative to its top folder",
+            "Not run: command fails without a mutation (log 7-unmutated.log)",
         ])
         self.assertEqual(results[0], {"group": "app", "change": "src/app.py:2 returns 3", "command": check,
                                       "result": "caught"})
@@ -425,7 +428,7 @@ class ReviewScriptTest(unittest.TestCase):
 
         spec_path.write_text(json.dumps(spec[:1]))
         self.review("mutate", str(spec_path))
-        self.assertEqual(len(json.loads((work / "mutations.json").read_text())), 7)
+        self.assertEqual(len(json.loads((work / "mutations.json").read_text())), 8)
 
     def test_mutate_refuses_bad_spec_and_missing_worktree(self):
         work, _state = self.init_review()

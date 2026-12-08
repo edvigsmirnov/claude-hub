@@ -993,6 +993,16 @@ def run_mutation_command(command, folder, log_path, timeout):
     return "caught" if exit_code else "survived"
 
 
+def run_unmutated_command(command, folder, log_path, timeout):
+    """Returns None when the command passes on the unmutated worktree, else the Not run reason."""
+    result = run_mutation_command(command, folder, log_path, timeout)
+    if result == "survived":
+        return None
+    if result == "caught":
+        return f"Not run: command fails without a mutation (log {log_path.name})"
+    return result.replace("Not run: ", "Not run: without a mutation, ", 1)
+
+
 def apply_mutation(worktree, entry, log_path, timeout):
     """Mutates one worktree file, runs the entry's command and restores the file; returns (line, result)."""
     try:
@@ -1033,9 +1043,19 @@ def run_mutate(arguments):
     results = json.loads(results_path.read_text(encoding="utf-8")) if results_path.is_file() else []
     logs = work / "mutation-logs"
     logs.mkdir(exist_ok=True)
+    unmutated_reasons = {}
     for entry in entries:
         log_path = logs / f"{len(results) + 1}.log"
-        line, result = apply_mutation(worktree, entry, log_path, arguments.timeout)
+        command = entry["command"]
+        if command not in unmutated_reasons:
+            unmutated_log_path = logs / f"{len(results) + 1}-unmutated.log"
+            unmutated_reasons[command] = run_unmutated_command(
+                command, worktree["path"], unmutated_log_path, arguments.timeout,
+            )
+        if unmutated_reasons[command]:
+            line, result = None, unmutated_reasons[command]
+        else:
+            line, result = apply_mutation(worktree, entry, log_path, arguments.timeout)
         location = f"{entry['path']}:{line}" if line else entry["path"]
         results.append({
             "group": entry["group"], "change": f"{location} {entry['note']}", "command": entry["command"],
