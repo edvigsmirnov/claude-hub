@@ -11,11 +11,11 @@ Tracks work that spans sessions in `<repository>/.claude/tasks/<slug>/`:
 | `/hey-lets-work-start [task text, ticket key or slug]` | Proposes goal, scope and done-condition, asks what the code cannot answer, then writes the plan. No code. |
 | `/hey-lets-work [text]` | Without text: a menu of the actions that fit the task state. With text: runs the action the text names, or files the text as a note. Continue runs the next step; a phase without steps gets them planned first and waits for your approval. |
 | `/hey-lets-work-save` | Records where the task stands, so a fresh session can continue it. |
-| `/hey-lets-work-new-session` | Saves when needed, clears the context and continues the task in the fresh session. |
-| `/hey-lets-work-continue` | Continues the active task in this session, for a session that starts fresh, such as after a restart. |
+| `/hey-lets-work-fresh-session` | Saves when needed, clears the context and continues the task in the fresh session. |
+| `/hey-lets-work-pickup` | Continues the active task in this session, for a session that starts fresh, such as after a restart. |
 | `/hey-lets-work-finish` | Confirms every done-when check, refuses while items are open, moves lasting knowledge and tools into the repository, deletes large scratch, moves the folder to `_done/`. |
-| `/hey-lets-work-list` | Runs `taskview.py list`: tasks with phase and update time; flags finished-but-open, stale (5+ days), broken `ACTIVE`, PLAN over 30 KB, NOTES or a notes file over 60 KB. |
-| `/hey-lets-work-help` | Shows this page. |
+| `/hey-lets-work list` | Runs `taskview.py list`: tasks with phase and update time; flags finished-but-open, stale (5+ days), broken `ACTIVE`, PLAN over 30 KB, NOTES or a notes file over 60 KB. |
+| `/hey-lets-work help` | Shows this page. |
 
 ## Plain phrases that work too
 
@@ -57,10 +57,10 @@ A second fix for the same symptom in one area stops the work and turns into a re
 /hey-lets-work-start PROJ-101
   -> goal / scope / out / done + questions
 you: halt per phase, commit at step end, no push
-/hey-lets-work-new-session   (phase 1, research: report + approach)
-/hey-lets-work-new-session   (phase 2, planning gate: steps listed, "Runs halt-per-phase: ...", stop)
+/hey-lets-work-fresh-session   (phase 1, research: report + approach)
+/hey-lets-work-fresh-session   (phase 2, planning gate: steps listed, "Runs halt-per-phase: ...", stop)
 you: approve, halt after each step
-/hey-lets-work-new-session   (step 2.1, check, commit, save, stop)
+/hey-lets-work-fresh-session   (step 2.1, check, commit, save, stop)
 ...
 /hey-lets-work-finish
 ```
@@ -100,12 +100,12 @@ you: <area> is wrong everywhere, plan a rework
 
 **End of a session**
 ```
-/hey-lets-work-new-session   (saves first when the task files are behind the work, then clears and continues)
+/hey-lets-work-fresh-session   (saves first when the task files are behind the work, then clears and continues)
 ```
 
 **Start of a fresh session (after a restart)**
 ```
-/hey-lets-work-continue   (reads the saved status and runs the next step)
+/hey-lets-work-pickup   (reads the saved status and runs the next step)
 ```
 
 ## Files
@@ -130,7 +130,7 @@ python3 <skill dir>/taskview.py section NOTES.md Findings  # sections whose head
 python3 <skill dir>/taskview.py section notes/4.13.md --outline
 python3 <skill dir>/taskview.py status                  # STATUS block of the SessionStart hook
 python3 <skill dir>/taskview.py state                   # state class and staleness for the menu
-python3 <skill dir>/taskview.py list                    # /hey-lets-work-list
+python3 <skill dir>/taskview.py list                    # /hey-lets-work list
 python3 <skill dir>/taskview.py split map.json [--source notes/4.md] [--write]  # move line ranges to notes files
 ```
 

@@ -15,11 +15,11 @@ The entry skills invoke this skill with an action as the first word of the argum
 |---|---|---|
 | `start <text>` | `/hey-lets-work-start` | `actions/start.md`, read first |
 | none, or a free text | `/hey-lets-work` | `actions/menu.md`, read first |
-| `continue` | `/hey-lets-work-continue`, `/hey-lets-work-new-session`, the menu | § Continue |
+| `continue` | `/hey-lets-work-pickup`, `/hey-lets-work-fresh-session`, the menu | § Continue |
 | `save` | `/hey-lets-work-save` | § Save |
 | `finish` | `/hey-lets-work-finish` | `actions/finish.md`, read first |
-| `list` | `/hey-lets-work-list` | `actions/list.md`, read first |
-| `help` | `/hey-lets-work-help` | show `HELP.md` as it is |
+| `list` | `/hey-lets-work list`, the menu | `actions/list.md`, read first |
+| `help` | `/hey-lets-work help`, the menu | show `HELP.md` as it is |
 
 ## Task files
 
@@ -107,10 +107,10 @@ Run at the end of a step or phase, when a context-size note appears, or before `
 3. Move the step's findings to `notes/<step>.md`, task-wide findings and measurements to `NOTES.md`; tick finished steps and phases in `PLAN.md`; record any decision change with its date. A decision that only one step depends on goes to that step's notes file when the step closes; `PLAN.md § Decisions` keeps goal, scope, approach and decisions later steps rely on. Move the plan text of a finished phase from `PLAN.md` to `notes/<phase>.md`, keeping its one-line entry, so the plan stays under about 30 KB.
 4. When the user's instructions say where learned preferences go at a save, move them there; otherwise leave memory files alone.
 5. Overwrite `STATUS.md` last, so `taskview.py state` reads the save as fresh: updated time, branch and sha, phase and step, `State:`, what got done, the one next step, and under "Blocked by" only questions already asked and still unanswered. `State:` is `awaiting-approval` when the report waits for the user's approval (planning gate, research approach), `mid-step` when the step's check has not passed yet, otherwise `halted`. No phase list and no text copied from the plan.
-6. Give the commit message when one is due and `Commit: on request`. Tell the user to run `/hey-lets-work-new-session`.
+6. Give the commit message when one is due and `Commit: on request`. Tell the user to run `/hey-lets-work-fresh-session`.
 
 ## New session
 
-`/hey-lets-work-new-session` is a command of the `hey-lets-work-plugin` plugin: it saves when the task files are behind the work, clears the context and runs `/hey-lets-work continue` in the fresh session. Without the plugin: `/hey-lets-work-save`, `/clear`, `/hey-lets-work-continue`. In a session that starts fresh, such as after a restart, `/hey-lets-work-continue` resumes the task directly.
+`/hey-lets-work-fresh-session` is a command of the `hey-lets-work-plugin` plugin: it saves when the task files are behind the work, clears the context and runs `/hey-lets-work continue` in the fresh session. Without the plugin: `/hey-lets-work-save`, `/clear`, `/hey-lets-work-pickup`. In a session that starts fresh, such as after a restart, `/hey-lets-work-pickup` resumes the task directly.
 
 **Context-size note:** when a note about the context size appears, finish the current edit, run its check if it is short, run § Save, and stop.

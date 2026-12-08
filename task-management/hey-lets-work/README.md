@@ -26,15 +26,15 @@ Once per repository, add `.claude/tasks/` to its `.gitignore` or `.git/info/excl
 | `/hey-lets-work-start [task text, ticket key or slug]` | asks what the code cannot answer, then writes the plan |
 | `/hey-lets-work [text]` | without text: a menu of the actions that fit the task state; with text: runs the action it names or notes it in the inbox |
 | `/hey-lets-work-save` | saves where the task stands |
-| `/hey-lets-work-new-session` | saves when the task files are behind the work, clears the context and continues the task |
-| `/hey-lets-work-continue` | continues the active task in a fresh session, such as after a restart |
+| `/hey-lets-work-fresh-session` | saves when the task files are behind the work, clears the context and continues the task |
+| `/hey-lets-work-pickup` | continues the active task in a fresh session, such as after a restart |
 | `/hey-lets-work-finish` | checks the done-when list and archives the task |
-| `/hey-lets-work-list` | lists the tasks of the repository |
-| `/hey-lets-work-help` | shows all commands, plain phrases and examples |
+| `/hey-lets-work list` | lists the tasks of the repository |
+| `/hey-lets-work help` | shows all commands, plain phrases and examples |
 
 Plain requests such as "save progress", "where were we" or "add to plan: ..." work too.
 
 ## Install notes
 
-`/hey-lets-work-new-session` is a mod command and needs a Claude Code version with mods; without them, or when
-managed settings block skills-directory plugins, use `/hey-lets-work-save`, `/clear` and `/hey-lets-work-continue`.
+`/hey-lets-work-fresh-session` is a mod command and needs a Claude Code version with mods; without them, or when
+managed settings block skills-directory plugins, use `/hey-lets-work-save`, `/clear` and `/hey-lets-work-pickup`.

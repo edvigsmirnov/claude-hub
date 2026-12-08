@@ -1,5 +1,5 @@
 ---
-name: hey-lets-work-continue
+name: hey-lets-work-pickup
 description: Continue the active task in this session, for a session that starts fresh, such as after a restart.
 disable-model-invocation: true
 ---

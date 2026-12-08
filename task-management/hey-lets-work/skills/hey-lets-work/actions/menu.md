@@ -10,6 +10,6 @@
 | `all-done` | Review (while the review phase is open), Finish, Continue |
 | `mid-step` | Save, Continue |
 
-Continue runs § Continue of `SKILL.md` here when the menu is the session's first task action. Later in a session the option reads "Continue in a new session", and choosing it tells the user to type `/hey-lets-work-new-session`. Review the work runs the open review phase, or `/hey-review-my-code` when none is open. `stale: yes` puts Save first.
+Continue runs § Continue of `SKILL.md` here when the menu is the session's first task action. Later in a session the option reads "Continue in a new session", and choosing it tells the user to type `/hey-lets-work-fresh-session`. Review the work runs the open review phase, or `/hey-review-my-code` when none is open. `stale: yes` puts Save first.
 
 `/hey-lets-work <text>`: a text that names an action runs it; a note or plan remark goes to the inbox; otherwise the menu shows with the closest option first.
