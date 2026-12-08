@@ -87,10 +87,16 @@ Proof: counts of implementations, call sites, copies, function length, nesting d
 
 ## Comments (`comments`, C)
 
-Only comments the change adds are judged; existing ones stay. Extract them from the added lines of the diff (`git diff -U0 <base>`, lines starting with `+` and a comment marker) plus docstrings in new code.
+Comments are judged by how close they are to the change:
+
+- **New:** comments the change adds or rewrites, docstrings in new code, and every comment of a new file; with `init --whole`, every comment in the target. Take them from the added lines of `git diff -U0 <base>` (lines starting with `+` and a comment marker) and from new untracked files in full. Judged fully against the rules below: content, length and style.
+- **Nearby:** existing comments inside a changed function or directly above a changed line, taken from the unchanged lines with a comment marker in `git diff --function-context <base>`. Judged for content only: the comment is still true for the changed code and still fits it. Length and style are no finding here.
+- Existing comments away from the change are out of scope.
+
+Rules and fixes:
 
 - The rules come from the loaded agent instructions and the repository's lint config. When none exist: a comment is kept only when it marks real follow-up work (`TODO`) or states something the code cannot show, and it is short and plain, without history or ticket references.
-- Run the repository's own comment or doc lint when it has one, and keep only hits on added lines.
-- For every comment that breaks the rules, the fix is a rename, an extracted function, a clearer structure or deletion, shown as code.
+- Run the repository's own comment or doc lint when it has one, and keep only hits on new comments.
+- For a new comment that breaks the rules, the fix is a rename, an extracted function, a clearer structure or deletion, shown as code. For a nearby comment that the change made wrong, the fix is the corrected text, or deletion when the code now says it.
 
-Proof: `code` with the extraction command and the comment lines, or `build` with the lint output.
+Proof: `code` with the extraction command and the comment lines, or `build` with the lint output. A wrong nearby comment quotes the comment and the changed line that contradicts it.
