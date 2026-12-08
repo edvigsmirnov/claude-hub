@@ -280,6 +280,7 @@ class ClosingSectionSignalTest(TranscriptCase):
             "Done.\n\nDecisions for you:\n* keep the old API": "decisions for you",
             "I changed this.\n- a": None,
             "## Summary\n\nAll done, nothing left.": None,
+            "Fertig.\n\n## Offene Fragen": None,
             "Text only.": None,
         }
         for text, heading in cases.items():
@@ -305,6 +306,17 @@ class ClosingSectionSignalTest(TranscriptCase):
         self.assertEqual(headings[0]["example"]["next_prompt"], "gut")
         self.assertEqual(headings[0]["example"]["excerpt"], "Fertig. **Offene Fragen** - keine")
         self.assertEqual(headings[1]["example"]["next_prompt"], "")
+
+    def test_reply_followed_by_a_tool_call_is_no_turn_end(self):
+        facts = self.collect([
+            make_prompt("plan it"),
+            make_assistant(),
+            make_reply("Ich prüfe zuerst:\n- die Datenbank"),
+            make_assistant([("r1", "Read", {"file_path": "a.py"})]),
+            make_result("r1", "text"),
+            make_prompt("gut"),
+        ])
+        self.assertEqual(facts["closing_sections"], {"replies": 0, "headings": 0})
 
 
 class BaselineTest(TranscriptCase):
