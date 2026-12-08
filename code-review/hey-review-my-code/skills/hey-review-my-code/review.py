@@ -74,7 +74,7 @@ IMPORT_LINE = re.compile(
     r"^\s*(#\s*include|@?import|from|use|using|require\w*|include\w*|load|source)\b"
     r"|\b(require|import|import_module)\s*\("
 )
-IDENTIFIER = re.compile(r"(?<!\w)[^\W\d]\w*")
+IDENTIFIER = re.compile(r"(?<![\w\\])[^\W\d]\w*")
 HUNK_HEADER = re.compile(r"^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)")
 SCRIPT_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
 DependencyRule = collections.namedtuple("DependencyRule", "suffixes pattern kind option")
@@ -918,8 +918,12 @@ def create_worktrees(work, state, root, with_base):
         print(f"base worktree: {base_worktree['path']} (exists)")
         return
     path = add_detached_worktree(work, root, state["base"], "hey-review-my-code-base-")
-    state["worktree_base"] = {"path": str(path), "commit": state["base"]}
-    save_state(work, state)
+    base_worktree = {"path": str(path), "commit": state["base"]}
+    state["worktree_base"] = base_worktree
+    try:
+        link_into_worktree(root, base_worktree, state["worktree"].get("links", []))
+    finally:
+        save_state(work, state)
     print(f"base worktree: {path}")
 
 
@@ -942,11 +946,15 @@ def run_worktree(arguments):
     if arguments.action == "link":
         if not arguments.paths:
             raise ReviewError("worktree link needs one or more paths")
+        base_worktree = state.get("worktree_base")
         try:
             link_into_worktree(root, worktree, arguments.paths)
+            if base_worktree:
+                link_into_worktree(root, base_worktree, arguments.paths)
         finally:
             save_state(work, state)
-        print(f"linked, left out of patches: {', '.join(worktree['links'])}")
+        also_base = ", also in the base worktree" if base_worktree else ""
+        print(f"linked, left out of patches: {', '.join(worktree['links'])}{also_base}")
         return
     remove_worktree(root, worktree)
     state["worktree"] = None
@@ -1377,16 +1385,20 @@ def find_changed_names(state, sign):
     return names
 
 
+def run_git_grep(root, *arguments, env=None, input_bytes=None):
+    """Returns the output lines of git grep; no match gives no lines, a failure raises ReviewError."""
+    result = run_git(root, "grep", *arguments, env=env, check=False, input_bytes=input_bytes)
+    if result.returncode > 1:
+        raise ReviewError(f"git grep failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+    return result.stdout.decode("utf-8", "replace").split("\n")
+
+
 def find_base_names(state, names):
     """Returns the names that occur as whole words anywhere in the base tree."""
     patterns = "".join(f"{name}\n" for name in names).encode("utf-8")
-    result = run_git(
-        Path(state["root"]), "grep", "-o", "-h", "-w", "-F", "-I", "-f", "-", state["base"],
-        check=False, input_bytes=patterns,
-    )
-    if result.returncode > 1:
-        raise ReviewError(f"git grep failed: {result.stderr.decode('utf-8', 'replace').strip()}")
-    return set(result.stdout.decode("utf-8", "replace").split("\n"))
+    return set(run_git_grep(
+        Path(state["root"]), "-o", "-h", "-w", "-F", "-I", "-f", "-", state["base"], input_bytes=patterns,
+    ))
 
 
 def run_new_names(arguments):
@@ -1410,17 +1422,15 @@ def find_head_name_places(state, names):
     """Returns {name: ["path:line", ...]} of the whole-word occurrences of the names in the reviewed head."""
     root = Path(state["root"])
     patterns = "".join(f"{name}\n" for name in names).encode("utf-8")
-    arguments = ["grep", "-o", "-n", "--null", "-w", "-F", "-I", "-f", "-"]
+    arguments = ["-o", "-n", "--null", "-w", "-F", "-I", "-f", "-"]
     index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
     with index as env:
         if state["mode"] == "diff":
-            result = run_git(root, *arguments, "--cached", env=env, check=False, input_bytes=patterns)
+            lines = run_git_grep(root, *arguments, "--cached", env=env, input_bytes=patterns)
         else:
-            result = run_git(root, *arguments, state["head"], check=False, input_bytes=patterns)
-    if result.returncode > 1:
-        raise ReviewError(f"git grep failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+            lines = run_git_grep(root, *arguments, state["head"], input_bytes=patterns)
     places = {}
-    for line in result.stdout.decode("utf-8", "replace").split("\n"):
+    for line in lines:
         parts = line.split("\0", 2)
         if len(parts) == 3:
             path = parts[0].removeprefix(f"{state['head']}:")
@@ -1656,14 +1666,12 @@ def read_base_dependency_lines(root, commit):
     """Returns every file path of the commit tree and the (path, line, text) lines that may hold a dependency."""
     listing = run_git(root, "ls-tree", "-r", "-z", "--name-only", commit).stdout.decode("utf-8", "replace")
     suffixes = sorted({suffix for rule in DEPENDENCY_RULES + DECLARATION_RULES for suffix in rule.suffixes})
-    result = run_git(
-        root, "grep", "-I", "-n", "--null", "-E", "-e", DEPENDENCY_LINE_FILTER, commit, "--",
-        *(f"*{suffix}" for suffix in suffixes), check=False,
+    found = run_git_grep(
+        root, "-I", "-n", "--null", "-E", "-e", DEPENDENCY_LINE_FILTER, commit, "--",
+        *(f"*{suffix}" for suffix in suffixes),
     )
-    if result.returncode > 1:
-        raise ReviewError(f"git grep failed: {result.stderr.decode('utf-8', 'replace').strip()}")
     lines = []
-    for line in result.stdout.decode("utf-8", "replace").split("\n"):
+    for line in found:
         parts = line.split("\0", 2)
         if len(parts) == 3:
             lines.append((parts[0].removeprefix(f"{commit}:"), int(parts[1]), parts[2]))

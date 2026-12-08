@@ -243,6 +243,22 @@ class ReviewScriptTest(unittest.TestCase):
         self.review("worktree", "remove")
         self.assertEqual((self.repo / "node_modules/lib/index.js").read_text(), "module.exports = 1;\n")
 
+    def test_linked_helpers_reach_the_base_worktree_before_and_after_it_exists(self):
+        self.write(".gitignore", "node_modules/\n.venv/\n")
+        self.write("node_modules/lib/index.js", "module.exports = 1;\n")
+        self.write(".venv/bin/tool", "run\n")
+        self.init_review()
+        self.review("worktree", "create")
+        self.review("worktree", "link", "node_modules")
+        base = self.read_worktree_paths(self.review("worktree", "create", "--base"))["base worktree"]
+        self.assertTrue((base / "node_modules").is_symlink())
+        self.assertIn("also in the base worktree", self.review("worktree", "link", ".venv"))
+        self.assertEqual((base / ".venv/bin/tool").read_text(), "run\n")
+
+        self.review("worktree", "remove")
+        self.assertEqual((self.repo / "node_modules/lib/index.js").read_text(), "module.exports = 1;\n")
+        self.assertEqual((self.repo / ".venv/bin/tool").read_text(), "run\n")
+
     def test_patch_save_resets_worktree_and_apply_changes_user_tree(self):
         work, _state = self.init_review()
         worktree = Path(self.review("worktree", "create").split("worktree: ", 1)[1].strip())
@@ -625,6 +641,15 @@ class ReviewScriptTest(unittest.TestCase):
             "  pushed_total  src/app.py:2",
         ])
 
+    def test_new_names_skips_letters_of_escape_sequences(self):
+        self.write("src/app.py", "def run():\n    return 'first_word\\tsecond_word\\n'\n")
+        self.init_review()
+
+        output = self.review("new-names")
+
+        self.assertIn("  first_word  src/app.py:2", output.splitlines())
+        self.assertNotIn("tsecond_word", output)
+
     def test_new_names_refuses_whole_review(self):
         self.init_review("--whole")
         self.assertIn("a whole review has no base", self.read_review_error("new-names"))
@@ -704,6 +729,17 @@ class ReviewScriptTest(unittest.TestCase):
             "co-change partners: 2 for 2 of 2 files; 50 of 51 commits since 2 years ago used",
             "  src/a.py -> src/b.py  shared 5, degree 43 %  touched",
             "  src/b.py -> src/a.py  shared 5, degree 43 %  touched",
+        ])
+
+    def test_co_change_leaves_out_partners_deleted_before_the_base(self):
+        self.build_co_change_history()
+        self.git(self.repo, "rm", "--quiet", "src/b.py")
+        self.commit("drop b")
+        self.write("src/a.py", "CHANGED = 1\n")
+        self.init_review("--base", "HEAD")
+
+        self.assertEqual(self.review("co-change").splitlines(), [
+            "co-change partners: 0 for 0 of 1 files; 51 of 52 commits since 2 years ago used",
         ])
 
     def test_co_change_in_merge_request_mode_marks_pushed_changes_only(self):
@@ -834,6 +870,16 @@ class ReviewScriptTest(unittest.TestCase):
             "new module cycles: 1",
             "  game/Util -> game/Core -> game/Util",
         ])
+
+    def test_new_imports_reports_no_cycle_the_base_already_had(self):
+        self.commit_files({
+            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\n",
+            "game/Util/Helper.cs": "using Game.Core;\nnamespace Game.Util;\n",
+        })
+        self.write("game/Util/Helper.cs", "using Game.Core;\nusing static Game.Core.Service;\nnamespace Game.Util;\n")
+        self.init_review("--base", "HEAD")
+
+        self.assertEqual(self.review("new-imports").splitlines()[-1], "new module cycles: 0")
 
     def test_new_imports_reports_no_cycle_when_change_deletes_the_way_back(self):
         self.commit_files({
