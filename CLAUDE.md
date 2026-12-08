@@ -60,9 +60,10 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
 
 ## Work on the hub
 
-- Checks, tests and the steps for a new item: `README.md`.
-- An item README addresses the people who install and use the item: what they run and what they get. Audience and
-  style guidance for the model goes in the item's skill or action files, never in the README.
+- Checks, tests, README rules and the steps for a new item: `README.md`.
+- The root README describes the shared repository for everyone who uses or adds to it; it names no particular item
+  and no personal tools.
+- Audience and style guidance for the model goes in an item's skill or action files, never in its README.
 - Commit messages: one line, `<type>: <subject>`, types `dev`, `feat`, `fix`, `misc`.
 - One commit per plugin (`<item>/plugins/<name>/` and its README lines), one per item's skill changes, one for
   hub-level files (`CLAUDE.md`, `.gitignore`, `tools/`); a README with hunks of several kinds is split by hunk.

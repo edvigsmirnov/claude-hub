@@ -64,6 +64,7 @@ BREAK_CASES = {
         12,
         lambda root: [write(root, f"{part}/data.txt", "x" * 300) for part in (SKILL, f"{SHARED_ITEM}/skills/sample-shared-skill")],
     ),
+    "python without tests": (13, lambda root: shutil.rmtree(root / SKILL / "tests")),
 }
 
 
@@ -98,7 +99,7 @@ class CheckStructureTest(unittest.TestCase):
                 self.assertEqual([finding.rule for finding in findings], [rule], [str(f) for f in findings])
 
     def test_every_rule_has_a_break_case(self):
-        self.assertEqual(sorted({rule for rule, _ in BREAK_CASES.values()}), list(range(1, 13)))
+        self.assertEqual(sorted({rule for rule, _ in BREAK_CASES.values()}), list(range(1, 14)))
 
     def test_command_line_exit_codes(self):
         passing = subprocess.run([sys.executable, SCRIPT, "--root", self.root], capture_output=True, text=True)

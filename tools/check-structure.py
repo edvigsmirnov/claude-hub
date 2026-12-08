@@ -15,7 +15,6 @@ CATEGORIES = (
     "code-review",
     "code-quality",
     "context-efficiency",
-    "reply-language",
     "toolset-improvement",
     "projects",
 )
@@ -112,6 +111,7 @@ class Checker:
             self.check_plugin(plugin, {part.name: part for part in skills + plugins})
         for part in skills + plugins:
             self.check_python_imports(part)
+            self.check_python_tests(part)
         self.check_files(folder)
 
     def list_parts(self, folder):
@@ -200,6 +200,12 @@ class Checker:
             for module in list_imported_modules(tree):
                 if module not in allowed:
                     self.report(path, 11, f"imports {module}, which is not in the standard library")
+
+    def check_python_tests(self, part):
+        tests = part / "tests"
+        has_code = any(path.suffix == ".py" and tests not in path.parents for path in walk_files(part))
+        if has_code and not any(tests.glob("test_*.py")):
+            self.report(part, 13, "has Python code but no tests/test_*.py")
 
     def check_files(self, item):
         for path in walk_files(item):
