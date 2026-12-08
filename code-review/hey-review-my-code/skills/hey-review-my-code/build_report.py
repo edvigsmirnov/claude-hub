@@ -26,7 +26,7 @@ SECTIONS = [
     {"id": "comments", "letter": "C", "title": "Comments"},
     {"id": "naming", "letter": "N", "title": "Naming"},
 ]
-SEVERITIES = {"blocker": "Blocker", "should-fix": "Should fix", "nit": "Nit"}
+SEVERITIES = {"blocker": "Blocker", "should-fix": "Should fix", "nit": "Minor"}
 VERDICTS = {"ship": "Ready to merge", "fix-first": "Fix before merge", "rework": "Needs rework"}
 PROOF_METHODS = {
     "test": "existing test",
@@ -50,16 +50,20 @@ PAGE_TEXTS = {
     "chatNumber": "Number in the chat summary",
     "also": "Also: {location}",
     "problem": "Problem",
+    "impact": "Why it matters",
+    "evidence": "Evidence",
     "proof": "Proof · {method}",
     "fix": "Fix",
     "fixOptions": "Fix options",
+    "reason": "Why this fix",
     "patch": "Patch: {file}",
     "verified": "Verified: {text}",
     "notRun": "Not run: {reason}",
     "doesNotApply": "Does not apply: {reason}",
-    "noFindings": "No proven findings.",
+    "noFindingsIn": "No findings in: {areas}",
     "hiddenByFilter": "Findings here are hidden by the filter.",
     "checked": "Checked",
+    "checkedAll": "What was checked",
     "mutations": "Mutations: {count} run against {tests} tests, {caught} caught, {survived} survived, {notRun} not run",
     "caught": "caught",
     "survived": "survived",
@@ -89,6 +93,10 @@ LANGUAGE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]+)*$")
 LOCATION = re.compile(r"^.+:[0-9]+(-[0-9]+)?$")
 NOT_RUN = re.compile(r"^not run", re.IGNORECASE)
 NOT_RUN_WITH_REASON = re.compile(r"^Not run:\s*\S")
+SENTENCE_END = re.compile(r"[.?!;](?:\s+|$)")
+TITLE_MAX_WORDS = 12
+SENTENCE_MAX_WORDS = 25
+SUMMARY_MAX_SENTENCES = 2
 MUTATION_RESULTS = ("caught", "survived")
 TEST_MAP_STATUSES = ("tested", "untested", "no-test-kind")
 SECTION_BY_ID = {section["id"]: section for section in SECTIONS}
@@ -105,6 +113,28 @@ def require_text(problems, value, where):
         problems.append(f"{where}: missing text")
 
 
+def check_title(problems, value, where):
+    """Requires a title of at most TITLE_MAX_WORDS words, counted at whitespace."""
+    require_text(problems, value, where)
+    if has_text(value) and len(value.split()) > TITLE_MAX_WORDS:
+        problems.append(f"{where}: {len(value.split())} words, at most {TITLE_MAX_WORDS}")
+
+
+def check_sentences(problems, value, where, max_sentences=None):
+    """Requires text whose sentences have at most SENTENCE_MAX_WORDS words each; scripts without spaces pass."""
+    require_text(problems, value, where)
+    if not has_text(value):
+        return
+    sentences = [sentence for sentence in SENTENCE_END.split(value) if sentence.strip()]
+    for sentence in sentences:
+        words = sentence.split()
+        if len(words) > SENTENCE_MAX_WORDS:
+            opening = " ".join(words[:6])
+            problems.append(f"{where}: sentence of {len(words)} words, at most {SENTENCE_MAX_WORDS}: '{opening} ...'")
+    if max_sentences is not None and len(sentences) > max_sentences:
+        problems.append(f"{where}: {len(sentences)} sentences, at most {max_sentences}")
+
+
 def check_location(problems, value, where):
     if not has_text(value):
         problems.append(f"{where}: missing text")
@@ -116,7 +146,10 @@ def check_solution(problems, solution, where, base_folder):
     if not isinstance(solution, dict):
         problems.append(f"{where}: must be an object")
         return
-    require_text(problems, solution.get("title"), f"{where}.title")
+    check_title(problems, solution.get("title"), f"{where}.title")
+    check_sentences(problems, solution.get("reason"), f"{where}.reason")
+    if "detail" in solution:
+        problems.append(f"{where}.detail: replaced by reason, which says why this fix was chosen")
     verified = solution.get("verified")
     require_text(problems, verified, f"{where}.verified")
     if has_text(verified) and NOT_RUN.match(verified) and not NOT_RUN_WITH_REASON.match(verified):
@@ -133,8 +166,9 @@ def check_finding(problems, finding, where, section, seen_ids, base_folder):
     if not isinstance(finding, dict):
         problems.append(f"{where}: must be an object")
         return
-    for key in ("title", "problem"):
-        require_text(problems, finding.get(key), f"{where}.{key}")
+    check_title(problems, finding.get("title"), f"{where}.title")
+    for key in ("problem", "impact"):
+        check_sentences(problems, finding.get(key), f"{where}.{key}")
 
     finding_id = finding.get("id")
     if not has_text(finding_id):
@@ -407,8 +441,9 @@ def validate(data, base_folder=None):
     state = read_state(base_folder)
     if "files" in state:
         problems.extend(f"triage: {problem}" for problem in get_coverage(state["files"], data)["problems"])
-    for key in ("title", "summary", "range"):
+    for key in ("title", "range"):
         require_text(problems, data.get(key), key)
+    check_sentences(problems, data.get("summary"), "summary", SUMMARY_MAX_SENTENCES)
     if data.get("verdict") not in VERDICTS:
         problems.append(f"verdict: must be one of {', '.join(VERDICTS)}")
 
@@ -424,6 +459,9 @@ def validate(data, base_folder=None):
     questions = data.get("questions", [])
     if not isinstance(questions, list) or not all(has_text(question) for question in questions):
         problems.append("questions: must be a list of texts")
+    else:
+        for index, question in enumerate(questions):
+            check_sentences(problems, question, f"questions[{index}]")
     check_triage(problems, data)
     check_labels(problems, data)
 

@@ -6,7 +6,7 @@ Rule sources, used by every area:
 - **Repository conventions**, proven by counting them (`grep -c`, ast-grep match counts), never by taste. They win for style, naming, layout and patterns, and every fix is written in the repository's style.
 - **Established practice**, with the source named: the language's official style guide, the framework's docs, or a recognised standard such as OWASP. A break counts only with a concrete impact on correctness, security, resources, error handling or maintenance cost.
 
-When the change follows a repository convention that conflicts with established practice, the change is not at fault: add a `questions` entry, not a finding. Completely new code with no conventions is judged on established practice and the goals of the project. A convention or practice finding's `problem` opens with its basis: `Repository convention (<n> of <m> <units>): ...` or `Best practice (<source>): ...`.
+When the change follows a repository convention that conflicts with established practice, the change is not at fault: add a `questions` entry, not a finding. Completely new code with no conventions is judged on established practice and the goals of the project. A convention or practice finding's `impact` opens with its basis: `Repository convention (<n> of <m> <units>): ...` or `Best practice (<source>): ...`.
 
 ## Task fit and edge cases (`task`, T)
 
@@ -76,7 +76,7 @@ Start with a threat pass over the change: list its new or changed entry points, 
 - Resource exhaustion: input size, loop counts or allocations driven by input without a limit; regular expressions with catastrophic backtracking (ReDoS).
 - Supply chain: new dependencies pinned, from the expected registry, under a license the project allows, and free of known vulnerabilities (the repository's audit, else `osv-scanner`, `npm audit`, `pip-audit` or `composer audit` when installed); install scripts that download or run code.
 
-Tools: the repository's configured SAST and secret scanners, and installed ones (Semgrep, CodeQL, Bandit, gosec, Brakeman, Psalm taint analysis, FindSecBugs), run on the base and the head as baseline checks. New warnings in changed functions set the reading order; each becomes a finding only by the proof rule below. A security finding's `problem` starts with its CWE id.
+Tools: the repository's configured SAST and secret scanners, and installed ones (Semgrep, CodeQL, Bandit, gosec, Brakeman, Psalm taint analysis, FindSecBugs), run on the base and the head as baseline checks. New warnings in changed functions set the reading order; each becomes a finding only by the proof rule below. A security finding's `impact` starts with its CWE id.
 
 Proof: `exploit` with a crafted input run against local code, a test or a script, never against a shared or production system (memory bugs under a sanitizer or debug build); `code` with the matched sink and the missing check when running it needs infrastructure that is not available, and `verified` then says what was not run. Redact every secret found.
 

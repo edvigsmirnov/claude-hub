@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
 <style>
-/* Layout: one reading column; summary matrix first, then the nine review sections, the command log and the next step. */
+/* Layout: one reading column; summary matrix first, then the sections with findings, the folded review record and the next step. */
 :root {
   --bg: #f5f6f8; --surface: #ffffff; --fg: #1a2230; --muted: #5a6575; --line: #dce1e8;
   --accent: #2d55c8; --code-bg: #eef1f5;
@@ -97,7 +97,7 @@ article.finding.closed > .block { opacity: 0.75; }
 .block { display: grid; gap: 6px; min-width: 0; }
 pre {
   margin: 0; background: var(--code-bg); border: 1px solid var(--line); border-radius: 6px;
-  padding: 10px 12px; overflow-x: auto; font: 0.82rem/1.5 var(--font-mono); white-space: pre;
+  padding: 10px 12px; overflow: auto; max-height: 28em; font: 0.82rem/1.5 var(--font-mono); white-space: pre;
 }
 pre .add { color: var(--add); } pre .del { color: var(--del); }
 pre.command::before { content: "$ "; color: var(--muted); }
@@ -105,6 +105,14 @@ ol.solutions { margin: 0; padding-left: 20px; display: grid; gap: 12px; }
 ol.solutions li { display: grid; gap: 6px; min-width: 0; }
 .verified { font-size: 0.85rem; color: var(--ok); }
 .verified.not-run { color: var(--should); }
+.reason-label { font-weight: 600; }
+p code, li code, h1 code, h3 code { font: 0.88em var(--font-mono); background: var(--code-bg); padding: 0 4px; border-radius: 3px; }
+details { min-width: 0; }
+details > summary { cursor: pointer; color: var(--muted); font-weight: 600; width: fit-content; }
+details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+details.evidence[open], details.record[open] { display: grid; gap: 10px; }
+details.record > summary { font: 600 1.3rem var(--font-display); color: var(--fg); }
+.record-area { display: grid; gap: 8px; }
 
 .log { display: grid; gap: 10px; }
 .log-item { display: grid; gap: 4px; min-width: 0; }
@@ -143,6 +151,14 @@ function make(tag, className, text) {
   return node;
 }
 
+function makeProse(tag, className, text) {
+  const node = make(tag, className);
+  String(text).split("`").forEach((part, index) => {
+    node.append(index % 2 === 1 ? make("code", null, part) : part);
+  });
+  return node;
+}
+
 function makeCode(text, className) {
   const pre = make("pre", className);
   const isDiff = /^[+-]/m.test(text) && /^@@|^[+-][^+-]/m.test(text) && !className;
@@ -165,7 +181,7 @@ function renderHeader() {
   if (data.date) meta.append(make("span", null, data.date));
   header.append(meta);
   const verdict = make("div", "verdict " + data.verdict, VERDICTS[data.verdict]);
-  header.append(verdict, make("p", null, data.summary));
+  header.append(verdict, makeProse("p", null, data.summary));
   if (data.task) {
     const task = make("div", "block");
     task.append(make("h4", null, PAGE.task + (data.taskSource ? " · " + data.taskSource : "")), make("p", "task-text", data.task));
@@ -197,7 +213,7 @@ function renderMatrix() {
     const row = make("tr");
     const cell = make("td");
     const link = make("a", null, (index + 1) + ". " + title);
-    link.href = "#" + id;
+    link.href = "#" + (hasFindings(id) ? id : "no-findings");
     cell.append(link);
     row.append(cell);
     for (const [severity] of SEVERITIES) {
@@ -259,7 +275,7 @@ function renderFinding(finding, chatNumber) {
   const severityLabel = SEVERITIES.find(([s]) => s === finding.severity)[1];
   const number = make("span", "chat-number", chatNumber);
   number.title = PAGE.chatNumber;
-  head.append(make("span", "chip " + finding.severity, severityLabel), number, make("span", "finding-id", finding.id), make("h3", null, finding.title));
+  head.append(make("span", "chip " + finding.severity, severityLabel), number, make("span", "finding-id", finding.id), makeProse("h3", null, finding.title));
   if (finding.origin === "pre-existing") head.append(make("span", "chip origin", ORIGINS[finding.origin]));
   if (status !== "open") head.append(make("span", "chip " + status, STATUSES[status]));
   const location = make("div", "location mono");
@@ -267,34 +283,52 @@ function renderFinding(finding, chatNumber) {
   for (const extra of finding.also || []) location.append(make("div", "also", fill(PAGE.also, { location: extra })));
   card.append(head, location);
 
-  const problem = make("div", "block");
-  problem.append(make("h4", null, PAGE.problem), make("p", null, finding.problem));
-  card.append(problem);
-
-  const proof = make("div", "block");
-  proof.append(make("h4", null, fill(PAGE.proof, { method: PROOF_LABELS[finding.proof.method] })));
-  proof.append(makeCode(finding.proof.command, "command"), makeCode(finding.proof.output, "output"));
-  card.append(proof);
+  for (const [label, text] of [[PAGE.problem, finding.problem], [PAGE.impact, finding.impact]]) {
+    const block = make("div", "block");
+    block.append(make("h4", null, label), makeProse("p", null, text));
+    card.append(block);
+  }
 
   const fix = make("div", "block");
   fix.append(make("h4", null, finding.solutions.length > 1 ? PAGE.fixOptions : PAGE.fix));
   const list = make("ol", "solutions");
   for (const solution of finding.solutions) {
     const item = make("li");
-    item.append(make("strong", null, solution.title));
-    if (solution.detail) item.append(make("p", null, solution.detail));
+    const reason = makeProse("p", null, solution.reason);
+    reason.prepend(make("span", "reason-label", PAGE.reason + ": "));
+    item.append(makeProse("strong", null, solution.title), reason);
     if (solution.code) item.append(makeCode(solution.code));
-    if (solution.patch) item.append(make("p", "patch mono", fill(PAGE.patch, { file: solution.patch })));
+    list.append(item);
+  }
+  fix.append(list);
+  card.append(fix, renderEvidence(finding));
+  return card;
+}
+
+function renderEvidence(finding) {
+  const evidence = make("details", "evidence");
+  evidence.append(make("summary", null, PAGE.evidence));
+  const proof = make("div", "block");
+  proof.append(make("h4", null, fill(PAGE.proof, { method: PROOF_LABELS[finding.proof.method] })));
+  proof.append(makeCode(finding.proof.command, "command"), makeCode(finding.proof.output, "output"));
+  evidence.append(proof);
+  finding.solutions.forEach((solution, index) => {
+    const block = make("div", "block");
+    if (finding.solutions.length > 1) block.append(make("h4", null, (index + 1) + ". " + solution.title));
     const notRun = /^Not run:/.test(solution.verified);
     const verified = notRun
       ? fill(PAGE.notRun, { reason: getNotRunReason(solution.verified) })
       : fill(PAGE.verified, { text: solution.verified });
-    item.append(make("p", "verified" + (notRun ? " not-run" : ""), verified));
-    list.append(item);
-  }
-  fix.append(list);
-  card.append(fix);
-  return card;
+    block.append(make("p", "verified" + (notRun ? " not-run" : ""), verified));
+    if (solution.patch) block.append(make("p", "patch mono", fill(PAGE.patch, { file: solution.patch })));
+    evidence.append(block);
+  });
+  return evidence;
+}
+
+function hasFindings(id) {
+  const content = data.sections[id];
+  return content.applies !== false && (content.findings || []).length > 0;
 }
 
 function renderSection(id, title, index) {
@@ -303,27 +337,52 @@ function renderSection(id, title, index) {
   const head = make("div", "section-head");
   head.append(make("span", "section-num", String(index + 1)), make("h2", null, title));
   section.append(head);
-  const content = data.sections[id];
-  if (content.applies === false) {
-    section.append(make("p", "empty", fill(PAGE.doesNotApply, { reason: content.reason })));
-    return section;
-  }
-  const findings = content.findings || [];
-  if (!findings.length) section.append(make("p", "empty", PAGE.noFindings));
+  const findings = data.sections[id].findings;
   findings.forEach((finding, position) => section.append(renderFinding(finding, (index + 1) + "." + (position + 1))));
   const note = make("p", "empty filtered-note", PAGE.hiddenByFilter);
   note.hidden = true;
   section.append(note);
-  const checked = make("div", "checked");
-  checked.append(make("h4", null, PAGE.checked));
-  const list = make("ul");
-  for (const item of content.checked) list.append(make("li", null, item));
-  checked.append(list);
-  section.append(checked);
-  if (content.mutations) section.append(renderMutations(content));
-  if (content.testMap) section.append(renderTestMap(content.testMap));
-  if (content.criteria) section.append(renderCriteria(content.criteria));
   return section;
+}
+
+function renderNoFindings() {
+  const areas = [];
+  SECTIONS.forEach(([id, title], index) => {
+    if (hasFindings(id)) return;
+    const content = data.sections[id];
+    const reason = content.applies === false ? " (" + fill(PAGE.doesNotApply, { reason: content.reason }) + ")" : "";
+    areas.push((index + 1) + ". " + title + reason);
+  });
+  const line = make("p", "empty", fill(PAGE.noFindingsIn, { areas: areas.join(", ") }));
+  line.id = "no-findings";
+  return line;
+}
+
+function renderRecord() {
+  const record = make("details", "record");
+  record.id = "checked";
+  record.append(make("summary", null, PAGE.checkedAll));
+  SECTIONS.forEach(([id, title], index) => {
+    const content = data.sections[id];
+    const area = make("div", "record-area");
+    area.append(make("h3", null, (index + 1) + ". " + title));
+    if (content.applies === false) {
+      area.append(make("p", "empty", fill(PAGE.doesNotApply, { reason: content.reason })));
+      record.append(area);
+      return;
+    }
+    const checked = make("div", "checked");
+    checked.append(make("h4", null, PAGE.checked));
+    const list = make("ul");
+    for (const item of content.checked) list.append(make("li", null, item));
+    checked.append(list);
+    area.append(checked);
+    if (content.mutations) area.append(renderMutations(content));
+    if (content.testMap) area.append(renderTestMap(content.testMap));
+    if (content.criteria) area.append(renderCriteria(content.criteria));
+    record.append(area);
+  });
+  return record;
 }
 
 function renderTestMap(entries) {
@@ -372,31 +431,32 @@ function renderQuestions() {
   const head = make("div", "section-head");
   head.append(make("h2", null, PAGE.questions));
   const list = make("ul");
-  for (const question of data.questions) list.append(make("li", null, question));
+  for (const question of data.questions) list.append(makeProse("li", null, question));
   section.append(head, list);
   return section;
 }
 
 function renderLog() {
-  const section = make("section", "review");
-  section.id = "log";
-  const head = make("div", "section-head");
-  head.append(make("h2", null, PAGE.commands));
-  section.append(head);
+  const record = make("details", "record");
+  record.id = "log";
+  record.append(make("summary", null, PAGE.commands));
   const log = make("div", "log");
   for (const entry of data.verification) {
     const item = make("div", "log-item");
     item.append(makeCode(entry.command, "command"), make("p", "muted", entry.result));
     log.append(item);
   }
-  section.append(log);
-  return section;
+  record.append(log);
+  return record;
 }
 
 root.append(renderHeader(), renderMatrix(), renderFilters());
-SECTIONS.forEach(([id, title], index) => root.append(renderSection(id, title, index)));
+SECTIONS.forEach(([id, title], index) => {
+  if (hasFindings(id)) root.append(renderSection(id, title, index));
+});
+if (SECTIONS.some(([id]) => !hasFindings(id))) root.append(renderNoFindings());
 if (data.questions && data.questions.length) root.append(renderQuestions());
-root.append(renderLog());
+root.append(renderRecord(), renderLog());
 const next = make("p", "next");
 next.append(make("strong", null, PAGE.next + " "), data.next);
 root.append(next);

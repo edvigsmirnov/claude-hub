@@ -23,8 +23,10 @@ def make_finding(finding_id, severity="should-fix", **changes):
         "title": f"Finding {finding_id}",
         "location": "src/app file.py:12-14",
         "problem": "Callers get a stale value.",
+        "impact": "The page shows an old balance after a purchase.",
         "proof": {"method": "script", "command": "python3 probe.py", "output": "stale"},
-        "solutions": [{"title": "Refresh first", "verified": "Applied in worktree; probe prints fresh."}],
+        "solutions": [{"title": "Refresh first", "reason": "It reuses the existing refresh call.",
+                       "verified": "Applied in worktree; probe prints fresh."}],
     }
     finding.update(changes)
     return finding
@@ -202,6 +204,29 @@ INVALID_CASES = [
      "verdict: ship with open blocker or should-fix findings B2"),
     ("finding not an object", lambda data: data["sections"]["task"].update(findings=["T1"]),
      "findings[0]: must be an object"),
+    ("finding without impact", lambda data: data["sections"]["bugs"]["findings"][0].pop("impact"),
+     "findings[0].impact: missing text"),
+    ("long finding title", lambda data: data["sections"]["bugs"]["findings"][0].update(title=" ".join(["word"] * 13)),
+     "findings[0].title: 13 words, at most 12"),
+    ("long problem sentence",
+     lambda data: data["sections"]["bugs"]["findings"][0].update(problem="Short one. " + " ".join(["word"] * 26) + "."),
+     "findings[0].problem: sentence of 26 words, at most 25: 'word word word word word word ...'"),
+    ("long impact clause", lambda data: data["sections"]["bugs"]["findings"][0].update(
+        impact=" ".join(["word"] * 10) + "; " + " ".join(["word"] * 26)),
+     "findings[0].impact: sentence of 26 words"),
+    ("solution without reason",
+     lambda data: data["sections"]["bugs"]["findings"][0]["solutions"][0].pop("reason"),
+     "solutions[0].reason: missing text"),
+    ("solution with old detail",
+     lambda data: data["sections"]["bugs"]["findings"][0]["solutions"][0].update(detail="Why."),
+     "solutions[0].detail: replaced by reason"),
+    ("long solution title",
+     lambda data: data["sections"]["bugs"]["findings"][0]["solutions"][0].update(title=" ".join(["fix"] * 13)),
+     "solutions[0].title: 13 words, at most 12"),
+    ("summary of three sentences", lambda data: data.update(summary="One. Two. Three."),
+     "summary: 3 sentences, at most 2"),
+    ("long question sentence", lambda data: data.update(questions=[" ".join(["ask"] * 26) + "?"]),
+     "questions[0]: sentence of 26 words"),
 ]
 
 
@@ -228,6 +253,15 @@ class ValidateTest(unittest.TestCase):
                 change(data)
                 problems = build_report.validate(data, self.folder)
                 self.assertTrue(any(expected in problem for problem in problems), problems)
+
+    def test_word_limits_count_at_whitespace_and_split_only_at_sentence_ends(self):
+        data = make_valid_review()
+        finding = data["sections"]["bugs"]["findings"][0]
+        finding["title"] = " ".join(["word"] * 12)
+        finding["problem"] = "`review.py:77` and `a.b.c` stay in one sentence " + " ".join(["word"] * 16) + "."
+        finding["impact"] = "Eine Aufzählung ohne Leerzeichen bleibt ungeprüft: " + "語" * 200
+        data["summary"] = "First sentence. Second sentence ends without a stop"
+        self.assertEqual(build_report.validate(data, self.folder), [])
 
     def test_existing_patch_and_not_run_reason_pass(self):
         data = make_valid_review()
@@ -417,7 +451,7 @@ class CommandTest(unittest.TestCase):
         schema = json.loads(re.search(r"const SCHEMA = (.*?);\n", page).group(1))
         self.assertEqual(schema["sections"][1]["title"], "Fehler und Versäumnisse")
         self.assertEqual(schema["sections"][0]["title"], "Task fit and edge cases")
-        self.assertEqual(schema["severities"], {"blocker": "Blocker", "should-fix": "Beheben", "nit": "Nit"})
+        self.assertEqual(schema["severities"], {"blocker": "Blocker", "should-fix": "Beheben", "nit": "Minor"})
         self.assertEqual(schema["page"]["commands"], "Ausgeführte Befehle")
         self.assertEqual(schema["page"]["problem"], "Problem")
         embedded = json.loads(re.search(r'id="review-data">(.*?)</script>', page, re.DOTALL).group(1))
@@ -468,7 +502,7 @@ class GermanRenderTest(unittest.TestCase):
         cls.dom = render_dom(read_sample(**GERMAN))
 
     def test_overridden_labels_render(self):
-        for text in ('<html lang="de">', "<h2>Ausgeführte Befehle</h2>", "<h2>Fehler und Versäumnisse</h2>",
+        for text in ('<html lang="de">', "<summary>Ausgeführte Befehle</summary>", "<h2>Fehler und Versäumnisse</h2>",
                      "<h4>Mutationen: 2 gegen 42 Tests, 1 erkannt, 0 überlebt, 1 nicht ausgeführt</h4>",
                      "session.ts:88 drops the refresh call: erkannt</li>", "<strong>Weiter: </strong>Beheben:"):
             with self.subTest(text):
@@ -482,7 +516,7 @@ class GermanRenderTest(unittest.TestCase):
 
     def test_labels_left_out_stay_english(self):
         self.assertIn("<h4>Problem</h4>", self.dom)
-        self.assertIn("<h2>Task fit and edge cases</h2>", self.dom)
+        self.assertIn("<h3>1. Task fit and edge cases</h3>", self.dom)
 
 
 @unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")
@@ -510,7 +544,44 @@ class RenderTest(unittest.TestCase):
         return [int(count) for count in re.findall(r"<td[^>]*>(\d+)", row)]
 
     def test_script_ran_to_end(self):
-        self.assertIn("<h2>Commands run</h2>", self.dom)
+        self.assertIn("<summary>Commands run</summary>", self.dom)
+
+    def test_only_sections_with_findings_render_as_sections(self):
+        sections = re.findall(r'<section class="review" id="([a-z]+)">', self.dom)
+        self.assertEqual(sections, ["bugs", "design", "questions"])
+        self.assertIn('<p class="empty" id="no-findings">No findings in: 1. Task fit and edge cases, '
+                      "3. Security (Does not apply: No input parsing, network or file handling changed.), "
+                      "4. Tests, 6. Integration and conventions, 7. Duplication and simplicity, 8. Comments, "
+                      "9. Naming</p>", self.dom)
+        self.assertIn('<a href="#no-findings">1. Task fit and edge cases</a>', self.dom)
+        self.assertIn('<a href="#bugs">2. Bugs and oversights</a>', self.dom)
+
+    def test_card_shows_problem_impact_and_reason_with_evidence_folded(self):
+        card = re.search(r'<article class="finding closed" data-severity="blocker" id="B1">.*?</article>',
+                         self.dom, re.DOTALL).group(0)
+        self.assertIn("<h4>Problem</h4><p><code>get</code> returns the cached token", card)
+        self.assertIn("<h4>Why it matters</h4><p>Every request after a refresh fails with 401", card)
+        self.assertIn('<span class="reason-label">Why this fix: </span>The cache already has a refresh call', card)
+        evidence = re.search(r'<details class="evidence">(.*?)</details>', card, re.DOTALL).group(1)
+        self.assertIn("<summary>Evidence</summary>", evidence)
+        self.assertIn("token=stale-0042", evidence)
+        self.assertIn("Verified: Applied in worktree", evidence)
+        self.assertIn("Patch: fixes/B1.patch", evidence)
+        self.assertNotIn("token=stale-0042", card.replace(evidence, ""))
+
+    def test_evidence_names_each_fix_option(self):
+        card = re.search(r'id="D1">.*?</article>', self.dom, re.DOTALL).group(0)
+        self.assertIn("<h4>1. Move expiry into the session module</h4>", card)
+        self.assertIn("<h4>2. Pass an expiry callback to the cache</h4>", card)
+
+    def test_record_folds_checked_lists_and_commands_at_the_end(self):
+        tail = self.dom[self.dom.index('<details class="record" id="checked">'):]
+        self.assertIn("<summary>What was checked</summary>", tail)
+        self.assertIn("<li>Refresh runs before expiry for web and API clients.</li>", tail)
+        self.assertIn("<h4>Mutations: 2 run against 42 tests", tail)
+        self.assertIn('<details class="record" id="log"><summary>Commands run</summary>', tail)
+        self.assertNotIn("<details open", self.dom)
+        self.assertNotIn("<li>Refresh runs before expiry", self.dom[:self.dom.index('id="checked"')])
 
     def test_new_fields_render(self):
         for text in ("Also: src/auth/admin.ts:40-44", ">Pre-existing<", ">Fixed<", ">Skipped<",

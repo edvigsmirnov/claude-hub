@@ -21,10 +21,11 @@
           "id": "B1", "severity": "blocker", "origin": "change", "status": "fixed",
           "title": "Session returns the cached token after refresh",
           "location": "src/auth/session.ts:88", "also": ["src/auth/admin.ts:40-44"],
-          "problem": "Callers get the expired token until the cache entry times out.",
+          "problem": "`get` returns the cached token after a refresh. Callers get the expired token until the cache entry times out.",
+          "impact": "Every request after a refresh fails with 401 for up to five minutes. Users see a login prompt in the middle of their work.",
           "proof": {"method": "script", "command": "python3 probe_session.py", "output": "token=stale-0042"},
           "solutions": [
-            {"title": "Refresh the cache entry", "detail": "Read through the cache refresh call.",
+            {"title": "Refresh the cache entry", "reason": "The cache already has a refresh call that reloads one entry. Clearing the whole cache would also drop other users' sessions.",
              "code": "@@ -88 +88 @@\n-  return cache.get(id);\n+  return cache.refresh(id);",
              "verified": "Applied in worktree; probe prints token=fresh-0043.", "patch": "fixes/B1.patch"}
           ]
@@ -34,8 +35,10 @@
           "title": "Log line names the wrong function",
           "location": "src/auth/session.ts:120",
           "problem": "The debug log says renew where the code refreshes.",
+          "impact": "Someone searching the logs for refresh misses these lines.",
           "proof": {"method": "run", "command": "npm run dev -- --log debug", "output": "renew: session 42"},
-          "solutions": [{"title": "Rename the log label", "verified": "Not run: the build checks the string."}]
+          "solutions": [{"title": "Rename the log label", "reason": "The label is the only place that uses the old word.",
+                         "verified": "Not run: the build checks the string."}]
         }
       ]
     },
@@ -54,11 +57,14 @@
           "id": "D1", "severity": "should-fix", "origin": "pre-existing",
           "title": "Cache knows about token expiry rules",
           "location": "src/cache/store.ts:12-30",
-          "problem": "Expiry policy lives in the generic cache, so every cache user inherits session rules.",
+          "problem": "The generic cache checks session expiry in `store.ts`.",
+          "impact": "Every cache user inherits session rules. A change to token lifetime touches the cache and all its callers.",
           "proof": {"method": "code", "command": "rg -n expiresAt src/cache", "output": "src/cache/store.ts:14: expiresAt"},
           "solutions": [
-            {"title": "Move expiry into the session module", "verified": "Not run: needs a wider refactor."},
-            {"title": "Pass an expiry callback to the cache", "verified": "Not run: depends on the open question."}
+            {"title": "Move expiry into the session module", "reason": "The cache becomes generic again. It is the larger change.",
+             "verified": "Not run: needs a wider refactor."},
+            {"title": "Pass an expiry callback to the cache", "reason": "It keeps the cache API small and leaves callers unchanged.",
+             "verified": "Not run: depends on the open question."}
           ]
         }
       ]

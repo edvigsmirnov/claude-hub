@@ -131,11 +131,11 @@ A candidate becomes a finding only with a proof recorded as the exact command an
 - A bug needs a run proof; `code` is refused for `bugs`.
 - **Pattern sweep:** for every proven finding, search the whole repository for the same pattern (same call, query shape or misuse). Each confirmed hit goes into the finding's `also` list; a hit in code the change did not touch makes a separate finding with `"origin": "pre-existing"`.
 - A candidate the proof does not confirm is dropped and appears nowhere in the report. One exception: a suspected security hole, data loss or data corruption that no available means can prove (it needs missing infrastructure, credentials or real data) goes into `questions` as `Unproven risk: <what>, <what was tried>, <what would prove it>`. It is never a finding and never changes the verdict.
-- Severity follows proven impact and reach: `blocker` when a normal path (a usual input, an ordinary user, the main flow) reaches it and it breaks the task, data, security or a caller; `should-fix` when it needs an unusual but possible path, or is a convention or design break with a counted maintenance cost; `nit` when it has no behaviour effect. The `problem` names the path that reaches it. An area's own severity rule (`areas.md`) wins for its findings.
+- Severity follows proven impact and reach: `blocker` when a normal path (a usual input, an ordinary user, the main flow) reaches it and it breaks the task, data, security or a caller; `should-fix` when it needs an unusual but possible path, or is a convention or design break with a counted maintenance cost; `nit` when it has no behaviour effect. The `impact` names the path that reaches it. An area's own severity rule (`areas.md`) wins for its findings.
 
 ## 5. Verify fixes and save them as patches
 
-Every finding gets at least one concrete fix: the code change, not advice. Give several only when they trade off differently, and name the trade-off. A fix leaves one way to do one job: extend the existing function (an optional parameter, a wider type) before adding a second one beside it.
+Every finding gets at least one concrete fix: the code change, not advice. Give several only when they trade off differently, and name the trade-off in each `reason`. A fix leaves one way to do one job: extend the existing function (an optional parameter, a wider type) before adding a second one beside it.
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/review.py" worktree create
@@ -177,15 +177,19 @@ A finding:
 ```json
 {
   "id": "B1", "severity": "blocker", "origin": "change", "status": "open",
-  "title": "Refresh token is dropped when the access token expires mid-request",
+  "title": "Refresh token is lost when a request expires",
   "location": "src/auth/session.ts:88", "also": ["src/auth/admin.ts:40-44"],
-  "problem": "What is wrong and what it breaks for users, callers or maintainers.",
+  "problem": "What is wrong, as the reader would see it in the code or its output.",
+  "impact": "Why it matters: who or what breaks, and the path that reaches it.",
   "proof": { "method": "script", "command": "node scratch/expire.mjs", "output": "real output" },
-  "solutions": [{ "title": "Keep the refresh token on 401", "detail": "Why, and the trade-off.",
+  "solutions": [{ "title": "Keep the refresh token on 401",
+    "reason": "Why this fix: what it reuses, what it costs, why not the obvious alternative.",
     "code": "unified diff", "verified": "Applied in worktree; expire.mjs prints 'renewed'.",
     "patch": "fixes/B1.patch" }]
 }
 ```
+
+**Writing.** `title`, `problem`, `impact`, solution `title` and `reason`, `summary` and `questions` are read by the change's author, who did not run the review. Write plain full sentences with one fact each. Put the main point first. Say what review terms mean instead of using them: "the tests still pass when line 1735 drops the check", not "mutation survived"; no worktree, base side, trace item or probe. Put code names in backticks. A finding title states the problem; a solution title is an instruction ("Refresh the cache entry"). `build_report.py` rejects a title over 12 words, a sentence over 25 words (split at `.`, `?`, `!` and `;`) and a `summary` over 2 sentences. `checked`, mutations and `verification` are the record of the review, not read first; they keep their detail.
 
 When the user writes in a language other than English, write every text of `review.json` in that language, set `"language"` to its code (`"de"`), and add `"labels"` with the page texts translated: `build_report.py --labels` prints the English defaults by group (`page`, `sections`, `severities`, `verdicts`, `proofLabels`, `origins`, `statuses`); a group or key left out stays English, and each `{name}` placeholder must stay. `Not run:` at the start of `verified` and of a mutation `result`, and the mutation results `caught` and `survived`, are fixed keywords: keep them in English, the reason after `Not run:` in the user's language; the page shows them through the labels.
 
@@ -197,30 +201,25 @@ python3 "${CLAUDE_SKILL_DIR}/build_report.py" "<work>/review.json" "<work>/repor
 
 **Publish.** With artifact tools, read their guide once per session and publish a new private page with the review title, the first way that works: a file-publishing tool (`publish_files`) with `<work>/report.html`; when it refuses that path, a copy in a folder the session may attach (its own temp folder, never the user's working tree); else a tool that takes the HTML content (`publish_version`). Run `artifact <slug> <version>`. A later run republishes the same way to the recorded slug with the recorded version as `base_version`, then records the new version. Without artifact tools, give the local path of `report.html`.
 
-**Chat summary.** Post this, nothing after it, also when another skill or workflow started the review. Sections keep these numbers and findings run blocker first, as on the page, so the user can answer "5.1 fix" (section 5, first finding). Titles and labels follow the page's language:
+**Chat summary.** Post this, nothing after it, also when another skill or workflow started the review. List only the sections with findings; they keep these numbers (1 Task fit and edge cases, 2 Bugs and oversights, 3 Security, 4 Tests, 5 Design and architecture, 6 Integration and conventions, 7 Duplication and simplicity, 8 Comments, 9 Naming), and findings run blocker first, as on the page, so the user can answer "5.1 fix" (section 5, first finding). Titles and labels follow the page's language:
 
 ```
 **<title>**: <verdict label>. Report: <link or local path>
 
 **1. Task fit and edge cases**
-1. `T1` [blocker] <title>: `path:line`
-   Proof: <one line>. Fix: <one line> (patch saved).
+1. `T1` [<severity label: Blocker | Should fix | Minor>] <title>: `path:line`
+   Why: <impact in one sentence>. Fix: <solution title> (patch saved).
 
-**2. Bugs and oversights**
-No proven findings.
+**5. Design and architecture**
+1. `D1` [Should fix] <title>: `path:line`
+   Why: <impact in one sentence>. Fix: <solution title> (patch saved).
 
-**3. Security** (not applicable: <reason>)
-**4. Tests**
-**5. Design and architecture** (feature work | local change)
-**6. Integration and conventions**
-**7. Duplication and simplicity**
-**8. Comments**
-**9. Naming**
+No findings in: 2. Bugs and oversights, 3. Security (not applicable: <reason>), 4. Tests, ...
 
 Fix: `/hey-review-my-code-fix all` or `/hey-review-my-code-fix <open IDs>`
 ```
 
-Leave out the Fix line when no finding is open. After the summary, ask each entry of `questions` through the question dialog: options with their consequences, the recommended one first; no question list in chat. Run `mark report`. Apply no fix unless the user asks.
+Leave out the "No findings in" line when every section has findings, and the Fix line when no finding is open. After the summary, ask each entry of `questions` through the question dialog: options with their consequences, the recommended one first; no question list in chat. Run `mark report`. Apply no fix unless the user asks.
 
 ## 7. Fix mode
 
