@@ -1,9 +1,9 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-const COMMAND_NAME = 'hey-task-new-session'
+const COMMAND_NAME = 'hey-lets-work-new-session'
 const RETRY_DELAY_MS = 300
 const RETRY_COUNT = 20
-const FALLBACK_TEXT = `${COMMAND_NAME} failed; run /hey-task-save, /clear and /hey-task by hand.`
+const FALLBACK_TEXT = `${COMMAND_NAME} failed; run /hey-lets-work-save, /clear and /hey-lets-work-continue by hand.`
 
 type TaskState = { state: string; isStale: boolean }
 
@@ -22,7 +22,7 @@ export const register: Register = on => {
     const taskState = await readTaskState($)
     if (taskState === undefined || taskState.isStale) {
       isWaitingForSave = true
-      void runWhenIdle($, () => $.command.run({ command: 'hey-task-save', args: '' }))
+      void runWhenIdle($, () => $.command.run({ command: 'hey-lets-work-save', args: '' }))
       return { text: 'Saving the task, then clearing the context and continuing.' }
     }
     void runWhenIdle($, () => clearAndContinue($, taskState.state))
@@ -46,7 +46,7 @@ export const register: Register = on => {
 async function readTaskState($: EngineInterface): Promise<TaskState | undefined> {
   try {
     const { CLAUDE_PLUGIN_ROOT: pluginRoot } = await $.process.hookEnv()
-    const script = `${pluginRoot}/../hey-task/taskview.py`
+    const script = `${pluginRoot}/../hey-lets-work/taskview.py`
     const projectRoot = await $.session.root()
     const { exitCode, stdout } = await $.process.run(['python3', '-I', script, 'state', '--dir', projectRoot])
     if (exitCode !== 0) {
@@ -68,7 +68,7 @@ async function clearAndContinue($: EngineInterface, state: string) {
     $.ui.toast(`${COMMAND_NAME}: clear skipped: ${loaded.skip}`)
   }
   const args = state === 'none' ? '' : 'continue'
-  await $.command.run({ command: 'hey-task', args })
+  await $.command.run({ command: 'hey-lets-work', args })
 }
 
 // The engine refuses these calls while a turn or command still runs, so retry until it is idle.
