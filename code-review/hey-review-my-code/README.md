@@ -39,6 +39,7 @@ Optional tools:
 |---|---|---|
 | `ast-grep` | finding callers, siblings and repeated patterns | `grep` |
 | `jscpd` | duplication across the changed files | searching distinctive lines with `grep` |
+| `lizard` | complexity and duplication of changed functions, on base and head | counting nesting and branches by hand, with a second reason; `grep` of distinctive lines |
 | `gh` / `glab` | target branch of a GitHub PR or GitLab MR | default branch of the remote, or `--base` |
 | artifact tools in Claude | publishing the report as a page | local `report.html` in the work folder |
 | the repository's build, test and lint tools | baseline checks and proofs | findings that need them are not reported |

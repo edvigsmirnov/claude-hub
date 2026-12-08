@@ -183,6 +183,47 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertFalse(worktree.exists())
         self.assertEqual(len(self.git(self.repo, "worktree", "list", "--porcelain").split("\n\n")), 1)
 
+    def read_worktree_paths(self, output):
+        paths = {}
+        for line in output.splitlines():
+            label, path = line.split(": ", 1)
+            paths[label] = Path(path.removesuffix(" (exists)"))
+        return paths
+
+    def test_base_worktree_holds_base_commit_and_is_removed_with_snapshot(self):
+        _work, state = self.init_review()
+        paths = self.read_worktree_paths(self.review("worktree", "create", "--base"))
+        snapshot, base = paths["worktree"], paths["base worktree"]
+        for relative in ("src/app.py", "src/old name.py", "README.md"):
+            expected = self.git(self.repo, "show", f"{self.base}:{relative}") + "\n"
+            self.assertEqual((base / relative).read_text(), expected)
+        self.assertFalse((base / "src/extra file.py").exists())
+        self.assertEqual((snapshot / "src/app.py").read_text(), "def run():\n    return 2\n")
+        self.assertEqual(self.git(base, "rev-parse", "HEAD"), state["base"])
+        self.assertIn(f"base worktree: {base}", self.review("status"))
+        self.assertEqual(self.read_worktree_paths(self.review("worktree", "create", "--base")), paths)
+
+        self.assertEqual(self.review("worktree", "remove").strip(), "worktree removed, base worktree removed")
+        self.assertFalse(snapshot.exists())
+        self.assertFalse(base.exists())
+        self.assertEqual(len(self.git(self.repo, "worktree", "list", "--porcelain").split("\n\n")), 1)
+
+    def test_base_worktree_added_beside_existing_snapshot_in_merge_request_mode(self):
+        self.git(self.repo, "push", "--quiet", "origin", "feature:refs/merge-requests/7/head")
+        self.init_review("--mr", "7")
+        snapshot = self.read_worktree_paths(self.review("worktree", "create"))["worktree"]
+        paths = self.read_worktree_paths(self.review("worktree", "create", "--base"))
+        self.assertEqual(paths["worktree"], snapshot)
+        self.assertEqual((paths["base worktree"] / "src/app.py").read_text(), "def run():\n    return 1\n")
+        self.review("worktree", "remove")
+        self.assertFalse(paths["base worktree"].exists())
+
+    def test_base_worktree_refused_for_whole_review_and_other_actions(self):
+        self.init_review("--whole")
+        self.assertIn("a whole review has no base", self.read_review_error("worktree", "create", "--base"))
+        self.assertIn("--base goes with worktree create only", self.read_review_error("worktree", "reset", "--base"))
+        self.assertEqual(len(self.git(self.repo, "worktree", "list", "--porcelain").split("\n\n")), 1)
+
     def test_linked_helper_stays_out_of_patches_and_survives_reset(self):
         self.write(".gitignore", "*.log\nnode_modules/\n")
         self.write("node_modules/lib/index.js", "module.exports = 1;\n")
@@ -587,6 +628,245 @@ class ReviewScriptTest(unittest.TestCase):
     def test_new_names_refuses_whole_review(self):
         self.init_review("--whole")
         self.assertIn("a whole review has no base", self.read_review_error("new-names"))
+
+    def commit_renamed_function(self):
+        self.commit_files({
+            "src/calc.py": (
+                "def compute_total(items):\n    return sum(items)\n\n\ndef keep_me():\n    return compute_total([])\n"
+            ),
+            "src/other.py": "from calc import keep_me\n",
+            "docs/usage.md": "Call compute_total for sums.\n",
+            "config/app.yaml": "handler: compute_total\n",
+        })
+        self.write(
+            "src/calc.py", "def sum_items(items):\n    return sum(items)\n\n\ndef keep_me():\n    return sum_items([])\n",
+        )
+
+    def test_removed_names_lists_names_gone_from_head_code_with_docs_and_data_hits(self):
+        self.commit_renamed_function()
+        self.init_review("--base", "HEAD")
+
+        output = self.review("removed-names")
+
+        self.assertEqual(output.splitlines(), [
+            "removed names: 1 of 4 names on deleted lines",
+            "  compute_total  src/calc.py:1 (+1 more)  still in docs or data: docs/usage.md:1 (+1 more)",
+        ])
+
+    def test_removed_names_in_merge_request_mode_reads_pushed_head_only(self):
+        self.commit_renamed_function()
+        self.git(self.repo, "stash", "--quiet")
+        self.git(self.repo, "push", "--quiet", "--force", "origin", "feature:main")
+        self.git(self.repo, "stash", "pop", "--quiet")
+        self.commit("rename compute_total")
+        self.git(self.repo, "push", "--quiet", "origin", "feature:refs/merge-requests/7/head")
+        self.write("src/calc.py", "def sum_items(items):\n    return sum(items)\n")
+        self.init_review("--mr", "7")
+
+        output = self.review("removed-names")
+
+        self.assertEqual(output.splitlines()[0], "removed names: 1 of 4 names on deleted lines")
+        self.assertNotIn("keep_me", output)
+
+    def test_removed_names_refuses_whole_review(self):
+        self.init_review("--whole")
+        self.assertIn("a whole review has no base", self.read_review_error("removed-names"))
+
+    def commit_together(self, paths, times, extra_paths=()):
+        for _number in range(times):
+            self.revision = getattr(self, "revision", 0) + 1
+            for path in [*paths, *extra_paths]:
+                self.write(path, f"REVISION = {self.revision}\n")
+            self.commit(f"revision {self.revision}")
+
+    def build_co_change_history(self):
+        self.commit_together(["src/a.py", "src/b.py"], 5)
+        self.commit_together(["src/a.py", "src/c.py"], 4)
+        self.commit_together(["src/a.py", "src/d.py"], 5)
+        self.commit_together(["src/d.py"], 30)
+        self.commit_together(["src/a.py", "src/e.py"], 4)
+        self.commit_together(["src/a.py", "src/e.py"], 1, extra_paths=[f"bulk/f{number}.txt" for number in range(30)])
+
+    def test_co_change_lists_partners_above_thresholds_with_touched_mark(self):
+        self.build_co_change_history()
+        self.write("src/a.py", "CHANGED = 1\n")
+        self.init_review("--base", "HEAD")
+
+        self.assertEqual(self.review("co-change").splitlines(), [
+            "co-change partners: 1 for 1 of 1 files; 50 of 51 commits since 2 years ago used",
+            "  src/a.py -> src/b.py  shared 5, degree 43 %  untouched",
+        ])
+
+        self.write("src/b.py", "CHANGED = 1\n")
+        self.init_review("--base", "HEAD")
+
+        self.assertEqual(self.review("co-change").splitlines(), [
+            "co-change partners: 2 for 2 of 2 files; 50 of 51 commits since 2 years ago used",
+            "  src/a.py -> src/b.py  shared 5, degree 43 %  touched",
+            "  src/b.py -> src/a.py  shared 5, degree 43 %  touched",
+        ])
+
+    def test_co_change_in_merge_request_mode_marks_pushed_changes_only(self):
+        self.build_co_change_history()
+        self.git(self.repo, "push", "--quiet", "--force", "origin", "feature:main")
+        self.write("src/a.py", "CHANGED = 1\n")
+        self.git(self.repo, "commit", "--quiet", "-m", "change a", "--", "src/a.py")
+        self.git(self.repo, "push", "--quiet", "origin", "feature:refs/merge-requests/7/head")
+        self.write("src/b.py", "CHANGED = 1\n")
+        self.init_review("--mr", "7")
+
+        self.assertEqual(self.review("co-change").splitlines()[1:], [
+            "  src/a.py -> src/b.py  shared 5, degree 43 %  untouched",
+        ])
+
+    def test_co_change_in_whole_review_lists_partners_without_mark(self):
+        self.build_co_change_history()
+        self.init_review("--whole")
+
+        output = self.review("co-change").splitlines()
+
+        self.assertIn("  src/a.py -> src/b.py  shared 5, degree 43 %", output)
+        self.assertIn("  src/b.py -> src/a.py  shared 5, degree 43 %", output)
+        self.assertEqual(len(output), 3)
+
+    def commit_files(self, files):
+        for relative, content in files.items():
+            self.write(relative, content)
+        self.commit("fixture")
+
+    def read_dependency_edges(self, output):
+        edges = {}
+        for line in output.splitlines():
+            if line.startswith("  ") and "  " in line.strip():
+                edge, details = line.strip().split("  ", 1)
+                edges[edge] = details
+        return edges
+
+    def test_new_imports_maps_each_language_pattern_to_its_module(self):
+        self.commit_files({
+            "application/controllers/Shop.php": "<?php\n",
+            "application/models/shop/Offer_model.php": "<?php\n",
+            "application/helpers/url_helper.php": "<?php\n",
+            "application/libraries/Pay.php": "<?php\n",
+            "app/Models/UserModel.php": "<?php\nnamespace App\\Models;\n",
+            "java/com/acme/data/Repo.java": "package com.acme.data;\n",
+            "java/com/acme/web/Ctl.java": "package com.acme.web;\n",
+            "kt/data/Store.kt": "package acme.data\n",
+            "kt/ui/Screen.kt": "package acme.ui\n",
+            "py/shared/tool.py": "TOOL = 1\n",
+            "py/pkg/__init__.py": "",
+            "py/pkg/mod.py": "",
+            "go.mod": "module example.com/app\n",
+            "svc/store/store.go": "package store\n",
+            "svc/api/handler.go": "package api\n",
+            "rs/Cargo.toml": "[package]\n",
+            "rs/src/proto/mod.rs": "",
+            "rs/src/net/client.rs": "",
+            "web/lib/util.ts": "export const a = 1;\n",
+            "web/src/local.ts": "",
+            "web/src/view.ts": "export {};\n",
+        })
+        self.write("application/controllers/Shop.php", (
+            "<?php\nuse App\\Models\\UserModel;\n"
+            "require_once APPPATH . 'libraries/Pay.php';\n"
+            "require_once __DIR__ . '/../libraries/Pay.php';\n"
+            "$this->load->model('shop/offer_model');\n"
+            "$this->load->helper('url');\n"
+            "$users = model('UserModel');\n"
+        ))
+        self.write("java/com/acme/web/Ctl.java", "package com.acme.web;\nimport com.acme.data.Repo;\n")
+        self.write("kt/ui/Screen.kt", "package acme.ui\nimport acme.data.Store\n")
+        self.write("py/pkg/mod.py", "from ..shared import tool\nimport os, json\n")
+        self.write("svc/api/handler.go", (
+            "package api\nimport (\n\t\"fmt\"\n\t\"example.com/app/svc/store\"\n)\n"
+            "func status() string {\n\treturn \"ok\"\n}\n"
+        ))
+        self.write("rs/src/net/client.rs", "use crate::proto::Message;\nuse serde::Serialize;\n")
+        self.write("web/src/view.ts", (
+            "import { a } from '../lib/util';\nimport React from 'react';\nconst local = require('./local');\n"
+        ))
+        self.init_review("--base", "HEAD")
+
+        output = self.review("new-imports")
+
+        self.assertEqual(
+            output.splitlines()[0], "new dependencies: 18 (1 inside one module, not listed), in 15 module edges",
+        )
+        edges = self.read_dependency_edges(output)
+        self.assertEqual(set(edges), {
+            "application/controllers -> app/Models",
+            "application/controllers -> application/libraries",
+            "application/controllers -> application/models/shop",
+            "application/controllers -> application/helpers",
+            "java/com/acme/web -> java/com/acme/data",
+            "kt/ui -> kt/data",
+            "py/pkg -> py/shared",
+            "py/pkg -> os (external)",
+            "py/pkg -> json (external)",
+            "rs/src/net -> rs/src/proto",
+            "rs/src/net -> serde (external)",
+            "svc/api -> fmt (external)",
+            "svc/api -> svc/store",
+            "web/src -> web/lib",
+            "web/src -> react (external)",
+        })
+        self.assertEqual(
+            edges["application/controllers -> app/Models"],
+            "base: 0 forward, 0 back; I - -> -  application/controllers/Shop.php:2 (+1 more)",
+        )
+        self.assertTrue(edges["application/controllers -> application/libraries"].endswith("Shop.php:3 (+1 more)"))
+        self.assertEqual(edges["svc/api -> fmt (external)"], "base: 0 forward  svc/api/handler.go:3")
+
+    def test_new_imports_counts_base_edges_and_reports_new_cycle(self):
+        self.commit_files({
+            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\n",
+            "game/Util/Helper.cs": "namespace Game.Util;\n",
+        })
+        self.write("game/Util/Helper.cs", "using Game.Core;\nusing System.Linq;\nnamespace Game.Util;\n")
+        self.init_review("--base", "HEAD")
+
+        output = self.review("new-imports")
+
+        self.assertEqual(output.splitlines(), [
+            "new dependencies: 2 (0 inside one module, not listed), in 2 module edges",
+            "  game/Util -> game/Core  base: 0 forward, 1 back; I 0.00 -> 1.00  game/Util/Helper.cs:1",
+            "  game/Util -> System.Linq (external)  base: 0 forward  game/Util/Helper.cs:2",
+            "new module cycles: 1",
+            "  game/Util -> game/Core -> game/Util",
+        ])
+
+    def test_new_imports_reports_no_cycle_when_change_deletes_the_way_back(self):
+        self.commit_files({
+            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\n",
+            "game/Util/Helper.cs": "namespace Game.Util;\n",
+        })
+        self.write("game/Core/Service.cs", "namespace Game.Core;\n")
+        self.write("game/Util/Helper.cs", "using Game.Core;\nnamespace Game.Util;\n")
+        self.init_review("--base", "HEAD")
+
+        output = self.review("new-imports")
+
+        self.assertIn("  game/Util -> game/Core  base: 0 forward, 1 back", output)
+        self.assertEqual(output.splitlines()[-1], "new module cycles: 0")
+
+    def test_new_imports_in_whole_review_lists_all_dependency_lines(self):
+        self.commit_files({
+            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\n",
+            "game/Util/Helper.cs": "using Game.Core;\nnamespace Game.Util;\n",
+            "game/Util/Extra.cs": "using Game.Util;\nnamespace Game.Util;\n",
+        })
+        self.init_review("--whole")
+
+        output = self.review("new-imports")
+
+        self.assertEqual(output.splitlines(), [
+            "dependencies: 4 (1 inside one module, not listed), in 3 module edges",
+            "  game/Core -> game/Util  lines: 1 forward, 1 back; I 0.50 -> 0.50  game/Core/Service.cs:1",
+            "  game/Util -> game/Core  lines: 1 forward, 1 back; I 0.50 -> 0.50  game/Util/Helper.cs:1",
+            "  tests -> src  lines: 1 forward, 0 back; I 1.00 -> 0.00  tests/test_app.py:1",
+            "module cycles: 1",
+            "  game/Core -> game/Util -> game/Core",
+        ])
 
 
 if __name__ == "__main__":

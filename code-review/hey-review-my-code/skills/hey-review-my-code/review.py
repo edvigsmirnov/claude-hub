@@ -8,21 +8,29 @@ Commands (run inside the reviewed repo or folder):
   mark STEP          (mark triage refuses while a source or test file is in no group and not excluded)
   check record COMMAND RESULT [--log FILE] | check list
   artifact SLUG VERSION
-  worktree create | reset | link PATH ... | remove
+  worktree create [--base] | reset | link PATH ... | remove
   patch save ID
   apply ID ... | apply all
   mutate SPEC.json [--timeout SECONDS]
   test-map [--coverage FILE ...]   (lcov or Cobertura XML)
   new-names          (identifiers on added lines that the base tree does not contain)
+  new-imports        (dependency lines the change adds: source and target module, base edge counts both ways,
+                      instability of both ends, new module cycles; a whole review lists all dependency lines)
+  removed-names      (identifiers on deleted lines that the head's source and test files no longer contain,
+                      with the docs and data files that still name them)
+  co-change [--since DATE]  (history partners of each changed file: at least 5 shared commits and 30 % degree,
+                      marked touched or untouched by the change; a whole review lists partners only)
 
 --work DIR before the command picks a work folder; the default is the newest one.
 """
 import argparse
+import collections
 import contextlib
 import datetime
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import signal
@@ -46,6 +54,9 @@ GROUPED_CLASSES = {"source", "test"}
 BYTES_PER_TOKEN = 4
 SESSION_READ_TOKENS = 80_000
 MUTATION_KEYS = ("group", "path", "find", "replace", "command", "note")
+CO_CHANGE_MIN_SHARED = 5
+CO_CHANGE_MIN_DEGREE = 30
+CO_CHANGE_MAX_FILES = 30
 
 LOCK_FILES = {
     "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "cargo.lock", "poetry.lock", "composer.lock",
@@ -64,7 +75,48 @@ IMPORT_LINE = re.compile(
     r"|\b(require|import|import_module)\s*\("
 )
 IDENTIFIER = re.compile(r"(?<!\w)[^\W\d]\w*")
-HUNK_HEADER = re.compile(r"^@@ -[0-9,]+ \+([0-9]+)")
+HUNK_HEADER = re.compile(r"^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)")
+SCRIPT_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
+DependencyRule = collections.namedtuple("DependencyRule", "suffixes pattern kind option")
+DeclarationRule = collections.namedtuple("DeclarationRule", "suffixes pattern separator")
+DEPENDENCY_RULES = [
+    DependencyRule((".cs",), re.compile(
+        r"^\s*(?:global\s+)?using\s+(?:static\s+)?(?:\w+\s*=\s*)?([\w.]+)\s*;"), "namespace", "."),
+    DependencyRule((".java", ".kt", ".kts"), re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+)"), "namespace", "."),
+    DependencyRule((".php",), re.compile(r"^\s*use\s+(?:function\s+|const\s+)?\\?(\w+(?:\\\w+)+)"), "namespace", "\\"),
+    DependencyRule((".php",), re.compile(
+        r"\b(?:require|include)(?:_once)?\b[^'\"]*['\"]([^'\"]+\.php)['\"]"), "path", ("", "")),
+    DependencyRule((".php",), re.compile(r"->load->model\(\s*['\"]([^'\"]+)['\"]"), "loader", ("models/", "")),
+    DependencyRule((".php",), re.compile(r"->load->library\(\s*['\"]([^'\"]+)['\"]"), "loader", ("libraries/", "")),
+    DependencyRule((".php",), re.compile(
+        r"->load->helper\(\s*['\"]([^'\"]+)['\"]"), "loader", ("helpers/", "_helper")),
+    DependencyRule((".php",), re.compile(r"(?<![>\w$])model\(\s*['\"]([^'\"\\]+)['\"]"), "loader", ("Models/", "")),
+    DependencyRule((".php",), re.compile(
+        r"(?<![>\w$])model\(\s*['\"]\\*(\w+(?:\\+\w+)+)['\"]"), "namespace", "\\"),
+    DependencyRule(SCRIPT_SUFFIXES, re.compile(
+        r"^\s*import\s+(?:[^'\"]*?\bfrom\s*)?['\"]([^'\"]+)['\"]"), "script", None),
+    DependencyRule(SCRIPT_SUFFIXES, re.compile(
+        r"^\s*(?:export\s[^'\"]*?|\}\s*)from\s*['\"]([^'\"]+)['\"]"), "script", None),
+    DependencyRule(SCRIPT_SUFFIXES, re.compile(r"\b(?:require|import)\(\s*['\"]([^'\"]+)['\"]\s*\)"), "script", None),
+    DependencyRule((".py",), re.compile(r"^\s*from\s+(\.*[\w.]*)\s+import\b"), "python", None),
+    DependencyRule((".py",), re.compile(r"^\s*import\s+([\w.]+(?:\s*,\s*[\w.]+)*)"), "python", None),
+    DependencyRule((".go",), re.compile(
+        r"^\s*(?:import\s+)?(?:(?!return\b|case\b)[\w.]+\s+)?\"([^\"]+)\"\s*$"), "go", None),
+    DependencyRule((".rs",), re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?([\w:]+)"), "rust", None),
+    DependencyRule((".c", ".h", ".cc", ".cpp", ".hpp"), re.compile(
+        r"^\s*#\s*include\s*\"([^\"]+)\""), "path", ("", "")),
+]
+DECLARATION_RULES = [
+    DeclarationRule((".cs",), re.compile(r"^\s*namespace\s+([\w.]+)"), "."),
+    DeclarationRule((".java", ".kt", ".kts"), re.compile(r"^\s*package\s+([\w.]+)"), "."),
+    DeclarationRule((".php",), re.compile(r"^\s*namespace\s+\\?([\w\\]+)\s*[;{]"), "\\"),
+    DeclarationRule(("go.mod",), re.compile(r"^\s*module\s+(\S+)"), None),
+]
+DEPENDENCY_LINE_FILTER = (
+    r"import|using|use[[:space:]]|require|include|from|package|namespace|module|model\(|load->"
+    r'|^[[:space:]]*([[:alnum:]_.]+[[:space:]]+)?"[^"]+"[[:space:]]*$'
+)
+RESOLVED_EXTENSIONS = ("", ".py", ".php", ".rs", ".go", ".h", ".hpp", *SCRIPT_SUFFIXES)
 DATA_SUFFIXES = {
     ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".tsv", ".ini", ".cfg", ".conf", ".properties",
     ".asset", ".prefab", ".unity", ".mat", ".anim", ".controller", ".png", ".jpg", ".jpeg", ".gif", ".bmp",
@@ -502,6 +554,7 @@ def run_init(arguments):
         "checks": [],
         "artifact": None,
         "worktree": None,
+        "worktree_base": None,
         "applied": [],
         "files": files,
     }
@@ -675,6 +728,9 @@ def run_status(arguments):
     print(f"artifact: {artifact['slug']} version {artifact['version']}" if artifact else "artifact: none")
     worktree = state["worktree"]
     print(f"worktree: {worktree['path']}" if worktree else "worktree: none")
+    base_worktree = state.get("worktree_base")
+    if base_worktree:
+        print(f"base worktree: {base_worktree['path']}")
 
 
 def run_tree_key(arguments):
@@ -769,7 +825,7 @@ def run_artifact(arguments):
 
 def require_git_state(state):
     if state["root_kind"] != "git":
-        raise ReviewError("worktrees and patches need a git repository")
+        raise ReviewError("worktrees, patches and history need a git repository")
     return Path(state["root"])
 
 
@@ -837,21 +893,45 @@ def remove_worktree(root, worktree):
         shutil.rmtree(path, ignore_errors=True)
 
 
+def add_detached_worktree(work, root, commit, prefix):
+    path = Path(tempfile.mkdtemp(prefix=prefix))
+    run_git_without_hooks(work, root, "worktree", "add", "--quiet", "--detach", str(path), commit)
+    return path
+
+
+def create_worktrees(work, state, root, with_base):
+    if with_base and state["base"] is None:
+        raise ReviewError("a whole review has no base; run worktree create without --base")
+    worktree = state["worktree"]
+    if worktree and Path(worktree["path"]).is_dir():
+        print(f"worktree: {worktree['path']} (exists)")
+    else:
+        baseline = state["head"] if state["mode"] == "mr" else create_snapshot_commit(root)
+        path = add_detached_worktree(work, root, baseline, "hey-review-my-code-worktree-")
+        state["worktree"] = {"path": str(path), "baseline": baseline}
+        save_state(work, state)
+        print(f"worktree: {path}")
+    if not with_base:
+        return
+    base_worktree = state.get("worktree_base")
+    if base_worktree and Path(base_worktree["path"]).is_dir():
+        print(f"base worktree: {base_worktree['path']} (exists)")
+        return
+    path = add_detached_worktree(work, root, state["base"], "hey-review-my-code-base-")
+    state["worktree_base"] = {"path": str(path), "commit": state["base"]}
+    save_state(work, state)
+    print(f"base worktree: {path}")
+
+
 def run_worktree(arguments):
     work = find_work(arguments)
     state = load_state(work)
     root = require_git_state(state)
     worktree = state["worktree"]
+    if arguments.base and arguments.action != "create":
+        raise ReviewError("--base goes with worktree create only")
     if arguments.action == "create":
-        if worktree and Path(worktree["path"]).is_dir():
-            print(f"worktree: {worktree['path']} (exists)")
-            return
-        baseline = state["head"] if state["mode"] == "mr" else create_snapshot_commit(root)
-        path = Path(tempfile.mkdtemp(prefix="hey-review-my-code-worktree-"))
-        run_git_without_hooks(work, root, "worktree", "add", "--quiet", "--detach", str(path), baseline)
-        state["worktree"] = {"path": str(path), "baseline": baseline}
-        save_state(work, state)
-        print(f"worktree: {path}")
+        create_worktrees(work, state, root, arguments.base)
         return
     if not worktree:
         raise ReviewError("no worktree; run worktree create")
@@ -870,8 +950,12 @@ def run_worktree(arguments):
         return
     remove_worktree(root, worktree)
     state["worktree"] = None
+    base_worktree = state.get("worktree_base")
+    if base_worktree:
+        remove_worktree(root, base_worktree)
+        state["worktree_base"] = None
     save_state(work, state)
-    print("worktree removed")
+    print("worktree removed" + (", base worktree removed" if base_worktree else ""))
 
 
 def sort_finding_ids(ids):
@@ -1261,20 +1345,24 @@ def run_test_map(arguments):
     print_test_map(state["test_map"])
 
 
-def list_added_lines(diff):
-    """Yields (line number, text) of the added lines of a one-file diff made with -U0."""
+def list_diff_lines(diff, sign):
+    """Yields (line number, text) of the added ("+") or deleted ("-") lines of a one-file diff made with -U0.
+
+    Added lines carry their head line number, deleted lines their base line number.
+    """
+    side = 2 if sign == "+" else 1
     line_number = None
     for line in diff.decode("utf-8", "replace").split("\n"):
         header = HUNK_HEADER.match(line)
         if header:
-            line_number = int(header.group(1))
-        elif line_number is not None and line.startswith("+"):
+            line_number = int(header.group(side))
+        elif line_number is not None and line.startswith(sign):
             yield line_number, line[1:]
             line_number += 1
 
 
-def find_added_names(state):
-    """Returns {name: ["path:line", ...]} of the identifiers on added lines of source and test files."""
+def find_changed_names(state, sign):
+    """Returns {name: ["path:line", ...]} of the identifiers on added ("+") or deleted ("-") lines of grouped files."""
     root = Path(state["root"])
     names = {}
     index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
@@ -1283,7 +1371,7 @@ def find_added_names(state):
             if entry["class"] not in GROUPED_CLASSES or entry["binary"]:
                 continue
             diff = read_file_diff(root, state["mode"], state["base"], state["head"], entry["path"], env, "-U0")
-            for line_number, text in list_added_lines(diff):
+            for line_number, text in list_diff_lines(diff, sign):
                 for match in IDENTIFIER.finditer(text):
                     names.setdefault(match.group(), []).append(f"{entry['path']}:{line_number}")
     return names
@@ -1305,13 +1393,477 @@ def run_new_names(arguments):
     state = load_state(find_work(arguments))
     if state["mode"] == "whole":
         raise ReviewError("a whole review has no base; every name in the target is new")
-    names = find_added_names(state)
+    names = find_changed_names(state, "+")
     known = find_base_names(state, names) if names else set()
     new_names = {name: places for name, places in names.items() if name not in known}
     print(f"new names: {len(new_names)} of {len(names)} names on added lines")
     for name, places in new_names.items():
-        more = f" (+{len(places) - 1} more)" if len(places) > 1 else ""
-        print(f"  {name}  {places[0]}{more}")
+        print(f"  {name}  {format_places(places)}")
+
+
+def format_places(places):
+    more = f" (+{len(places) - 1} more)" if len(places) > 1 else ""
+    return places[0] + more
+
+
+def find_head_name_places(state, names):
+    """Returns {name: ["path:line", ...]} of the whole-word occurrences of the names in the reviewed head."""
+    root = Path(state["root"])
+    patterns = "".join(f"{name}\n" for name in names).encode("utf-8")
+    arguments = ["grep", "-o", "-n", "--null", "-w", "-F", "-I", "-f", "-"]
+    index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
+    with index as env:
+        if state["mode"] == "diff":
+            result = run_git(root, *arguments, "--cached", env=env, check=False, input_bytes=patterns)
+        else:
+            result = run_git(root, *arguments, state["head"], check=False, input_bytes=patterns)
+    if result.returncode > 1:
+        raise ReviewError(f"git grep failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+    places = {}
+    for line in result.stdout.decode("utf-8", "replace").split("\n"):
+        parts = line.split("\0", 2)
+        if len(parts) == 3:
+            path = parts[0].removeprefix(f"{state['head']}:")
+            places.setdefault(parts[2], []).append(f"{path}:{parts[1]}")
+    return places
+
+
+def run_removed_names(arguments):
+    state = load_state(find_work(arguments))
+    if state["mode"] == "whole":
+        raise ReviewError("a whole review has no base; no name is removed")
+    names = find_changed_names(state, "-")
+    head_places = find_head_name_places(state, names) if names else {}
+    removed = {}
+    for name, places in names.items():
+        classes = {}
+        for place in head_places.get(name, []):
+            path = place.rsplit(":", 1)[0]
+            classes.setdefault(classify_file(path, False, set()), []).append(place)
+        if not classes.keys() & GROUPED_CLASSES:
+            removed[name] = (places, classes.get("docs", []) + classes.get("data", []))
+    print(f"removed names: {len(removed)} of {len(names)} names on deleted lines")
+    for name, (places, references) in removed.items():
+        still_named = f"  still in docs or data: {format_places(references)}" if references else ""
+        print(f"  {name}  {format_places(places)}{still_named}")
+
+
+def get_folder(path):
+    return posixpath.dirname(path) or "."
+
+
+def mark_external(name):
+    return f"{name} (external)"
+
+
+def is_external(module):
+    return module.endswith(" (external)")
+
+
+def is_path_suffix(path, tail):
+    return path == tail or path.endswith("/" + tail)
+
+
+def group_by_lowercase_name(paths):
+    groups = {}
+    for path in sorted(paths):
+        groups.setdefault(posixpath.basename(path).lower(), []).append(path)
+    return groups
+
+
+class DependencyLayout:
+    """Files, folders and declared namespaces of one tree, used to map a dependency target to its module folder."""
+
+    def __init__(self, paths, declarations):
+        self.files = set(paths)
+        self.folders = {"."}
+        for path in self.files:
+            folder = get_folder(path)
+            while folder not in self.folders:
+                self.folders.add(folder)
+                folder = get_folder(folder)
+        self.files_by_name = group_by_lowercase_name(self.files)
+        self.folders_by_name = group_by_lowercase_name(self.folders - {"."})
+        self.namespace_folders = {}
+        self.go_modules = {}
+        for (kind, name, folder), _count in collections.Counter(sorted(declarations)).most_common():
+            owners = self.go_modules if kind == "go" else self.namespace_folders
+            owners.setdefault(name, folder)
+
+    def find_exact(self, path):
+        path = posixpath.normpath(path)
+        if path == ".." or path.startswith("../"):
+            return None
+        for extension in RESOLVED_EXTENSIONS:
+            if path + extension in self.files:
+                return get_folder(path + extension)
+        return path if path in self.folders else None
+
+    def find_by_suffix(self, path):
+        tail = posixpath.normpath(re.sub(r"^(\.\.?/)+", "", path)).lower()
+        name = posixpath.basename(tail)
+        for extension in RESOLVED_EXTENSIONS:
+            for candidate in self.files_by_name.get(name + extension, []):
+                if is_path_suffix(candidate.lower(), tail + extension):
+                    return get_folder(candidate)
+        for candidate in self.folders_by_name.get(name, []):
+            if is_path_suffix(candidate.lower(), tail):
+                return candidate
+        return None
+
+    def find_nearest_folder(self, path):
+        path = posixpath.normpath(path)
+        while path not in self.folders:
+            path = get_folder(path)
+        return path
+
+
+def find_longest_prefix(segments, find):
+    """Returns the module of the longest leading run of segments that find resolves, or None."""
+    for count in range(len(segments), 0, -1):
+        module = find("/".join(segments[:count]))
+        if module:
+            return module
+    return None
+
+
+def find_crate_source(layout, folder):
+    crate = folder
+    while crate != "." and posixpath.join(crate, "Cargo.toml") not in layout.files:
+        crate = get_folder(crate)
+    source = posixpath.normpath(posixpath.join(crate, "src"))
+    return source if source in layout.folders else crate
+
+
+def resolve_rust_target(layout, target, source_path):
+    segments = [segment for segment in target.split("::") if segment]
+    folder = get_folder(source_path)
+    if segments[0] == "crate":
+        start = find_crate_source(layout, folder)
+    elif segments[0] in ("self", "super"):
+        stem = posixpath.splitext(posixpath.basename(source_path))[0]
+        own = folder if stem in ("mod", "lib", "main") else posixpath.join(folder, stem)
+        start = own if segments[0] == "self" else get_folder(own)
+    else:
+        return mark_external(segments[0])
+    module = find_longest_prefix(segments[1:], lambda part: layout.find_exact(posixpath.join(start, part)))
+    return module or layout.find_nearest_folder(start)
+
+
+def resolve_python_target(layout, target, source_path):
+    rest = target.lstrip(".")
+    dots = len(target) - len(rest)
+    segments = [segment for segment in rest.split(".") if segment]
+    if not dots:
+        found = find_longest_prefix(segments, lambda part: layout.find_exact(part) or layout.find_by_suffix(part))
+        return found or mark_external(segments[0])
+    start = get_folder(source_path)
+    for _level in range(dots - 1):
+        start = get_folder(start)
+    module = find_longest_prefix(segments, lambda part: layout.find_exact(posixpath.join(start, part)))
+    return module or start
+
+
+def resolve_go_target(layout, target):
+    for module_path, folder in sorted(layout.go_modules.items(), key=lambda item: -len(item[0])):
+        if target == module_path or target.startswith(module_path + "/"):
+            return posixpath.normpath(posixpath.join(folder, target[len(module_path):].lstrip("/")))
+    return mark_external(target)
+
+
+def resolve_dependency(layout, rule, target, source_path):
+    """Returns the module of a dependency target: a folder of the tree, or "<name> (external)"."""
+    folder = get_folder(source_path)
+    if rule.kind == "namespace":
+        segments = [segment for segment in target.split(rule.option) if segment]
+        for count in range(len(segments), 0, -1):
+            module = layout.namespace_folders.get(".".join(segments[:count]))
+            if module:
+                return module
+        return mark_external(rule.option.join(segments))
+    if rule.kind == "path":
+        target = target.lstrip("/")
+        found = layout.find_exact(posixpath.join(folder, target)) or layout.find_exact(target)
+        return found or layout.find_by_suffix(target) or mark_external(target)
+    if rule.kind == "loader":
+        prefix, suffix = rule.option
+        return layout.find_by_suffix(prefix + target + suffix) or mark_external(target)
+    if rule.kind == "script":
+        if target.startswith("."):
+            return layout.find_exact(posixpath.join(folder, target)) or mark_external(target)
+        parts = target.split("/")
+        return mark_external("/".join(parts[:2]) if target.startswith("@") else parts[0])
+    if rule.kind == "python":
+        return resolve_python_target(layout, target, source_path)
+    if rule.kind == "go":
+        return resolve_go_target(layout, target)
+    return resolve_rust_target(layout, target, source_path)
+
+
+def has_dependency_rules(path):
+    name = posixpath.basename(path)
+    return any(name.endswith(rule.suffixes) for rule in DEPENDENCY_RULES + DECLARATION_RULES)
+
+
+def read_declarations(path, text):
+    name = posixpath.basename(path)
+    for rule in DECLARATION_RULES:
+        match = rule.pattern.match(text) if name.endswith(rule.suffixes) else None
+        if not match:
+            continue
+        if rule.separator is None:
+            yield "go", match.group(1), get_folder(path)
+        else:
+            yield "namespace", match.group(1).replace(rule.separator, ".").strip("."), get_folder(path)
+
+
+def read_dependency_targets(path, text):
+    name = posixpath.basename(path)
+    for rule in DEPENDENCY_RULES:
+        if not name.endswith(rule.suffixes):
+            continue
+        for match in rule.pattern.finditer(text):
+            for target in match.group(1).split(","):
+                if target.strip():
+                    yield rule, target.strip()
+
+
+def build_dependency_layout(paths, lines):
+    declarations = [found for path, _number, text in lines for found in read_declarations(path, text)]
+    return DependencyLayout(paths, declarations)
+
+
+def collect_dependency_edges(layout, lines):
+    """Returns {(source module, target module): ["path:line", ...]} and the count of lines inside one module."""
+    edges = {}
+    inside = 0
+    for path, line_number, text in lines:
+        source = get_folder(path)
+        for rule, target in read_dependency_targets(path, text):
+            module = resolve_dependency(layout, rule, target, path)
+            if module == source:
+                inside += 1
+            else:
+                edges.setdefault((source, module), []).append(f"{path}:{line_number}")
+    return edges, inside
+
+
+def count_dependency_edges(edges):
+    return collections.Counter({edge: len(places) for edge, places in edges.items()})
+
+
+def read_base_dependency_lines(root, commit):
+    """Returns every file path of the commit tree and the (path, line, text) lines that may hold a dependency."""
+    listing = run_git(root, "ls-tree", "-r", "-z", "--name-only", commit).stdout.decode("utf-8", "replace")
+    suffixes = sorted({suffix for rule in DEPENDENCY_RULES + DECLARATION_RULES for suffix in rule.suffixes})
+    result = run_git(
+        root, "grep", "-I", "-n", "--null", "-E", "-e", DEPENDENCY_LINE_FILTER, commit, "--",
+        *(f"*{suffix}" for suffix in suffixes), check=False,
+    )
+    if result.returncode > 1:
+        raise ReviewError(f"git grep failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+    lines = []
+    for line in result.stdout.decode("utf-8", "replace").split("\n"):
+        parts = line.split("\0", 2)
+        if len(parts) == 3:
+            lines.append((parts[0].removeprefix(f"{commit}:"), int(parts[1]), parts[2]))
+    return [path for path in listing.split("\0") if path], lines
+
+
+def read_changed_dependency_lines(state, paths):
+    """Returns the added and the deleted (path, line, text) lines of the given changed files."""
+    root = Path(state["root"])
+    added, deleted = [], []
+    index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
+    with index as env:
+        for path in paths:
+            diff = read_file_diff(root, state["mode"], state["base"], state["head"], path, env, "-U0")
+            added.extend((path, number, text) for number, text in list_diff_lines(diff, "+"))
+            deleted.extend((path, number, text) for number, text in list_diff_lines(diff, "-"))
+    return added, deleted
+
+
+def read_whole_dependency_lines(root, entries):
+    lines = []
+    for entry in entries:
+        if entry["binary"] or not has_dependency_rules(entry["path"]):
+            continue
+        text = (root / entry["path"]).read_text(encoding="utf-8", errors="replace")
+        lines.extend((entry["path"], number, line) for number, line in enumerate(text.split("\n"), 1))
+    return lines
+
+
+def compute_instability(counts):
+    """Returns {module: outgoing / (incoming + outgoing)} over the distinct module edges inside the tree."""
+    outgoing = collections.defaultdict(set)
+    incoming = collections.defaultdict(set)
+    for (source, target), count in counts.items():
+        if count > 0 and not is_external(target):
+            outgoing[source].add(target)
+            incoming[target].add(source)
+    modules = set(outgoing) | set(incoming)
+    return {module: len(outgoing[module]) / (len(incoming[module]) + len(outgoing[module])) for module in modules}
+
+
+def find_module_path(following, start, goal):
+    """Returns the modules of a shortest path from start to goal, both included, or None."""
+    previous = {start: None}
+    queue = collections.deque([start])
+    while queue:
+        module = queue.popleft()
+        if module == goal:
+            path = []
+            while module is not None:
+                path.append(module)
+                module = previous[module]
+            return path[::-1]
+        for target in sorted(following.get(module, ())):
+            if target not in previous:
+                previous[target] = module
+                queue.append(target)
+    return None
+
+
+def find_module_cycles(edges, base_counts, head_counts):
+    """Returns the cycles through the listed edges that the base did not have, each as a closed module list."""
+    following = collections.defaultdict(set)
+    for (source, target), count in head_counts.items():
+        if count > 0 and not is_external(target):
+            following[source].add(target)
+    cycles = {}
+    for source, target in edges:
+        if is_external(target) or base_counts[(source, target)]:
+            continue
+        path = find_module_path(following, target, source)
+        if path:
+            cycles.setdefault(frozenset(path), [source, *path])
+    return list(cycles.values())
+
+
+def print_dependency_edges(edges, counts, instability, label):
+    def format_instability(module):
+        value = instability.get(module)
+        return "-" if value is None else f"{value:.2f}"
+
+    for (source, target), places in edges.items():
+        text = f"{label}: {counts[(source, target)]} forward"
+        if not is_external(target):
+            text += (f", {counts[(target, source)]} back; "
+                     f"I {format_instability(source)} -> {format_instability(target)}")
+        print(f"  {source} -> {target}  {text}  {format_places(places)}")
+
+
+DependencyScan = collections.namedtuple("DependencyScan", "edges inside counts base_counts head_counts")
+
+
+def scan_whole_dependencies(root, state, grouped_paths):
+    """Lists the dependency lines of the grouped files, counted against every file of the review."""
+    lines = read_whole_dependency_lines(root, state["files"])
+    layout = build_dependency_layout([entry["path"] for entry in state["files"]], lines)
+    counts = count_dependency_edges(collect_dependency_edges(layout, lines)[0])
+    edges, inside = collect_dependency_edges(layout, [line for line in lines if line[0] in grouped_paths])
+    return DependencyScan(edges, inside, counts, collections.Counter(), counts)
+
+
+def scan_new_dependencies(root, state, grouped_paths):
+    """Lists the dependency lines the change adds to the grouped files, counted against the base tree."""
+    base_paths, base_lines = read_base_dependency_lines(root, state["base"])
+    added, deleted = read_changed_dependency_lines(state, grouped_paths)
+    changed_paths = [entry["path"] for entry in state["files"]]
+    layout = build_dependency_layout(base_paths + changed_paths, base_lines + added)
+    base_counts = count_dependency_edges(collect_dependency_edges(layout, base_lines)[0])
+    edges, inside = collect_dependency_edges(layout, added)
+    deleted_counts = count_dependency_edges(collect_dependency_edges(layout, deleted)[0])
+    head_counts = base_counts + count_dependency_edges(edges) - deleted_counts
+    return DependencyScan(edges, inside, base_counts, base_counts, head_counts)
+
+
+def run_new_imports(arguments):
+    state = load_state(find_work(arguments))
+    root = Path(state["root"])
+    grouped_paths = [
+        entry["path"] for entry in state["files"] if entry["class"] in GROUPED_CLASSES and not entry["binary"]
+    ]
+    is_whole = state["mode"] == "whole"
+    if is_whole:
+        scan = scan_whole_dependencies(root, state, set(grouped_paths))
+    else:
+        scan = scan_new_dependencies(root, state, grouped_paths)
+    scope = "" if is_whole else "new "
+    dependency_count = scan.inside + sum(len(places) for places in scan.edges.values())
+    print(f"{scope}dependencies: {dependency_count} ({scan.inside} inside one module, not listed), "
+          f"in {len(scan.edges)} module edges")
+    print_dependency_edges(scan.edges, scan.counts, compute_instability(scan.counts), "lines" if is_whole else "base")
+    cycles = find_module_cycles(scan.edges, scan.base_counts, scan.head_counts)
+    print(f"{scope}module cycles: {len(cycles)}")
+    for cycle in cycles:
+        print("  " + " -> ".join(cycle))
+
+
+def read_commit_file_lists(root, commit, since):
+    """Returns the changed paths of each non-merge commit reachable from commit since the given date."""
+    output = run_git(
+        root, "log", "-z", "--no-merges", "--no-renames", "--name-only", "--format=%x01", f"--since={since}",
+        commit,
+    ).stdout.decode("utf-8", "replace")
+    commits = []
+    for token in output.split("\0"):
+        token = token.strip("\n")
+        if token == "\x01":
+            commits.append([])
+        elif token and commits:
+            commits[-1].append(token)
+    return commits
+
+
+def find_co_change_partners(commits, targets, existing_paths):
+    """Returns (target, partner, shared commits, degree percent) for partners above the co-change thresholds.
+
+    Degree is shared commits over the average commit count of both files; commits of more than
+    CO_CHANGE_MAX_FILES files are left out.
+    """
+    revisions = collections.Counter()
+    shared = collections.defaultdict(collections.Counter)
+    target_set = set(targets)
+    for files in commits:
+        if len(files) > CO_CHANGE_MAX_FILES:
+            continue
+        revisions.update(files)
+        for target in target_set.intersection(files):
+            shared[target].update(path for path in files if path != target)
+    partners = []
+    for target in targets:
+        for partner, count in shared[target].most_common():
+            if count < CO_CHANGE_MIN_SHARED:
+                break
+            degree = count * 200 / (revisions[target] + revisions[partner])
+            if degree >= CO_CHANGE_MIN_DEGREE and partner in existing_paths:
+                partners.append((target, partner, count, degree))
+    return partners
+
+
+def run_co_change(arguments):
+    state = load_state(find_work(arguments))
+    root = require_git_state(state)
+    commit = state["base"] or state["head"]
+    if commit is None:
+        raise ReviewError("co-change needs a commit history")
+    is_whole = state["mode"] == "whole"
+    if is_whole:
+        targets = [entry["path"] for entry in state["files"] if entry["class"] in GROUPED_CLASSES]
+    else:
+        targets = [entry["path"] for entry in state["files"]]
+    commits = read_commit_file_lists(root, commit, arguments.since)
+    listing = run_git(root, "ls-tree", "-r", "-z", "--name-only", commit).stdout.decode("utf-8", "replace")
+    partners = find_co_change_partners(commits, targets, set(listing.split("\0")))
+    used = sum(1 for files in commits if len(files) <= CO_CHANGE_MAX_FILES)
+    with_partners = len({target for target, _partner, _count, _degree in partners})
+    print(f"co-change partners: {len(partners)} for {with_partners} of {len(targets)} files; "
+          f"{used} of {len(commits)} commits since {arguments.since} used")
+    changed = {entry["path"] for entry in state["files"]}
+    for target, partner, count, degree in partners:
+        mark = "" if is_whole else ("  touched" if partner in changed else "  untouched")
+        print(f"  {target} -> {partner}  shared {count}, degree {degree:.0f} %{mark}")
 
 
 def build_parser():
@@ -1350,9 +1902,13 @@ def build_parser():
     artifact.add_argument("version")
     artifact.set_defaults(handler=run_artifact)
 
-    worktree = commands.add_parser("worktree", help="manage the snapshot worktree")
+    worktree = commands.add_parser("worktree", help="manage the snapshot worktree and the base worktree")
     worktree.add_argument("action", choices=["create", "reset", "link", "remove"])
     worktree.add_argument("paths", nargs="*", help="link: repo-relative paths to symlink from the user's repo")
+    worktree.add_argument(
+        "--base", action="store_true",
+        help="create: also a worktree at the base commit, for checks on both sides; remove clears both",
+    )
     worktree.set_defaults(handler=run_worktree)
 
     patch = commands.add_parser("patch", help="save the worktree changes as a fix patch")
@@ -1376,6 +1932,17 @@ def build_parser():
     commands.add_parser(
         "new-names", help="list identifiers on added lines that the base tree does not contain",
     ).set_defaults(handler=run_new_names)
+    commands.add_parser(
+        "new-imports", help="list dependency lines the change adds, with module edge counts and new cycles",
+    ).set_defaults(handler=run_new_imports)
+    commands.add_parser(
+        "removed-names", help="list identifiers on deleted lines that the head code no longer contains",
+    ).set_defaults(handler=run_removed_names)
+    co_change = commands.add_parser(
+        "co-change", help="list files that changed together with each changed file in the history",
+    )
+    co_change.add_argument("--since", default="2 years ago", help="history window (default: 2 years ago)")
+    co_change.set_defaults(handler=run_co_change)
     return parser
 
 
