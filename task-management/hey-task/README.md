@@ -9,11 +9,10 @@ requires: python3, git
 
 ## What it does
 
-Keeps the state of a task in `<repository>/.claude/tasks/<slug>/`: `PLAN.md` (goal, scope, done-when, decisions,
-phases with steps and checks), `STATUS.md` (where the task stands), `LOG.md` (one line per step) and notes files.
-Phases have a kind (research, design, build, review) and an autonomy level, so Claude knows when to run on and when
-to stop for approval. `taskview.py` prints only the parts a step needs, so a new session starts without reading
-whole files.
+Keeps a large task on track across sessions. The task lives in `<repository>/.claude/tasks/<slug>/`: a plan with
+goal, scope, decisions and phases, a status file that says where the task stands, a log and notes. Each phase sets
+when Claude runs on and when it stops for your approval. Ideas and remarks that come up during the work go to the
+plan's inbox; Claude sorts them in at each step end without breaking off the current step.
 
 The plugin `hey-task-plugin` adds the active task's `STATUS.md` to the context at every session start, clear and
 compaction, and the command `/hey-task-new-session`.
@@ -32,8 +31,7 @@ Once per repository, add `.claude/tasks/` to its `.gitignore` or `.git/info/excl
 | `/hey-task-list` | lists the tasks of the repository |
 | `/hey-task-help` | shows all commands, plain phrases and examples |
 
-Plain requests such as "save progress", "where were we" or "add to plan: ..." work too. Full reference:
-`/hey-task-help`.
+Plain requests such as "save progress", "where were we" or "add to plan: ..." work too.
 
 ## Install notes
 
