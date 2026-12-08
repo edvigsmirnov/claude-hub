@@ -281,7 +281,7 @@ class ReviewScriptTest(unittest.TestCase):
         body = "".join(f"    value_{index} = {index}\n" for index in range(200))
         self.write("src/long.py", f"def first():\n{body}    return 1\n\n\ndef second():\n{body}    return 2\n")
         self.commit("add long")
-        self.write("src/long.py", f"def first():\n{body}    return 1\n\n\ndef second():\n{body}    return 9\n")
+        self.write("src/long.py", f"def first():\n{body}    return 1\n\n\ndef second():\n{body}    return 10\n")
         _work, state = self.init_review("--path", "src/long.py", "--base", "HEAD")
         tokens = {entry["path"]: entry["tokens"] for entry in state["files"]}
         self.assertGreater(tokens["src/long.py"], len(body) // 4)
