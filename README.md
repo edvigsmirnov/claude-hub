@@ -10,7 +10,7 @@ ones.
 2. Ask Claude to install an item by its folder path: "install `<category>/<item>`".
 
 Each item's README says what it does, what it needs and how to use it. After a pull, ask "update `<item path>`"
-to get the new version; your own changes to an installed item are kept. Ask "remove `<item path>`" to take it out.
+to get the new version; Claude lists your own changes to the installed copy before it replaces them. Ask "remove `<item path>`" to take it out.
 An item installed into a project loads only after you trust that project folder in Claude Code.
 
 ## Layout
