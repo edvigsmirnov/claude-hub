@@ -33,7 +33,7 @@ State for a task lives in `<repository>/.claude/tasks/<slug>/`, git-ignored:
 | `NOTES.md` | task-wide findings, measurements with their command, rejected options | read by section; at most 60 KB |
 | `notes/<id>.md` | one file per step (`notes/4.13.md`) and per phase (`notes/4.md`): step findings and research, step-level decisions, plan text of a closed phase | read by section; at most 60 KB a file |
 
-Templates: `templates/`.
+Templates: `templates/`. Template headings, header lines (`Updated:`, `State:`, `Autonomy:`, `Commit:`, `Sync:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
 
 **Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repository (or with `--dir`); it resolves the task folder like the hook.
 
