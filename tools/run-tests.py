@@ -17,11 +17,16 @@ def find_test_folders():
 
 
 def main():
+    failed = []
     for folder in find_test_folders():
-        print(f"== {folder.relative_to(ROOT).as_posix()}", flush=True)
+        name = folder.relative_to(ROOT).as_posix()
+        print(f"== {name}", flush=True)
         result = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(folder)])
         if result.returncode != 0:
-            return result.returncode
+            failed.append(name)
+    if failed:
+        print("failed suites: " + ", ".join(failed))
+        return 1
     return 0
 
 

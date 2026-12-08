@@ -35,17 +35,17 @@ Item folder:
 
 Each folder under `skills/` and `plugins/` installs as `<claude dir>/skills/<name>/`. `<claude dir>` is
 `~/.claude` (or `$CLAUDE_CONFIG_DIR`) for `scope: user`, and the project's `.claude/` for `scope: project`. A
-plugin folder under `~/.claude/skills/` loads as a skills-directory plugin, listed by `/plugin` as
-`<name>@skills-dir` ([Claude Code docs](https://code.claude.com/docs/en/plugins/publish.md)).
+plugin folder under `<claude dir>/skills/` loads as a skills-directory plugin, listed by `/plugin` as
+`<name>@skills-dir` ([Claude Code docs](https://code.claude.com/docs/en/plugins/publish.md)); in a project's
+`.claude/skills/` it loads only after the project folder is trusted.
 
 ## Rules
 
 - Names: lowercase words joined by hyphens, full words, "repository" never "repo". Skill and plugin folder names
   are unique across the hub and equal the `name` in their `SKILL.md` or `plugin.json`.
 - Item README: frontmatter `name` (the folder name), `description` (one line) and `author`; `repositories` for
-  items under `projects/`; optional `requires` and `scope` (`user` by default, or `project`; an item with a plugin is
-  `user`). Body headings `## What it does` and `## How to use`, optional `## Install notes`. Template:
-  `tools/templates/README.md`.
+  items under `projects/`; optional `requires` and `scope` (`user` by default, or `project`). Body headings
+  `## What it does` and `## How to use`, optional `## Install notes`. Template: `tools/templates/README.md`.
 - Python scripts and tests use the standard library only (Python 3.10 or later). Tests are `unittest` suites in a
   `tests/` folder inside the part they test.
 - No personal paths, preferences or reply styles in item files. Examples use placeholders (`PROJ-101`,

@@ -46,9 +46,9 @@ BREAK_CASES = {
     "word repo": (4, lambda root: rename_item(root, "repo-tools")),
     "item entry": (5, lambda root: write(root, f"{ITEM}/scripts/tool.sh", "true")),
     "author missing": (6, lambda root: replace(root, f"{ITEM}/README.md", "author: Sample Author\n", "")),
-    "project scope with plugin": (
+    "scope value": (
         6,
-        lambda root: replace(root, f"{ITEM}/README.md", "requires: python3", "requires: python3\nscope: project"),
+        lambda root: replace(root, f"{ITEM}/README.md", "requires: python3", "requires: python3\nscope: global"),
     ),
     "skill name": (7, lambda root: replace(root, f"{SKILL}/SKILL.md", "name: sample-skill", "name: other")),
     "duplicate part name": (
@@ -77,6 +77,11 @@ class CheckStructureTest(unittest.TestCase):
         self.temporary.cleanup()
 
     def test_valid_fixture_passes(self):
+        self.assertEqual(check_structure.check(self.root), [])
+
+    def test_project_scope_item_with_plugin_passes(self):
+        replace(self.root, f"{ITEM}/README.md", "requires: python3", "requires: python3\nscope: project")
+        self.assertTrue((self.root / ITEM / "plugins").is_dir())
         self.assertEqual(check_structure.check(self.root), [])
 
     def test_hub_passes(self):

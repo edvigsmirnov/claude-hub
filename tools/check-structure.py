@@ -102,7 +102,7 @@ class Checker:
                 self.report(entry, 5, "item folder holds only README.md, skills/ and plugins/")
         skills = self.list_parts(folder / "skills")
         plugins = self.list_parts(folder / "plugins")
-        self.check_item_readme(folder, has_plugin=bool(plugins))
+        self.check_item_readme(folder)
         self.items.append(folder)
         for skill in skills:
             self.check_part_name(skill)
@@ -125,7 +125,7 @@ class Checker:
                 self.report(entry, 5, f"{folder.name}/ holds only folders")
         return parts
 
-    def check_item_readme(self, folder, has_plugin):
+    def check_item_readme(self, folder):
         readme = folder / "README.md"
         if not readme.is_file():
             self.report(folder, 6, "README.md is missing")
@@ -144,8 +144,6 @@ class Checker:
         scope = header.get("scope")
         if scope is not None and scope not in SCOPES:
             self.report(readme, 6, "scope must be user or project")
-        if scope == "project" and has_plugin:
-            self.report(readme, 6, "an item with a plugin installs at user scope")
         lines = text.splitlines()
         for heading in REQUIRED_HEADINGS:
             if heading not in lines:
