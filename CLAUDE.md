@@ -67,6 +67,10 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
 - The root README describes the shared repository for everyone who uses or adds to it; it names no particular item
   and no personal tools.
 - Audience and style guidance for the model goes in an item's skill or action files, never in its README.
+- Scratch installs that test an item (`HOME` or `CLAUDE_CONFIG_DIR` pointed at a probe folder) live under
+  `~/.cache/claude-hub/`: Claude Code loads no rules or `CLAUDE.md` from a folder inside a session scratchpad
+  (`claude/s/<digits>/scratchpad`). A probe project's plugins load only after its trust dialog, whose default
+  answer is "No, exit".
 - Commit messages: one line, `<type>: <subject>`, types `dev`, `feat`, `fix`, `misc`.
 - One commit per plugin (`<item>/plugins/<name>/` and its README lines), one per item's skill changes, one for
   hub-level files (`CLAUDE.md`, `.gitignore`, `tools/`); a README with hunks of several kinds is split by hunk.
