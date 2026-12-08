@@ -18,7 +18,6 @@ Items sit in category folders by usage area:
 
 - `task-management`: work that spans sessions.
 - `code-review`: reviewing changes.
-- `code-quality`: guards on the code Claude writes.
 - `context-efficiency`: keeping the context small.
 - `toolset-improvement`: improving one's Claude Code setup and workflow.
 - `projects`: items for particular projects, in `projects/<repository-name>/<item>/` or `projects/shared/<item>/`.

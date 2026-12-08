@@ -13,7 +13,6 @@ from pathlib import Path
 CATEGORIES = (
     "task-management",
     "code-review",
-    "code-quality",
     "context-efficiency",
     "toolset-improvement",
     "projects",
