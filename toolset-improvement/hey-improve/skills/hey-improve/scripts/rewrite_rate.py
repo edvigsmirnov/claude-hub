@@ -10,9 +10,10 @@ import os
 import subprocess
 import sys
 
-from transcripts import get_projects_dir, has_rtk_hook
+from transcripts import get_projects_dir, get_since, has_rtk_hook
 
 MARK = "changed this call's input"
+DEFAULT_DAYS = 14
 
 
 def classify(command):
@@ -27,7 +28,7 @@ def main():
     if not has_rtk_hook():
         print("no rtk hook installed: skipped")
         return
-    since = sys.argv[1] if len(sys.argv) > 1 else "2026-12-01"
+    since = sys.argv[1] if len(sys.argv) > 1 else get_since(DEFAULT_DAYS)
     root = str(get_projects_dir())
     counts = collections.Counter()
     refused_kinds = collections.Counter()

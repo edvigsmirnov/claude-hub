@@ -7,6 +7,7 @@ import json
 import sys
 
 from session_stats import get_context
+from transcripts import read_records
 
 LARGE_TEXT = 3000
 
@@ -21,8 +22,7 @@ def main():
     path = sys.argv[1]
     cap = int(sys.argv[2])
     calls = {}
-    for line in open(path, encoding="utf-8"):
-        record = json.loads(line)
+    for record in read_records(path):
         if record.get("type") == "assistant":
             context = get_context(record["message"].get("usage") or {})
             if context > cap:

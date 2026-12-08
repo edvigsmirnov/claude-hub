@@ -368,8 +368,9 @@ def collect_inventory(claude_dir=None, managed_dir=None, agents_dir=None):
     managed_files = [managed_dir / "managed-settings.json", *sorted(managed_dir.glob("managed-settings.d/*.json")),
                      claude_dir / "remote-settings.json"]
     for path in managed_files:
-        settings_items, enabled[("managed", None)] = list_settings_items(path, "managed")
+        settings_items, managed_enabled = list_settings_items(path, "managed")
         items += [item for item in settings_items if item["kind"] != "settings" or item["keys"]]
+        enabled[("managed", None)] = {**enabled.get(("managed", None), {}), **managed_enabled}
     items += list_server_items((read_json(managed_dir / "managed-mcp.json") or {}).get("mcpServers"),
                                managed_dir / "managed-mcp.json", "managed")
     items += list_instruction_files(managed_dir / "CLAUDE.md", "managed", seen)

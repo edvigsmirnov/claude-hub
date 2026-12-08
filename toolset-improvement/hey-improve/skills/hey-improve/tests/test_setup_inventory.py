@@ -83,7 +83,8 @@ class FixtureSetup:
             "parts": ["skills/hey-main", "plugins/hey-plugin", "hooks/hey-guard"]}})
 
     def write_managed(self):
-        write_json(self.managed / "managed-settings.json", {"permissions": {"deny": ["WebFetch"]}})
+        write_json(self.managed / "managed-settings.json", {"permissions": {"deny": ["WebFetch"]},
+                                                            "enabledPlugins": {"policy@market": True}})
         write_json(self.managed / "managed-mcp.json", {"mcpServers": {"company": {"type": "sse"}}})
         write(self.managed / "CLAUDE.md", "Company rules\n")
         write_json(self.claude / "remote-settings.json", {})
@@ -174,6 +175,7 @@ class InventoryTest(unittest.TestCase):
         helper = self.find("plugin", "helper@market")
         self.assertEqual((helper["layer"], helper["project"], helper["enabled"]), ("local", str(self.setup.project), True))
         self.assertFalse(self.find("plugin", "gone@market")["installed"])
+        self.assertFalse(self.find("plugin", "policy@market", layer="managed")["installed"])
         skills_plugin = self.find("plugin", "hey-plugin@skills-dir")
         self.assertEqual((skills_plugin["origin"], skills_plugin["modules"]), ("hub:projects/hey", 1))
 
