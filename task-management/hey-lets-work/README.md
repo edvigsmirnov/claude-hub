@@ -15,7 +15,7 @@ when Claude runs on and when it stops for your approval. Ideas and remarks that 
 plan's inbox; Claude sorts them in at each step end without breaking off the current step.
 
 The plugin `hey-lets-work-plugin` adds the active task's `STATUS.md` to the context at every session start, clear
-and compaction, and the command `/hey-lets-work-new-session`.
+and compaction, and the command `/hey-lets-work-fresh-session`.
 
 ## How to use
 

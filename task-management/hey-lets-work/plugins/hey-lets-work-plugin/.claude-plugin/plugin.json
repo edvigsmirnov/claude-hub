@@ -1,1 +1,1 @@
-{ "name": "hey-lets-work-plugin", "version": "1.0.0", "description": "Injects the active task's status at session start and adds /hey-lets-work-new-session" }
+{ "name": "hey-lets-work-plugin", "version": "1.0.0", "description": "Injects the active task's status at session start and adds /hey-lets-work-fresh-session" }

@@ -1,9 +1,9 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-const COMMAND_NAME = 'hey-lets-work-new-session'
+const COMMAND_NAME = 'hey-lets-work-fresh-session'
 const RETRY_DELAY_MS = 300
 const RETRY_COUNT = 20
-const FALLBACK_TEXT = `${COMMAND_NAME} failed; run /hey-lets-work-save, /clear and /hey-lets-work-continue by hand.`
+const FALLBACK_TEXT = `${COMMAND_NAME} failed; run /hey-lets-work-save, /clear and /hey-lets-work-pickup by hand.`
 
 type TaskState = { state: string; isStale: boolean }
 
