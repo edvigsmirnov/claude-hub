@@ -13,7 +13,8 @@ file and module counts most.
    never one word for two meanings.
 4. **Distinct**: names in one scope differ in meaning, not by a number or a letter (`data`, `data2`).
 5. **Readable**: whole words. Abbreviations only when widely known or already used across the repository; no
-   letters dropped inside a word.
+   letters dropped inside a word. No articles (`a`, `an`, `the`) in a name: `skipsLockedTier`, not
+   `skipsALockedTier`; words such as `its`, `that` and `every` are fine.
 6. **Role, not type**: the name says the role, not the type or an encoding (`userList` for a set, `strName`).
 7. **Units and bounds**: a quantity carries its unit when the type does not (`timeoutSeconds`, `sizeBytes`). A
    limit shows whether it is inclusive (`max`, `min`, `first`, `last`) or half-open (`begin`, `end`).
