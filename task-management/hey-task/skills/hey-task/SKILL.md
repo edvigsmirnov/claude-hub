@@ -23,7 +23,7 @@ The entry skills invoke this skill with an action as the first word of the argum
 
 ## Task files
 
-State for a task lives in `<repo>/.claude/tasks/<slug>/`, git-ignored:
+State for a task lives in `<repository>/.claude/tasks/<slug>/`, git-ignored:
 
 | File | Content | Rule |
 |---|---|---|
@@ -35,7 +35,7 @@ State for a task lives in `<repo>/.claude/tasks/<slug>/`, git-ignored:
 
 Templates: `templates/`.
 
-**Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repo (or with `--dir`); it resolves the task folder like the hook.
+**Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repository (or with `--dir`); it resolves the task folder like the hook.
 
 - `resume [--status]`: plan header, Verify, Decide by, Decisions (first lines only when over 3k characters), the current phase in full with the other phases as one line each, inbox, last log lines, and the notes index of the current phase.
 - `section <file> <heading text>`: each section of a task file whose heading contains the text, to the section end. `section <file> --outline` lists headings with line and size.
@@ -47,9 +47,9 @@ Read task files through the helper, not with `cat` or wide `sed` ranges.
 
 **Slug:** the git branch with `/` replaced by `-` when the task has its own branch. Otherwise (outside git, or several tasks on one long-lived branch such as `dev` or `main`) a short name, and `.claude/tasks/ACTIVE` holds it. The branch folder wins; `ACTIVE` is the fallback.
 
-**Project overrides:** read `.claude/workflow.md` first when it exists. It wins over this file for verify commands, halt rules, test policy and commit format. A repo with its own pipeline skill does not use this skill for that pipeline.
+**Project overrides:** read `.claude/workflow.md` first when it exists. It wins over this file for verify commands, halt rules, test policy and commit format. A repository with its own pipeline skill does not use this skill for that pipeline.
 
-**Task folder content:** task state and throwaway scratch only. Tools that outlive the task (probes, harnesses, check scripts) live in the repo: `tools/`, or `.claude/tools/` when untracked. Large captures go to `~/.cache/<repo>/` or are deleted at finish.
+**Task folder content:** task state and throwaway scratch only. Tools that outlive the task (probes, harnesses, check scripts) live in the repository: `tools/`, or `.claude/tools/` when untracked. Large captures go to `~/.cache/<repository>/` or are deleted at finish.
 
 **Long projects:** a project without an end (a game, a port) keeps one index task whose `PLAN.md` lists each phase in one line; its title ends with `(index)`. A phase that needs more than one session becomes its own task through `/hey-task-start`, and finishes on its own; its `Ticket:` line names the index task and phase, for example `none (index phase 7)`.
 
@@ -57,10 +57,10 @@ Read task files through the helper, not with `cat` or wide `sed` ranges.
 
 Every phase in `PLAN.md` names its kind:
 
-- **research**: read the code, look up how the problem is normally solved (engine and framework docs, papers, well-known implementations, the repo's own patterns), compare, and write the chosen approach with its references to the phase notes (`notes/<phase>.md`). Read a large file by its outline first (with the `ast-grep-outline` skill when installed), then only the line ranges the question needs. No source edits, no symptom probes.
+- **research**: read the code, look up how the problem is normally solved (engine and framework docs, papers, well-known implementations, the repository's own patterns), compare, and write the chosen approach with its references to the phase notes (`notes/<phase>.md`). Read a large file by its outline first (with the `ast-grep-outline` skill when installed), then only the line ranges the question needs. No source edits, no symptom probes.
 - **design**: turn the research into the structure of the change (files, types, data flow) and end with the steps of the build phase.
 - **build**: change the code. A build phase that adds a feature or reworks a system follows an approved research phase, or starts with a research step.
-- **review**: check the work against Done when, run the `hey-review-my-code` skill and the repo's lint. It reruns no check that already passed on the same code. Every plan keeps its review phase; skipping it marks the phase `[-]` with the user's reason.
+- **review**: check the work against Done when, run the `hey-review-my-code` skill and the repository's lint. It reruns no check that already passed on the same code. Every plan keeps its review phase; skipping it marks the phase `[-]` with the user's reason.
 
 **Planning gate:** when a phase starts and `PLAN.md` does not split it into steps, each with its own check and small enough for one session, write those steps into the plan, report them and stop with no code. The report ends with one line on how the steps will run under the plan's autonomy, for example "Runs halt-per-phase: 6.1–6.8 without stops; say 'per step' to change." The user approves them and may change the run mode in the reply.
 
@@ -71,7 +71,7 @@ Every phase in `PLAN.md` names its kind:
 ## Plan header
 
 - `Autonomy:` per phase kind, for example `research, design: run-to-done; build: halt-per-step`. Values: `plan-only`, `halt-per-step`, `halt-per-phase`, `run-to-done`. A halt ends the step or phase with its check, report and save. `/hey-task` then starts the next one directly: never ask for a "go".
-- `Commit:` `at step end` (after the check passes, in the repo's format) or `on request`. `Push:` `yes` or `no`.
+- `Commit:` `at step end` (after the check passes, in the repository's format) or `on request`. `Push:` `yes` or `no`.
 - `Sync:` `at step end` (default) or `on request`; sync means § Save.
 
 ## Decide by

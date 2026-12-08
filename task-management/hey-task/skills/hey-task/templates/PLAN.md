@@ -44,4 +44,4 @@ Sync: <at step end | on request>
 
 ## Inbox
 
-<!-- YYYY-MM-DD <note, play report or idea>; sorted into phases at the next phase planning -->
+<!-- YYYY-MM-DD <note, play report or idea>; triaged at each step end, the rest sorted at the next phase planning -->

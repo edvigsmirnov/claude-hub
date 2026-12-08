@@ -1,6 +1,6 @@
 # hey-task — help
 
-Tracks work that spans sessions in `<repo>/.claude/tasks/<slug>/`:
+Tracks work that spans sessions in `<repository>/.claude/tasks/<slug>/`:
 `PLAN.md` (what and how), `STATUS.md` (where it stands), `LOG.md` (one line per step), `NOTES.md` (task-wide findings, measurements), `notes/<id>.md` (one file per step or phase).
 `taskview.py` next to the skill prints what a step needs, so sessions do not read whole files.
 
@@ -8,9 +8,9 @@ Tracks work that spans sessions in `<repo>/.claude/tasks/<slug>/`:
 
 | Command | What it does |
 |---|---|
-| `/hey-task-start [task text, ticket key or slug]` | Reads the ticket or your text and the code, replies with goal, scope, out of scope and done-condition, asks through AskUserQuestion only what the code cannot answer plus autonomy and commit policy, then writes the plan. No code. Ends with "/hey-task-new-session". |
-| `/hey-task [text]` | Without text: a menu of the actions that fit the task state (continue, save, review, finish, approve, start). With text: runs the action the text names, puts a note into the inbox, or shows the menu with the closest option first. Continue runs `taskview.py resume` (plan header, decisions or their first lines when over 3k characters, current phase, inbox in full, last log lines, notes index), checks git, and runs the next step. A phase without steps gets its steps planned first, then stops for your approval. |
-| `/hey-task-save` | Appends a LOG line, moves findings and step-level decisions to the step's notes file, ticks the plan, moves finished phase text to `notes/<phase>.md`, moves learned preferences where your instructions say, and writes STATUS last (the menu compares file times against it). Ends with "/hey-task-new-session". |
+| `/hey-task-start [task text, ticket key or slug]` | Proposes goal, scope and done-condition, asks what the code cannot answer, then writes the plan. No code. |
+| `/hey-task [text]` | Without text: a menu of the actions that fit the task state. With text: runs the action the text names, or files the text as a note. Continue runs the next step; a phase without steps gets them planned first and waits for your approval. |
+| `/hey-task-save` | Records where the task stands, so a fresh session can continue it. |
 | `/hey-task-new-session` | Saves when needed, clears the context and continues the task in the fresh session. |
 | `/hey-task-finish` | Confirms every done-when check, refuses while items are open, moves lasting knowledge and tools into the repository, deletes large scratch, moves the folder to `_done/`. |
 | `/hey-task-list` | Runs `taskview.py list`: tasks with phase and update time; flags finished-but-open, stale (5+ days), broken `ACTIVE`, PLAN over 30 KB, NOTES or a notes file over 60 KB. |
@@ -20,10 +20,10 @@ Tracks work that spans sessions in `<repo>/.claude/tasks/<slug>/`:
 
 | You say | What happens |
 |---|---|
-| "add to plan: …", "note: …", a play report | Goes to `PLAN.md § Inbox` with the date. One-line confirmation with file and line, current step continues, nothing starts. At the step end each new item is triaged: a correction or rule for the remaining steps becomes a decision or the next step, an item for a later step moves there, new scope stays in the inbox; the report says where each went. A "from now on" rule becomes a decision at once. A new phase or an area outside the task goes to the index task's phase list instead; the reply quotes the file and line. |
+| "add to plan: …", "note: …", a play report | Goes to the plan's inbox; the current step continues. At the step end the report says where each note went. A "from now on" rule becomes a decision at once. |
 | "plan the next phase" | Planning gate only: steps with checks, then stop. The report's last line says how the steps will run, e.g. "Runs halt-per-phase: 6.1–6.8 without stops; say 'per step' to change." |
 | "approve", "approve, halt after each step" | Steps accepted; the reply sets how they run. |
-| "where were we" | Same as `/hey-task` without running the step: report only. |
+| "where were we" | Shows where the task stands and the next step, without running it. |
 | "commit and save" | Only needed when the plan says `Commit: on request`. |
 
 ## Plan header
@@ -87,7 +87,7 @@ phase-8/            /hey-task-start phase-8
 **Mid-phase note**
 ```
 you: add to plan: <idea or remark>
-  -> "Added to Inbox (<date>)." Current step continues.
+  -> "Added to `.claude/tasks/<slug>/PLAN.md:<line>`: `- <date> <idea or remark>`." Current step continues.
 ```
 
 **Request outside the current task (long project)**
