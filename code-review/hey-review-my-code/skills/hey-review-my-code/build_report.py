@@ -13,7 +13,7 @@ import re
 import sys
 from pathlib import Path
 
-from review import get_coverage
+from review import get_coverage, list_problem_paths
 
 SECTIONS = [
     {"id": "task", "letter": "T", "title": "Task fit and edge cases"},
@@ -62,6 +62,11 @@ PAGE_TEXTS = {
     "mutations": "Mutations: {count} run against {tests} tests, {caught} caught, {survived} survived, {notRun} not run",
     "caught": "caught",
     "survived": "survived",
+    "testMap": "Test map: {tested} tested, {untested} untested, {noTestKind} without tests of their kind",
+    "tested": "tested",
+    "untested": "untested",
+    "noTestKind": "no tests of this kind",
+    "criteria": "Test standards",
     "questions": "Needs your decision",
     "commands": "Commands run",
     "next": "Next:",
@@ -84,6 +89,7 @@ LOCATION = re.compile(r"^.+:[0-9]+(-[0-9]+)?$")
 NOT_RUN = re.compile(r"^not run", re.IGNORECASE)
 NOT_RUN_WITH_REASON = re.compile(r"^Not run:\s*\S")
 MUTATION_RESULTS = ("caught", "survived")
+TEST_MAP_STATUSES = ("tested", "untested", "no-test-kind")
 SECTION_BY_ID = {section["id"]: section for section in SECTIONS}
 SEVERITY_ORDER = list(SEVERITIES)
 FIX_COMMAND = "/hey-review-my-code-fix"
@@ -284,12 +290,12 @@ def is_ship_blocker(finding):
     )
 
 
-def read_state_files(base_folder):
-    """Returns the reviewed files from the work folder's state.json, or None without one."""
+def read_state(base_folder):
+    """Returns the work folder's state.json, or an empty dict without one."""
     state_path = base_folder / "state.json" if base_folder is not None else None
     if state_path is None or not state_path.is_file():
-        return None
-    return json.loads(state_path.read_text(encoding="utf-8"))["files"]
+        return {}
+    return json.loads(state_path.read_text(encoding="utf-8"))
 
 
 def check_mutation(problems, mutation, where):
@@ -301,8 +307,66 @@ def check_mutation(problems, mutation, where):
         problems.append(f"{where}.result: must be caught, survived or 'Not run: <reason>'")
 
 
-def check_mutations(problems, data, state_files):
-    """Checks the tests section's mutation runs: one or more per group with source code, and the test count."""
+def get_mutated_path(mutation):
+    """Returns the file path at the start of a mutation's change text ("src/a.py:12 drops ...")."""
+    change = mutation.get("change") if isinstance(mutation.get("change"), str) else ""
+    location = change.split(" ", 1)[0]
+    return location.rsplit(":", 1)[0] if LOCATION.match(location) else location
+
+
+def get_finding_paths(findings):
+    paths = set()
+    for finding in findings:
+        locations = [finding.get("location")] + list(finding.get("also") or [])
+        paths.update(location.rsplit(":", 1)[0] for location in locations if isinstance(location, str))
+    return paths
+
+
+def check_test_map(problems, tests, test_map, mutations, findings):
+    """Checks the confirmed test map against test-map's files: mutations of tested files, findings of untested."""
+    where = "sections.tests"
+    entries = tests.get("testMap")
+    if not isinstance(entries, list):
+        problems.append(f"{where}.testMap: list each mapped source file with its status and tests")
+        entries = []
+    listed = {}
+    for index, entry in enumerate(entries):
+        entry = entry if isinstance(entry, dict) else {}
+        require_text(problems, entry.get("path"), f"{where}.testMap[{index}].path")
+        if entry.get("status") not in TEST_MAP_STATUSES:
+            problems.append(f"{where}.testMap[{index}].status: must be {', '.join(TEST_MAP_STATUSES)}")
+        elif entry.get("status") == "tested" and not entry.get("tests"):
+            problems.append(f"{where}.testMap[{index}].tests: name the tests that run {entry.get('path')}")
+        listed[entry.get("path")] = entry.get("status")
+    mapped = [entry["path"] for entry in test_map.get("files", [])]
+    list_problem_paths(problems, f"{where}.testMap: mapped source files missing",
+                       [path for path in mapped if path not in listed])
+    mutated = {get_mutated_path(mutation) for mutation in mutations}
+    list_problem_paths(problems, f"{where}.mutations: tested files without a mutation run",
+                       [path for path, status in listed.items() if status == "tested" and path not in mutated])
+    reported = get_finding_paths(findings)
+    list_problem_paths(problems, f"{where}.findings: untested files without a finding",
+                       [path for path, status in listed.items() if status == "untested" and path not in reported])
+
+    criteria = tests.get("criteria")
+    if not isinstance(criteria, list) or not criteria:
+        problems.append(f"{where}.criteria: list each test standard with its result")
+        criteria = []
+    for index, criterion in enumerate(criteria):
+        criterion = criterion if isinstance(criterion, dict) else {}
+        require_text(problems, criterion.get("name"), f"{where}.criteria[{index}].name")
+        require_text(problems, criterion.get("result"), f"{where}.criteria[{index}].result")
+
+
+def check_group_mutations(problems, groups, mutations):
+    mutated_groups = {mutation.get("group") for mutation in mutations if isinstance(mutation.get("group"), str)}
+    for group in groups:
+        if isinstance(group, dict) and group.get("name") not in mutated_groups:
+            problems.append(f"sections.tests.mutations: no mutation run for group '{group.get('name')}'")
+
+
+def check_tests_section(problems, data, state):
+    """Checks test count, mutation runs and the test map; data without a work folder needs one run per group."""
     sections = data.get("sections") if isinstance(data.get("sections"), dict) else {}
     tests = sections.get("tests")
     groups = data.get("groups")
@@ -319,18 +383,16 @@ def check_mutations(problems, data, state_files):
     for index, mutation in enumerate(mutations):
         check_mutation(problems, mutation, f"{where}.mutations[{index}]")
     valid = [mutation for mutation in mutations if isinstance(mutation, dict)]
+    findings = [finding for finding in tests.get("findings") or [] if isinstance(finding, dict)]
 
-    mutated_groups = {mutation.get("group") for mutation in valid if isinstance(mutation.get("group"), str)}
-    classes = {entry["path"]: entry["class"] for entry in state_files or []}
-    for group in groups:
-        if not isinstance(group, dict) or not isinstance(group.get("files"), list):
-            continue
-        has_source = state_files is None or any(classes.get(path) == "source" for path in group["files"])
-        if has_source and group.get("name") not in mutated_groups:
-            problems.append(f"{where}.mutations: no mutation run for group '{group.get('name')}'")
+    if isinstance(state.get("test_map"), dict):
+        check_test_map(problems, tests, state["test_map"], valid, findings)
+    elif "files" in state:
+        problems.append(f"{where}: run review.py test-map before the report")
+    else:
+        check_group_mutations(problems, groups, valid)
 
     survived = sum(mutation.get("result") == "survived" for mutation in valid)
-    findings = [finding for finding in tests.get("findings") or [] if isinstance(finding, dict)]
     proven = any(isinstance(finding.get("proof"), dict) and finding["proof"].get("method") == "mutation"
                  for finding in findings)
     if survived and not proven:
@@ -341,9 +403,9 @@ def validate(data, base_folder=None):
     if not isinstance(data, dict):
         return ["review data must be a JSON object"]
     problems = []
-    state_files = read_state_files(base_folder)
-    if state_files is not None:
-        problems.extend(f"triage: {problem}" for problem in get_coverage(state_files, data)["problems"])
+    state = read_state(base_folder)
+    if "files" in state:
+        problems.extend(f"triage: {problem}" for problem in get_coverage(state["files"], data)["problems"])
     for key in ("title", "summary", "range"):
         require_text(problems, data.get(key), key)
     if data.get("verdict") not in VERDICTS:
@@ -373,7 +435,7 @@ def validate(data, base_folder=None):
         check_section(problems, section, sections.get(section["id"]), seen_ids, base_folder)
     for extra in sorted(set(sections) - set(SECTION_BY_ID)):
         problems.append(f"sections.{extra}: unknown section; known: {', '.join(SECTION_BY_ID)}")
-    check_mutations(problems, data, state_files)
+    check_tests_section(problems, data, state)
 
     if data.get("verdict") == "ship":
         blocking = [
@@ -500,9 +562,9 @@ def main():
     if arguments.check:
         print("review data valid")
         return
-    state_files = read_state_files(arguments.data.resolve().parent)
-    if state_files is not None:
-        coverage = get_coverage(state_files, data)
+    state = read_state(arguments.data.resolve().parent)
+    if "files" in state:
+        coverage = get_coverage(state["files"], data)
         data["coverage"] = {key: coverage[key] for key in ("read", "total", "excluded")}
     arguments.output.write_text(render_page(data), encoding="utf-8")
     print(f"wrote {arguments.output}")

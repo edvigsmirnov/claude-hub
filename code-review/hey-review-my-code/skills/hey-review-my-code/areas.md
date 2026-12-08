@@ -43,17 +43,17 @@ Proof: `exploit` with a crafted input run against local code, a test or a script
 
 ## Tests (`tests`, Q)
 
-Applies when the change adds or changes tests, changes behaviour that tests cover, or adds behaviour of a kind the repository tests (count the comparable tests).
+Applies when the change adds or changes tests, changes behaviour that tests cover, or adds behaviour of a kind the repository tests (count the comparable tests). These checks run in the test pass after the last group (`SKILL.md` § 3); the groups only note candidates for it.
 
-- Each new or changed test fails when the code it covers breaks: mutate that code (invert a condition, drop a call, return early) and run the test. A test that still passes is a finding.
-- Mutate the code of every reading group that holds source at least once, also where no test changed, and run its covering tests.
+- **Test map.** `test-map` lists every source file of the groups with the test files that refer to it: by its file name (`path`), on an import line (`import`), or through a test file named after it (`name`). `--coverage <file>` adds an lcov or Cobertura report the repository already writes for this code. A reference counts only after reading the test lines that use the file; a test that names it as data does not run it. Record every mapped file in `sections.tests.testMap` as `{"path", "status", "tests"}`: `tested` with the tests that run it, `untested`, or `no-test-kind` when `test-map` found no tests of that file type. An `untested` file is a finding when the repository tests that kind of code (count the comparable tests); its `location` or `also` names the file.
+- **Mutations.** Mutate every `tested` file at least once (invert a condition, drop a call, return early) and run the tests that cover it. A test that still passes is a finding.
 - Run mutations with `mutate <work>/scratch/<name>.json` after `worktree create`, never by hand edits. The spec is a JSON list of `{"group": "<group name>", "path": "<repository path>", "find": "<text that occurs once>", "replace": "<mutated text>", "command": "<covering tests>", "note": "<what changed>"}`. Each entry changes the worktree file, runs the command there (`--timeout` seconds, default 600), restores the file, and appends `{"group", "change", "command", "result"}` to `<work>/mutations.json`, the output to `<work>/mutation-logs/<n>.log`. Each command first runs once without a mutation; when it fails there, its entries are `Not run`. A failing command is `caught`; `find` missing or repeated, a path inside a `worktree link`, or a timeout is `Not run: <reason>`.
 - Copy the results into `sections.tests.mutations` and the number of tests those runs executed into `testCount`; the report states the mutations against that count. A survived mutation is a finding with a `mutation` proof that quotes its log.
+- **Test standards.** Check the test files of the groups against the `test-standards` rule (`SKILL.md` § 3 says where to find it). Scan first, then read each hit: Determinism (sleeps and waits, clock reads, unseeded random), Shape (assertions inside loops or conditions, found with ast-grep), Assertions (assertions of truth, presence, non-emptiness or type only; skips without a reason). Run the new and changed tests alone, twice, and in shuffled order where the runner supports it (Jest `--randomize`, PHPUnit `--order-by=random`, Go `-shuffle=on`, RSpec `--order random`, pytest with `pytest-randomly` installed); a result that differs between runs is a finding. Record every criterion in `sections.tests.criteria` as `{"name", "result"}`: `met`, the finding IDs, or `not applicable: <reason>`.
 - State in `checked` what each test asserts and the condition under which it fails.
-- No tests that pin structure instead of behaviour (field counts, private names, call order the caller does not rely on), and no tests the task does not need; their fix is deletion.
-- Changed behaviour without a covering test, when the repository tests that kind of code (count the comparable tests).
+- No tests the task does not need; their fix is deletion.
 
-Proof: `mutation` with the mutation and the passing test output; `code` with the counted test convention.
+Proof: `mutation` with the mutation and the passing test output; `test` with the runs whose results differ; `code` with the `test-map` line and the search that finds no test, or with the scan hits.
 
 ## Design and architecture (`design`, D)
 

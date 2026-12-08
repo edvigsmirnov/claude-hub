@@ -12,6 +12,7 @@ Commands (run inside the reviewed repo or folder):
   patch save ID
   apply ID ... | apply all
   mutate SPEC.json [--timeout SECONDS]
+  test-map [--coverage FILE ...]   (lcov or Cobertura XML)
 
 --work DIR before the command picks a work folder; the default is the newest one.
 """
@@ -27,6 +28,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 SECTION_ORDER = "TBXQDISC"
@@ -53,8 +55,13 @@ GENERATED_SUFFIXES = (
 )
 GENERATED_FOLDERS = {"generated", "dist", "vendor", "node_modules", "third_party"}
 TEST_FOLDERS = {"test", "tests", "spec", "specs", "__tests__", "testing"}
+FIXTURE_FOLDERS = {"fixture", "fixtures", "__fixtures__", "testdata", "snapshots", "__snapshots__"}
 TEST_STEM_ENDINGS = ("Test", "Tests", "Spec", "_test", "_spec")
 DOC_SUFFIXES = {".md", ".rst", ".adoc", ".txt"}
+IMPORT_LINE = re.compile(
+    r"^\s*(#\s*include|@?import|from|use|using|require\w*|include\w*|load|source)\b"
+    r"|\b(require|import|import_module)\s*\("
+)
 DATA_SUFFIXES = {
     ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".tsv", ".ini", ".cfg", ".conf", ".properties",
     ".asset", ".prefab", ".unity", ".mat", ".anim", ".controller", ".png", ".jpg", ".jpeg", ".gif", ".bmp",
@@ -1067,6 +1074,190 @@ def run_mutate(arguments):
     print(f"results: {results_path}")
 
 
+def is_text(content):
+    return len(content) <= LARGEST_COUNTED_FILE and b"\0" not in content[:8000]
+
+
+def read_test_files(state):
+    """Returns {path: text} of the repository's test files at the reviewed state, fixture folders left out."""
+    root = Path(state["root"])
+    if state["mode"] == "mr":
+        listed = run_git(root, "ls-tree", "-r", "-z", "--name-only", state["head"]).stdout
+        names = [name for name in listed.decode("utf-8", "surrogateescape").split("\0") if name]
+    elif state["root_kind"] == "git":
+        names = [name for name in list_working_files(state) if (root / name).is_file()]
+    else:
+        names = [Path(os.path.relpath(path, root)).as_posix() for path in walk_folder_files(root)]
+    candidates = [
+        name for name in names
+        if classify_file(name, False, set()) == "test" and not FIXTURE_FOLDERS & set(name.lower().split("/")[:-1])
+    ]
+    generated = read_generated_attributes(root, candidates) if state["root_kind"] == "git" else set()
+    tests = {}
+    for name in candidates:
+        if name in generated:
+            continue
+        if state["mode"] == "mr":
+            content = run_git(root, "show", f"{state['head']}:{name}").stdout
+        else:
+            content = (root / name).read_bytes()
+        if is_text(content):
+            tests[name] = content.decode("utf-8", "replace")
+    return tests
+
+
+def normalize_module_name(name):
+    return name.lower().replace("-", "_")
+
+
+def get_tested_name(test_path):
+    """Returns the source name a test file name points to: test_cart.py, cart_test.go, CartTests.cs give cart."""
+    stem = test_path.rsplit("/", 1)[-1].split(".")[0]
+    if stem.lower().startswith("test_"):
+        stem = stem[len("test_"):]
+    for ending in TEST_STEM_ENDINGS:
+        if stem.endswith(ending):
+            stem = stem[:-len(ending)]
+            break
+    return normalize_module_name(stem)
+
+
+def find_test_signals(source_path, test_path, text):
+    """Returns how a test file refers to a source file: by file name, by an import line, by its own name."""
+    name = source_path.rsplit("/", 1)[-1]
+    stem = name.split(".")[0]
+    signals = []
+    if re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", text):
+        signals.append("path")
+    if not stem:
+        return signals
+    module_word = re.compile(rf"(?<![\w-])({re.escape(stem)}|{re.escape(stem.replace('-', '_'))})(?![\w-])")
+    if any(IMPORT_LINE.search(line) and module_word.search(line) for line in text.splitlines()):
+        signals.append("import")
+    test_name = test_path.rsplit("/", 1)[-1]
+    if is_test_name(test_name) and get_tested_name(test_path) == normalize_module_name(stem):
+        signals.append("name")
+    return signals
+
+
+def to_root_path(root, path, sources):
+    """Returns a coverage file path relative to the root, or None when it lies outside."""
+    candidates = [path] if os.path.isabs(path) else [os.path.join(root, path)]
+    candidates += [os.path.join(root, source, path) for source in sources]
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            relative = os.path.relpath(candidate, root)
+            return None if relative.startswith("..") else Path(relative).as_posix()
+    return None
+
+
+def read_lcov(text):
+    """Yields (path, covered) per lcov record; covered means at least one line ran."""
+    path, hits = None, 0
+    for line in text.splitlines():
+        if line.startswith("SF:"):
+            path, hits = line[3:].strip(), 0
+        elif line.startswith("DA:"):
+            fields = line[3:].split(",")
+            if len(fields) > 1 and fields[1].strip().isdigit():
+                hits += int(fields[1]) > 0
+        elif line.startswith("end_of_record") and path:
+            yield path, hits > 0
+            path = None
+
+
+def read_cobertura(text):
+    """Returns (sources, [(path, covered)]) of a Cobertura XML report."""
+    document = ElementTree.fromstring(text)
+    sources = [source.text.strip() for source in document.iter("source") if source.text]
+    files = []
+    for element in document.iter("class"):
+        hits = [int(line.get("hits", "0")) for line in element.iter("line") if line.get("hits", "").isdigit()]
+        files.append((element.get("filename", ""), any(hits)))
+    return sources, files
+
+
+def read_coverage(root, coverage_paths):
+    """Returns {root-relative path: covered} from lcov and Cobertura reports."""
+    covered = {}
+    for coverage_path in coverage_paths:
+        try:
+            text = Path(coverage_path).read_text(encoding="utf-8", errors="replace")
+        except OSError as error:
+            raise ReviewError(f"cannot read coverage file {coverage_path}: {error.strerror}") from None
+        if text.lstrip().startswith("<"):
+            try:
+                sources, files = read_cobertura(text)
+            except ElementTree.ParseError as error:
+                raise ReviewError(f"{coverage_path} is not valid Cobertura XML: {error}") from None
+        else:
+            sources, files = [], list(read_lcov(text))
+        for path, ran in files:
+            relative = to_root_path(str(root), path, sources)
+            if relative is not None:
+                covered[relative] = covered.get(relative, False) or ran
+    return covered
+
+
+def list_grouped_source_files(state, review):
+    grouped = []
+    for group in review.get("groups") or []:
+        grouped.extend(path for path in group.get("files") or [] if path not in grouped)
+    classes = {entry["path"]: entry["class"] for entry in state["files"]}
+    return [path for path in grouped if classes.get(path) == "source"]
+
+
+def build_test_map(state, review, coverage_paths):
+    root = Path(state["root"])
+    tests = read_test_files(state)
+    covered = read_coverage(root, coverage_paths)
+    entries = []
+    for path in list_grouped_source_files(state, review):
+        matches = []
+        for test_path, text in tests.items():
+            signals = find_test_signals(path, test_path, text)
+            if signals:
+                matches.append({"path": test_path, "signals": signals})
+        entries.append({"path": path, "tests": matches, "covered": covered.get(path)})
+    kinds = {os.path.splitext(path)[1] for path in tests if is_test_name(path.rsplit("/", 1)[-1])}
+    kinds.update(os.path.splitext(test["path"])[1] for entry in entries for test in entry["tests"])
+    for entry in entries:
+        if entry["tests"] or entry["covered"]:
+            entry["status"] = "referenced"
+        elif os.path.splitext(entry["path"])[1] in kinds:
+            entry["status"] = "unreferenced"
+        else:
+            entry["status"] = "no-test-kind"
+    return {"tree_key": state["tree_key"], "coverage": coverage_paths, "kinds": sorted(kinds), "files": entries}
+
+
+def print_test_map(test_map):
+    counts = {}
+    for entry in test_map["files"]:
+        counts[entry["status"]] = counts.get(entry["status"], 0) + 1
+    summary = ", ".join(f"{status} {counts.get(status, 0)}" for status in ("referenced", "unreferenced", "no-test-kind"))
+    print(f"source files: {len(test_map['files'])} ({summary}); test kinds: {', '.join(test_map['kinds']) or 'none'}")
+    for entry in test_map["files"]:
+        references = [f"{test['path']} ({'+'.join(test['signals'])})" for test in entry["tests"]]
+        if entry["covered"] is not None:
+            references.append("coverage: ran" if entry["covered"] else "coverage: not run")
+        print(f"  {entry['status']:<12} {entry['path']}" + (f"  <- {'; '.join(references)}" if references else ""))
+
+
+def run_test_map(arguments):
+    work = find_work(arguments)
+    state = load_state(work)
+    review = load_review(work)
+    if isinstance(review, str):
+        raise ReviewError(review)
+    if not review or not review.get("groups"):
+        raise ReviewError("record the reading groups in review.json before test-map")
+    coverage_paths = [str(Path(path).resolve()) for path in arguments.coverage]
+    state["test_map"] = build_test_map(state, review, coverage_paths)
+    save_state(work, state)
+    print_test_map(state["test_map"])
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work", help="work folder; default: newest of this repo or folder")
@@ -1121,6 +1312,10 @@ def build_parser():
     mutate.add_argument("spec", help="JSON list of {group, path, find, replace, command, note}")
     mutate.add_argument("--timeout", type=int, default=600, help="seconds per command (default 600)")
     mutate.set_defaults(handler=run_mutate)
+
+    test_map = commands.add_parser("test-map", help="map each grouped source file to the tests that refer to it")
+    test_map.add_argument("--coverage", nargs="+", default=[], help="lcov or Cobertura XML coverage reports")
+    test_map.set_defaults(handler=run_test_map)
     return parser
 
 

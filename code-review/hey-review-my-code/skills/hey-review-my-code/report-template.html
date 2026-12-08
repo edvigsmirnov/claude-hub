@@ -321,7 +321,34 @@ function renderSection(id, title, index) {
   checked.append(list);
   section.append(checked);
   if (content.mutations) section.append(renderMutations(content));
+  if (content.testMap) section.append(renderTestMap(content.testMap));
+  if (content.criteria) section.append(renderCriteria(content.criteria));
   return section;
+}
+
+function renderTestMap(entries) {
+  const block = make("div", "checked");
+  const count = (status) => entries.filter((entry) => entry.status === status).length;
+  block.append(make("h4", null, fill(PAGE.testMap, {
+    tested: count("tested"), untested: count("untested"), noTestKind: count("no-test-kind"),
+  })));
+  const statusText = { "tested": PAGE.tested, "untested": PAGE.untested, "no-test-kind": PAGE.noTestKind };
+  const list = make("ul");
+  for (const entry of entries) {
+    const tests = entry.tests && entry.tests.length ? " ← " + entry.tests.join(", ") : "";
+    list.append(make("li", null, entry.path + ": " + statusText[entry.status] + tests));
+  }
+  block.append(list);
+  return block;
+}
+
+function renderCriteria(criteria) {
+  const block = make("div", "checked");
+  block.append(make("h4", null, PAGE.criteria));
+  const list = make("ul");
+  for (const criterion of criteria) list.append(make("li", null, criterion.name + ": " + criterion.result));
+  block.append(list);
+  return block;
 }
 
 function renderMutations(content) {

@@ -468,6 +468,86 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("no recorded checks", self.review("check", "list", cwd=folder))
         self.assertIn("code since init: changed", self.review("status", cwd=folder))
 
+    def group_all_source_files(self, work, state):
+        files = [entry["path"] for entry in state["files"] if entry["class"] == "source"]
+        (work / "review.json").write_text(json.dumps({"groups": [{"name": "all", "files": files}]}))
+
+    def read_test_map(self, work):
+        test_map = json.loads((work / "state.json").read_text())["test_map"]
+        return {entry["path"]: entry for entry in test_map["files"]}
+
+    def test_test_map_links_sources_by_import_file_name_and_test_name(self):
+        self.write("src/cart.py", "TOTAL = 0\n")
+        self.write("tests/test_cart.py", "def test_total_starts_at_zero():\n    pass\n")
+        self.write("scripts/build-site.sh", "echo build\n")
+        self.write("tests/test_build.py", 'SCRIPT = ROOT / "build-site.sh"\n')
+        self.write("src/until.py", "LIMIT = 3\n")
+        self.write("tests/test_app.py", "from app import run  # noqa\n# run until the queue is empty\n")
+        self.write("tests/fixtures/sample.py", "import until\n")
+        self.write("tests/test_generated.py", "import until\n")
+        self.write(".gitattributes", "tests/test_generated.py linguist-generated\n")
+        self.write("src/page.html", "<p>page</p>\n")
+        work, state = self.init_review("--whole")
+        self.group_all_source_files(work, state)
+
+        output = self.review("test-map")
+
+        entries = self.read_test_map(work)
+        self.assertEqual(entries["src/app.py"]["tests"], [{"path": "tests/test_app.py", "signals": ["import", "name"]}])
+        self.assertEqual(entries["src/cart.py"]["tests"], [{"path": "tests/test_cart.py", "signals": ["name"]}])
+        self.assertEqual(entries["scripts/build-site.sh"]["tests"], [{"path": "tests/test_build.py", "signals": ["path"]}])
+        self.assertEqual(entries["src/until.py"]["tests"], [])
+        statuses = {path: entry["status"] for path, entry in entries.items()}
+        self.assertEqual(statuses["src/app.py"], "referenced")
+        self.assertEqual(statuses["src/until.py"], "unreferenced")
+        self.assertEqual(statuses["src/page.html"], "no-test-kind")
+        self.assertEqual(statuses[".gitignore"], "no-test-kind")
+        self.assertIn("  unreferenced src/until.py\n", output)
+        self.assertIn("  referenced   src/app.py  <- tests/test_app.py (import+name)\n", output)
+
+    def test_test_map_reads_lcov_and_cobertura_coverage(self):
+        self.write("src/until.py", "LIMIT = 3\n")
+        lcov = self.top / "lcov.info"
+        lcov.write_text(f"SF:{self.repo / 'src/until.py'}\nDA:1,2\nend_of_record\n"
+                        "SF:src/new mod.py\nDA:1,0\nend_of_record\n")
+        cobertura = self.top / "coverage.xml"
+        cobertura.write_text(
+            f'<?xml version="1.0"?>\n<coverage><sources><source>{self.repo / "src"}</source></sources><packages>'
+            '<package><classes><class filename="extra file.py"><lines><line number="1" hits="0"/></lines></class>'
+            "</classes></package></packages></coverage>\n"
+        )
+        work, state = self.init_review("--whole")
+        self.group_all_source_files(work, state)
+
+        self.review("test-map", "--coverage", str(lcov), str(cobertura))
+
+        entries = self.read_test_map(work)
+        self.assertEqual((entries["src/until.py"]["covered"], entries["src/until.py"]["status"]), (True, "referenced"))
+        self.assertEqual((entries["src/new mod.py"]["covered"], entries["src/new mod.py"]["status"]),
+                         (False, "unreferenced"))
+        self.assertEqual(entries["src/extra file.py"]["covered"], False)
+        self.assertIsNone(entries["src/app.py"]["covered"])
+
+    def test_test_map_in_merge_request_mode_reads_tests_of_the_pushed_head(self):
+        self.write("tests/test_local.py", "import app\n")
+        self.write("tests/test_app.py", "def test_nothing():\n    pass\n")
+        self.git(self.repo, "push", "--quiet", "origin", "feature:refs/merge-requests/7/head")
+        work, state = self.init_review("--mr", "7")
+        self.group_all_source_files(work, state)
+
+        self.review("test-map")
+
+        entries = self.read_test_map(work)
+        self.assertEqual(entries["src/app.py"]["tests"], [{"path": "tests/test_app.py", "signals": ["import", "name"]}])
+
+    def test_test_map_refuses_without_groups_or_bad_coverage(self):
+        work, state = self.init_review("--whole")
+        self.assertIn("record the reading groups in review.json", self.read_review_error("test-map"))
+        self.group_all_source_files(work, state)
+        broken = self.top / "coverage.xml"
+        broken.write_text("<coverage><unclosed></coverage>")
+        self.assertIn("is not valid Cobertura XML", self.read_review_error("test-map", "--coverage", str(broken)))
+
 
 if __name__ == "__main__":
     unittest.main()

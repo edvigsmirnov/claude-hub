@@ -78,14 +78,31 @@ GERMAN = {
 }
 
 
-def write_state(folder):
+def write_state(folder, **changes):
     files = [
         {"path": "src/app.py", "class": "source"},
         {"path": "src/cli.py", "class": "source"},
         {"path": "tests/test_app.py", "class": "test"},
         {"path": "README.md", "class": "docs"},
     ]
-    (folder / "state.json").write_text(json.dumps({"files": files}))
+    (folder / "state.json").write_text(json.dumps({"files": files, **changes}))
+
+
+TEST_MAP = {"files": [{"path": "src/app.py", "status": "referenced"}, {"path": "src/cli.py", "status": "unreferenced"}]}
+
+
+def add_test_map(data):
+    """Adds the confirmed test map for TEST_MAP: app.py tested and mutated, cli.py untested with finding Q1."""
+    data["groups"] = [{"name": "Session cache", "files": ["src/app.py", "src/cli.py", "tests/test_app.py"]}]
+    tests = data["sections"]["tests"]
+    tests["testMap"] = [
+        {"path": "src/app.py", "status": "tested", "tests": ["tests/test_app.py"]},
+        {"path": "src/cli.py", "status": "untested", "tests": []},
+    ]
+    tests["criteria"] = [{"name": "Determinism", "result": "met: no sleep, clock or random in tests/test_app.py"}]
+    tests["findings"] = [make_finding("Q1", "nit", location="src/cli.py:1", proof={
+        "method": "code", "command": "review.py test-map", "output": "unreferenced src/cli.py"})]
+    return data
 
 
 INVALID_CASES = [
@@ -226,10 +243,11 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(build_report.validate(data, self.folder), [])
 
     def test_work_folder_state_requires_every_source_and_test_file_read(self):
-        write_state(self.folder)
-        problems = build_report.validate(make_valid_review(), self.folder)
+        write_state(self.folder, test_map=TEST_MAP)
+        data = add_test_map(make_valid_review())
+        data["groups"][0]["files"].remove("src/cli.py")
+        problems = build_report.validate(data, self.folder)
         self.assertEqual(problems, ["triage: source and test files in no group and not excluded (1):\n  src/cli.py"])
-        data = make_valid_review()
         data["excluded"] = {"src/cli.py": "entry point stub, no logic"}
         self.assertEqual(build_report.validate(data, self.folder), [])
 
@@ -240,18 +258,59 @@ class ValidateTest(unittest.TestCase):
         data["areas"].remove("tests")
         self.assertEqual(build_report.validate(data, self.folder), [])
 
-        write_state(self.folder)
         data = make_valid_review()
-        data["excluded"] = {"src/cli.py": "entry point stub, no logic"}
-        data["groups"].append({"name": "Test helpers", "files": ["tests/test_app.py"]})
-        self.assertEqual(build_report.validate(data, self.folder), [])
-
         mutation = data["sections"]["tests"]["mutations"][0]
         mutation["result"] = "Not run: needs the device build."
         self.assertEqual(build_report.validate(data, self.folder), [])
         mutation["result"] = "survived"
         finding = make_finding("Q1", "nit", proof={"method": "mutation", "command": "make test", "output": "12 passed"})
         data["sections"]["tests"]["findings"] = [finding]
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_work_folder_without_test_map_asks_for_test_map(self):
+        write_state(self.folder)
+        data = make_valid_review()
+        data["excluded"] = {"src/cli.py": "entry point stub, no logic"}
+        self.assertEqual(build_report.validate(data, self.folder),
+                         ["sections.tests: run review.py test-map before the report"])
+
+    def test_test_map_replaces_group_mutation_rule(self):
+        write_state(self.folder, test_map=TEST_MAP)
+        data = add_test_map(make_valid_review())
+        data["groups"].append({"name": "Command line", "files": ["src/cli.py"]})
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_test_map_rules(self):
+        write_state(self.folder, test_map=TEST_MAP)
+        tests_of = lambda data: data["sections"]["tests"]  # noqa: E731
+        cases = [
+            ("mapped file missing", lambda data: tests_of(data)["testMap"].pop(1),
+             "sections.tests.testMap: mapped source files missing (1):\n  src/cli.py"),
+            ("tested file not mutated", lambda data: tests_of(data)["mutations"][0].update(change="src/x.py:3 y"),
+             "sections.tests.mutations: tested files without a mutation run (1):\n  src/app.py"),
+            ("untested file without finding", lambda data: tests_of(data)["findings"][0].update(location="a.py:1"),
+             "sections.tests.findings: untested files without a finding (1):\n  src/cli.py"),
+            ("unknown status", lambda data: tests_of(data)["testMap"][0].update(status="covered"),
+             "sections.tests.testMap[0].status: must be tested, untested, no-test-kind"),
+            ("tested without tests", lambda data: tests_of(data)["testMap"][0].update(tests=[]),
+             "sections.tests.testMap[0].tests: name the tests that run src/app.py"),
+            ("no criteria", lambda data: tests_of(data).pop("criteria"),
+             "sections.tests.criteria: list each test standard with its result"),
+            ("empty criteria", lambda data: tests_of(data).update(criteria=[]),
+             "sections.tests.criteria: list each test standard with its result"),
+            ("criterion without result", lambda data: tests_of(data)["criteria"][0].pop("result"),
+             "sections.tests.criteria[0].result: missing text"),
+        ]
+        for name, change, expected in cases:
+            with self.subTest(name):
+                data = add_test_map(make_valid_review())
+                change(data)
+                self.assertEqual(build_report.validate(data, self.folder), [expected])
+
+    def test_untested_file_named_in_also_counts_as_reported(self):
+        write_state(self.folder, test_map=TEST_MAP)
+        data = add_test_map(make_valid_review())
+        data["sections"]["tests"]["findings"][0].update(location="src/other.py:4", also=["src/cli.py:1-9"])
         self.assertEqual(build_report.validate(data, self.folder), [])
 
     def test_non_object_data_is_rejected(self):
@@ -305,8 +364,9 @@ class CommandTest(unittest.TestCase):
         self.assertEqual([section["letter"] for section in schema["sections"]], list("TBXQDISC"))
 
     def test_page_embeds_coverage_from_work_folder(self):
-        write_state(self.folder)
-        data = make_valid_review()
+        write_state(self.folder, test_map=TEST_MAP)
+        data = add_test_map(make_valid_review())
+        data["groups"][0]["files"].remove("src/cli.py")
         data["excluded"] = {"src/cli.py": "entry point stub, no logic"}
         self.data_path.write_text(json.dumps(data))
         page_path = self.folder / "report.html"
@@ -430,7 +490,20 @@ class RenderTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.dom = render_dom(read_sample())
+        data = read_sample()
+        data["sections"]["tests"].update(
+            testMap=[{"path": "src/auth/session.ts", "status": "tested", "tests": ["test/session.test.ts"]},
+                     {"path": "src/auth/token.ts", "status": "tested", "tests": ["test/token.test.ts"]},
+                     {"path": "src/auth/admin.ts", "status": "untested", "tests": []}],
+            criteria=[{"name": "Determinism", "result": "met"}],
+        )
+        cls.dom = render_dom(data)
+
+    def test_test_map_and_criteria_render(self):
+        self.assertIn("<h4>Test map: 2 tested, 1 untested, 0 without tests of their kind</h4>", self.dom)
+        self.assertIn("<li>src/auth/session.ts: tested ← test/session.test.ts</li>", self.dom)
+        self.assertIn("<li>src/auth/admin.ts: untested</li>", self.dom)
+        self.assertIn("<h4>Test standards</h4><ul><li>Determinism: met</li></ul>", self.dom)
 
     def get_matrix_counts(self, section_id):
         row = re.search(rf'<a href="#{section_id}">.*?</tr>', self.dom).group(0)
