@@ -5,11 +5,14 @@ follow the flows below.
 
 ## Paths
 
-- Item: `<category>/<item>/`; its parts are the folders `skills/<name>/` and `plugins/<name>/`.
+- Item: `<category>/<item>/`; its parts are the folders `skills/<name>/` and `plugins/<name>/` and the files
+  `rules/<name>.md`. Skill and plugin folders install to `<claude dir>/skills/<name>/`, rule files to
+  `<claude dir>/rules/<name>.md`.
 - `<claude dir>`: `$CLAUDE_CONFIG_DIR` when set, else `~/.claude`, for `scope: user` (the default);
   `<project>/.claude` for `scope: project`.
 - Install record: `hub-installed.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`, one entry per item:
-  `{"<item path>": {"commit": "<hub sha>", "target": "<claude dir>", "parts": ["skills/<name>", "plugins/<name>"]}}`.
+  `{"<item path>": {"commit": "<hub sha>", "target": "<claude dir>", "parts": ["skills/<name>", "plugins/<name>",
+  "rules/<name>.md"]}}`.
 
 ## Install `<item path>`
 
@@ -18,14 +21,14 @@ follow the flows below.
    folder unless the README names it.
 2. When `git status --short -- <item path>` lists changes, say that the install takes the committed state and
    ask whether to go on.
-3. For each part: when `<claude dir>/skills/<name>` exists and the record lists it, run Update instead; when it
-   exists without a record, stop and ask.
+3. For each part: when its install path exists and the record lists it, run Update instead; when it exists
+   without a record, stop and ask.
 4. Export the committed item with `git archive HEAD <item path> | tar -x -C <scratch folder>` and copy each part
-   folder to `<claude dir>/skills/<name>/`.
+   to its install path.
 5. Write the record entry with the commit from `git rev-parse HEAD`.
 6. Check each plugin with `claude plugin validate <claude dir>/skills/<name>`. Skills reload in running sessions;
-   plugins and mods load at the next session start, so ask the user to restart Claude Code and look for
-   `<name>@skills-dir` in `/plugin`.
+   plugins, mods and rules load at the next session start, so ask the user to restart Claude Code; plugins show
+   as `<name>@skills-dir` in `/plugin`, rules without `paths` under Memory files in `/context all`.
 7. Name the item's commands and settings from its README.
 
 ## Update `<item path>`
@@ -42,8 +45,8 @@ Per part, with `<old>` the recorded commit:
 
 ## Remove `<item path>`
 
-Delete the recorded parts from `<target>/skills/`, undo the fallback entries the record lists, drop the record
-entry, and ask the user to restart when a plugin was removed.
+Delete the recorded parts from `<target>/skills/` and `<target>/rules/`, undo the fallback entries the record
+lists, drop the record entry, and ask the user to restart when a plugin or rule was removed.
 
 ## Fallback when skills-directory plugins are blocked
 

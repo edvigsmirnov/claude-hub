@@ -21,7 +21,7 @@ PROJECTS_CATEGORY = "projects"
 TOP_LEVEL_FILES = {"README.md", "CLAUDE.md", ".gitlab-ci.yml", ".gitignore"}
 TOP_LEVEL_FOLDERS = {"tools", *CATEGORIES}
 SKIPPED_NAMES = {".git", ".claude", ".idea", ".vscode", "__pycache__", ".pytest_cache"}
-ITEM_ENTRIES = {"README.md", "skills", "plugins"}
+ITEM_ENTRIES = {"README.md", "skills", "plugins", "rules"}
 REQUIRED_HEADINGS = ("## What it does", "## How to use")
 SCOPES = {"user", "project"}
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -47,6 +47,7 @@ class Checker:
         self.findings = []
         self.items = []
         self.part_owners = {}
+        self.rule_owners = {}
         self.file_owners = {}
 
     def report(self, path, rule, message):
@@ -87,17 +88,18 @@ class Checker:
             else:
                 self.report(entry, 2, "file outside an item folder")
 
-    def check_name(self, folder):
-        if not NAME_PATTERN.match(folder.name):
-            self.report(folder, 3, "name is not lowercase words joined by hyphens")
-        elif "repo" in folder.name.split("-"):
-            self.report(folder, 4, 'name uses the word "repo"; write "repository"')
+    def check_name(self, path, name=None):
+        name = name or path.name
+        if not NAME_PATTERN.match(name):
+            self.report(path, 3, "name is not lowercase words joined by hyphens")
+        elif "repo" in name.split("-"):
+            self.report(path, 4, 'name uses the word "repo"; write "repository"')
 
     def check_item(self, folder):
         self.check_name(folder)
         for entry in list_entries(folder):
             if entry.name not in ITEM_ENTRIES:
-                self.report(entry, 5, "item folder holds only README.md, skills/ and plugins/")
+                self.report(entry, 5, "item folder holds only README.md, skills/, plugins/ and rules/")
         skills = self.list_parts(folder / "skills")
         plugins = self.list_parts(folder / "plugins")
         self.check_item_readme(folder)
@@ -111,7 +113,23 @@ class Checker:
         for part in skills + plugins:
             self.check_python_imports(part)
             self.check_python_tests(part)
+        self.check_rules(folder / "rules")
         self.check_files(folder)
+
+    def check_rules(self, folder):
+        if not folder.is_dir():
+            return
+        for entry in list_entries(folder):
+            if entry.is_dir() or entry.suffix != ".md":
+                self.report(entry, 5, "rules/ holds only .md files")
+                continue
+            self.check_name(entry, entry.stem)
+            owner = self.rule_owners.setdefault(entry.name, entry)
+            if owner != entry:
+                self.report(entry, 8, f"rule name also used by {owner.relative_to(self.root).as_posix()}")
+            header = parse_frontmatter(entry.read_text(encoding="utf-8"))
+            if "paths" in header and not list_rule_paths(header["paths"]):
+                self.report(entry, 14, "paths must be a non-empty list or comma-separated string of patterns")
 
     def list_parts(self, folder):
         if not folder.is_dir():
@@ -246,6 +264,18 @@ def parse_frontmatter(text):
         elif key and line.startswith((" ", "\t")):
             header[key] = f"{header[key]}\n{line.strip()}".strip()
     return header
+
+
+def list_rule_paths(value):
+    lines = value.splitlines()
+    if lines and all(line.startswith("-") for line in lines):
+        patterns = [line[1:] for line in lines]
+    else:
+        if value.startswith("[") and value.endswith("]"):
+            value = value[1:-1]
+        patterns = value.split(",")
+    patterns = [pattern.strip().strip("\"'") for pattern in patterns]
+    return patterns if all(patterns) else []
 
 
 def read_json(path):

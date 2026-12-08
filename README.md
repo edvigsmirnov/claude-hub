@@ -31,12 +31,17 @@ Item folder:
   README.md
   skills/<skill-name>/        SKILL.md, scripts, templates, tests/
   plugins/<plugin-name>/      .claude-plugin/plugin.json, hooks/hooks.json, hook scripts, mods, tests/
+  rules/<rule-name>.md        Claude Code rule, installed into the rules/ folder of the Claude folder
 ```
+
+A rule without `paths` frontmatter loads into every session and costs context there; a rule with `paths` loads only
+when Claude reads or edits a matching file. Format:
+[Claude Code rules](https://code.claude.com/docs/en/memory#organize-rules-with-claude/rules/).
 
 ## Add an item
 
 1. Copy `tools/templates/README.md` into `<category>/<item>/README.md` and fill in the header.
-2. Add the parts under `skills/` and `plugins/`.
+2. Add the parts under `skills/`, `plugins/` and `rules/`.
 3. Add tests for every script and hook you add or change, in a `tests/` folder inside that skill or plugin folder.
    `tools/run-tests.py` finds the folder on its own.
 4. Run `python3 tools/check-structure.py` (layout, names, READMEs, tests present) and `python3 tools/run-tests.py`
@@ -46,7 +51,8 @@ Item folder:
 ## Rules
 
 - Names: lowercase words joined by hyphens, full words, "repository" never "repo". Skill and plugin folder names
-  are unique across the hub and equal the `name` in their `SKILL.md` or `plugin.json`.
+  are unique across the hub and equal the `name` in their `SKILL.md` or `plugin.json`. Rule file names are unique
+  across the hub.
 - Item README: frontmatter `name` (the folder name), `description` (one line) and `author`; `repositories` for
   items under `projects/`; optional `requires` and `scope` (`user` by default, or `project`). Body headings
   `## What it does` and `## How to use`, optional `## Install notes`. It addresses the people who install and use

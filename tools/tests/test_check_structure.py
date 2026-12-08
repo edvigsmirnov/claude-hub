@@ -13,6 +13,8 @@ ITEM = "code-review/sample-item"
 SHARED_ITEM = "projects/shared/sample-shared-item"
 SKILL = f"{ITEM}/skills/sample-skill"
 HOOKS = f"{ITEM}/plugins/sample-plugin/hooks/hooks.json"
+RULE = f"{ITEM}/rules/sample-rule.md"
+RULE_PATHS = 'paths:\n  - "src/**/*.py"\n  - "tests/**/*.py"\n'
 
 specification = importlib.util.spec_from_file_location("check_structure", SCRIPT)
 check_structure = importlib.util.module_from_spec(specification)
@@ -45,6 +47,13 @@ BREAK_CASES = {
     "name format": (3, lambda root: rename_item(root, "Sample_Item")),
     "word repo": (4, lambda root: rename_item(root, "repo-tools")),
     "item entry": (5, lambda root: write(root, f"{ITEM}/scripts/tool.sh", "true")),
+    "rule file type": (5, lambda root: write(root, f"{ITEM}/rules/notes.txt", "x")),
+    "rule subfolder": (5, lambda root: write(root, f"{ITEM}/rules/python/style.md", "x")),
+    "rule name format": (3, lambda root: write(root, f"{ITEM}/rules/Test_Rules.md", "x")),
+    "duplicate rule name": (8, lambda root: write(root, f"{SHARED_ITEM}/rules/sample-rule.md", "# Other\n")),
+    "empty rule paths": (14, lambda root: replace(root, RULE, RULE_PATHS, "paths:\n")),
+    "empty rule pattern": (14, lambda root: replace(root, RULE, RULE_PATHS, 'paths:\n  - "src/**"\n  - ""\n')),
+    "trailing comma in rule paths": (14, lambda root: replace(root, RULE, RULE_PATHS, 'paths: "src/**, "\n')),
     "author missing": (6, lambda root: replace(root, f"{ITEM}/README.md", "author: Sample Author\n", "")),
     "scope value": (
         6,
@@ -85,6 +94,14 @@ class CheckStructureTest(unittest.TestCase):
         self.assertTrue((self.root / ITEM / "plugins").is_dir())
         self.assertEqual(check_structure.check(self.root), [])
 
+    def test_rule_paths_forms_pass(self):
+        for form in ('paths: "src/**/*.py, tests/**"\n', 'paths: ["src/**/*.py", "tests/**"]\n', "paths: src/**\n"):
+            with self.subTest(form):
+                shutil.rmtree(self.root)
+                shutil.copytree(VALID, self.root)
+                replace(self.root, RULE, RULE_PATHS, form)
+                self.assertEqual(check_structure.check(self.root), [])
+
     def test_hub_passes(self):
         findings = check_structure.check(TOOLS.parent)
         self.assertEqual(findings, [], [str(finding) for finding in findings])
@@ -99,7 +116,7 @@ class CheckStructureTest(unittest.TestCase):
                 self.assertEqual([finding.rule for finding in findings], [rule], [str(f) for f in findings])
 
     def test_every_rule_has_a_break_case(self):
-        self.assertEqual(sorted({rule for rule, _ in BREAK_CASES.values()}), list(range(1, 14)))
+        self.assertEqual(sorted({rule for rule, _ in BREAK_CASES.values()}), list(range(1, 15)))
 
     def test_command_line_exit_codes(self):
         passing = subprocess.run([sys.executable, SCRIPT, "--root", self.root], capture_output=True, text=True)
