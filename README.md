@@ -1,11 +1,12 @@
-# claude-hub
+# Claude Hub
 
 Shared collection of Claude Code skills, hooks and plugins. Anyone can install items from it and add new
 ones.
 
 ## Use an item
 
-1. Clone this repository and start Claude Code in the clone.
+1. Clone this repository (`git clone git@github.com:edvigsmirnov/claude-hub.git`) and
+   start Claude Code in the clone.
 2. Ask Claude to install an item by its folder path: "install `<category>/<item>`".
 
 Each item's README says what it does, what it needs and how to use it. After a pull, ask "update `<item path>`"

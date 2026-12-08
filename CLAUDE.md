@@ -1,4 +1,4 @@
-# claude-hub
+# Claude Hub
 
 Collection of Claude Code items; layout and rules in `README.md`. Requests to install, update or remove an item
 follow the flows below.
