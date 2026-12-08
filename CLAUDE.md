@@ -71,6 +71,8 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
   `~/.cache/claude-hub/`: Claude Code loads no rules or `CLAUDE.md` from a folder inside a session scratchpad
   (`claude/s/<digits>/scratchpad`). A probe project's plugins load only after its trust dialog, whose default
   answer is "No, exit".
+- A plugin's `bin/` folder goes after the system folders on the Bash tool `PATH` (Claude Code 2.1.339), so it
+  cannot replace a system tool such as `pkill`.
 - Commit messages: one line, `<type>: <subject>`, types `dev`, `feat`, `fix`, `misc`.
 - One commit per plugin (`<item>/plugins/<name>/` and its README lines), one per item's skill changes, one for
   hub-level files (`CLAUDE.md`, `.gitignore`, `tools/`); a README with hunks of several kinds is split by hunk.
