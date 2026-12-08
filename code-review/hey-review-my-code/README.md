@@ -31,7 +31,7 @@ at the start of every session, about 500 tokens of context each.
 | `/hey-review-my-code` | without text: a menu by review state (start a review of the branch, the uncommitted changes or all code; continue; fix; new review) |
 | `/hey-review-my-code <what to review, and the task>` | reviews the target named in words: "my branch", "the uncommitted changes", "MR 42", "src/auth", "all code", optionally "task: PROJ-101" |
 | `/hey-review-my-code-fix [IDs \| all]` | applies the saved fix patches; without IDs it asks |
-| `/hey-review-my-code-new-session` | continues a review too large for one session in a fresh session; added by `hey-review-my-code-plugin` |
+| `/hey-review-my-code-fresh-session` | continues a review too large for one session in a fresh session; added by `hey-review-my-code-plugin` |
 
 Optional tools:
 
@@ -54,5 +54,5 @@ commits. Delete a folder there to drop an old review.
 
 On Windows use Git Bash; when `python3` is missing, Claude runs `python` or `py -3`.
 
-`/hey-review-my-code-new-session` is a mod command and needs a Claude Code version with mods; without them, or
+`/hey-review-my-code-fresh-session` is a mod command and needs a Claude Code version with mods; without them, or
 when managed settings block skills-directory plugins, use `/clear` and `/hey-review-my-code`.

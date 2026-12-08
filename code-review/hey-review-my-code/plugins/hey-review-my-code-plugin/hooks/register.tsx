@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-const COMMAND_NAME = 'hey-review-my-code-new-session'
+const COMMAND_NAME = 'hey-review-my-code-fresh-session'
 const RETRY_DELAY_MS = 300
 const RETRY_COUNT = 20
 const FALLBACK_TEXT = `${COMMAND_NAME} failed; run /clear and /hey-review-my-code by hand.`
