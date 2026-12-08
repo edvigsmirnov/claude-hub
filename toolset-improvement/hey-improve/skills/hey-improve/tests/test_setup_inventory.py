@@ -40,12 +40,12 @@ class FixtureSetup:
 
     def write_user(self):
         hook = {"type": "command", "command": "python3 ~/.claude/hooks/guard.py"}
-        hub_hook = {"type": "command", "command": f"python3 {self.claude}/hooks/hey-guard/guard.py"}
+        folder_hook = {"type": "command", "command": f"python3 {self.claude}/hooks/hey-guard/guard.py"}
         write_json(self.claude / "settings.json", {
             "env": {"GUARD_LIMIT": "5"},
             "permissions": {"allow": ["Bash(git status)"], "deny": ["Read(./.env)"]},
             "statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"},
-            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook, hub_hook]}],
+            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook, folder_hook]}],
                       "UserPromptSubmit": [{"hooks": [{"type": "prompt", "prompt": "Check  the\nreply"}]}]},
             "enabledPlugins": {"tools@market": True, "gone@market": True, "hey-plugin@skills-dir": True},
             "extraKnownMarketplaces": {"local": {"source": {"source": "directory", "path": "/somewhere"}}},
@@ -78,9 +78,6 @@ class FixtureSetup:
         write(self.claude / "RULES-EXTRA.md", "Extra\n@CLAUDE.md\n")
         write(self.claude / "rules" / "style.md", "Style\n")
         write(self.claude / "projects" / "-work-app" / "memory" / "fact.md", "fact\n")
-        write_json(self.claude / "hub-installed.json", {"projects/hey": {
-            "commit": "abc", "target": str(self.claude),
-            "parts": ["skills/hey-main", "plugins/hey-plugin", "hooks/hey-guard"]}})
 
     def write_managed(self):
         write_json(self.managed / "managed-settings.json", {"permissions": {"deny": ["WebFetch"]},
@@ -177,20 +174,20 @@ class InventoryTest(unittest.TestCase):
         self.assertFalse(self.find("plugin", "gone@market")["installed"])
         self.assertFalse(self.find("plugin", "policy@market", layer="managed")["installed"])
         skills_plugin = self.find("plugin", "hey-plugin@skills-dir")
-        self.assertEqual((skills_plugin["origin"], skills_plugin["modules"]), ("hub:projects/hey", 1))
+        self.assertEqual((skills_plugin["origin"], skills_plugin["modules"]), ("own", 1))
 
     def test_plugin_content(self):
         self.find("skill", "tool-skill", layer="plugin", plugin="tools@market")
         self.find("command", "tool-command", layer="plugin")
         self.find("agent", "tool-agent", layer="plugin")
         self.find("hook", "tools-start", layer="plugin", event="SessionStart", matcher="startup")
-        self.find("hook", "python3 ${CLAUDE_PLUGIN_ROOT}/stop.py", origin="hub:projects/hey")
+        self.find("hook", "python3 ${CLAUDE_PLUGIN_ROOT}/stop.py", origin="own")
 
     def test_skills_with_origin_and_details(self):
         own = self.find("skill", "own-skill", layer="user", origin="own")
         self.assertEqual((own["description"], own["model_invocation"], own["has_tests"]), ("Does own things.", False, True))
-        hub = self.find("skill", "hey-main", origin="hub:projects/hey")
-        self.assertEqual(hub["description"], "Folded description.")
+        folded = self.find("skill", "hey-main", origin="own")
+        self.assertEqual(folded["description"], "Folded description.")
         locked = self.find("skill", "locked", origin="skill-lock:owner/repository")
         self.assertTrue(locked["link_exists"])
         self.assertFalse(self.find("skill", "dangling")["link_exists"])
@@ -205,7 +202,6 @@ class InventoryTest(unittest.TestCase):
 
     def test_settings_hooks(self):
         self.find("hook", "python3 ~/.claude/hooks/guard.py", event="PreToolUse", matcher="Bash", origin="own")
-        self.find("hook", f"python3 {self.setup.claude}/hooks/hey-guard/guard.py", origin="hub:projects/hey")
         self.find("hook", "Check the reply", type="prompt")
 
     def test_instruction_files_and_imports(self):

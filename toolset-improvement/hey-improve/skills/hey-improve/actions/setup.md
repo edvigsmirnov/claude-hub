@@ -17,8 +17,7 @@ the skills with zero uses. Read the facts file whole; it is capped at about 15k 
 
 The facts hold one row per item, grouped by kind, rows with hits first:
 `name | layer, origin[, project] | uses | details | hits <category>: <text>; ...`. Layers are `managed`, `user`,
-`project`, `local` and `plugin`; origins are `own`, `hub:<item path>` (installed from a hub, recorded in
-`hub-installed.json`), `marketplace:<name>`, `skill-lock:<source>` (`~/.agents/.skill-lock.json`) and `synced`
+`project`, `local` and `plugin`; origins are `own`, `marketplace:<name>`, `skill-lock:<source>` (`~/.agents/.skill-lock.json`) and `synced`
 (claude.ai skills). `findings` holds overlapping description pairs and claude.ai connectors waiting for
 authentication; `unmatched_usage` holds used names with no item: built-in commands, mod commands of plugins,
 renamed or removed skills, claude.ai connectors.
@@ -79,8 +78,7 @@ Change the setup only when the user asks, and only the verdicts they name:
 
 1. Copy each file the change touches to `<running claude dir>/hey-improve/backups/<date>/`, keeping its path
    below the home folder, and name the backup in the reply.
-2. Use the owning tool where one exists: `/plugin` to disable or uninstall a plugin, `/mcp` for servers, the hub's
-   Remove flow for `hub:` items, the installer named in `~/.agents/.skill-lock.json` for `skill-lock:` items,
+2. Use the owning tool where one exists: `/plugin` to disable or uninstall a plugin, `/mcp` for servers, the installer named in `~/.agents/.skill-lock.json` for `skill-lock:` items,
    claude.ai settings for `synced` skills. Edit settings files only for rules, hooks and env.
 3. Check JSON files with `python3 -m json.tool <file>` after an edit, then rerun the collector and show which hits
    are gone. Plugins and hooks change at the next session start.

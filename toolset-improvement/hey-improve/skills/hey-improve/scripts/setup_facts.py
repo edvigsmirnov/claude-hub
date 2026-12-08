@@ -381,7 +381,7 @@ def apply_broken_rules(items, servers_needing_auth):
 
 def apply_own_item_rules(items):
     for item in items:
-        if item["kind"] != "skill" or not (item["origin"] == "own" or item["origin"].startswith("hub:")):
+        if item["kind"] != "skill" or item["origin"] != "own":
             continue
         if item.get("lines", 0) > SKILL_LINE_LIMIT:
             add_hit(item, "own", f"SKILL.md has {item['lines']} lines; the skill guide keeps it under "

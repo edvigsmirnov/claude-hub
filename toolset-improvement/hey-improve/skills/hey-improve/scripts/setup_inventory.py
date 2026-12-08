@@ -13,7 +13,6 @@ KINDS = ("settings", "permission", "env", "status-line", "mcp-server", "marketpl
          "agent", "hook", "instructions", "memory")
 LAYERS = ("managed", "user", "project", "local", "plugin")
 PERMISSION_LISTS = ("allow", "ask", "deny")
-HUB_RECORD = "hub-installed.json"
 SKILL_LOCK = ".skill-lock.json"
 IMPORT_LINE = re.compile(r"^@(\S+)\s*$")
 HOOK_TEXT_LIMIT = 200
@@ -180,23 +179,7 @@ def list_plugin_content(root, plugin, layer, origin, **details):
     return items
 
 
-def read_hub_parts(claude_dir):
-    """Installed part folders recorded by the hub, mapped to their item path."""
-    parts = {}
-    for item_path, entry in (read_json(claude_dir / HUB_RECORD) or {}).items():
-        if not isinstance(entry, dict):
-            continue
-        target = Path(entry.get("target") or claude_dir).expanduser()
-        for part in entry.get("parts") or []:
-            name = Path(part).name
-            parts[str(target / "skills" / name)] = item_path
-            parts[str(target / part)] = item_path
-    return parts
-
-
-def get_skill_origin(folder, hub_parts, locked_skills, agents_dir):
-    if str(folder) in hub_parts:
-        return f"hub:{hub_parts[str(folder)]}"
+def get_skill_origin(folder, locked_skills, agents_dir):
     if folder.name in locked_skills and folder.is_symlink():
         target = folder.resolve()
         if agents_dir.resolve() in target.parents:
@@ -204,7 +187,7 @@ def get_skill_origin(folder, hub_parts, locked_skills, agents_dir):
     return "own"
 
 
-def list_skill_folder(skills_dir, layer, hub_parts, locked_skills, agents_dir, **details):
+def list_skill_folder(skills_dir, layer, locked_skills, agents_dir, **details):
     """Plain skills and skills-directory plugins in one `skills/` folder."""
     items = []
     if not skills_dir.is_dir():
@@ -212,7 +195,7 @@ def list_skill_folder(skills_dir, layer, hub_parts, locked_skills, agents_dir, *
     for folder in sorted(skills_dir.iterdir()):
         if folder.name == "synced" or not (folder.is_dir() or folder.is_symlink()):
             continue
-        origin = get_skill_origin(folder, hub_parts, locked_skills, agents_dir)
+        origin = get_skill_origin(folder, locked_skills, agents_dir)
         link = {"link": str(Path(folder.readlink())), "link_exists": folder.exists()} if folder.is_symlink() else {}
         manifest_file = folder / ".claude-plugin" / "plugin.json"
         if manifest_file.is_file():
@@ -294,17 +277,6 @@ def list_rule_files(folder, layer, seen, **details):
     return items
 
 
-def mark_hub_hooks(items, hub_parts):
-    """Settings hooks whose command runs a file of a hub part, as the fallback install writes them."""
-    for item in items:
-        if item["kind"] != "hook" or item["origin"] != "own":
-            continue
-        for part_path, item_path in hub_parts.items():
-            if part_path + "/" in item["name"]:
-                item["origin"] = f"hub:{item_path}"
-                break
-
-
 def list_projects(global_config, claude_dir):
     """Project folders known to Claude Code that still exist, without the folder whose `.claude` is the user one."""
     projects = []
@@ -326,7 +298,7 @@ def get_mcp_json_state(name, project_settings):
     return None
 
 
-def list_project_items(project, project_entry, claude_dir, hub_parts, locked_skills, agents_dir, seen, enabled):
+def list_project_items(project, project_entry, claude_dir, locked_skills, agents_dir, seen, enabled):
     details = {"project": str(project)}
     items = []
     settings_files = (("project", project / ".claude" / "settings.json"),
@@ -342,8 +314,7 @@ def list_project_items(project, project_entry, claude_dir, hub_parts, locked_ski
     for server in list_server_items((read_json(mcp_file) or {}).get("mcpServers"), mcp_file, "project", **details):
         server["enabled"] = get_mcp_json_state(server["name"], project_settings)
         items.append(server)
-    items += list_skill_folder(project / ".claude" / "skills", "project", hub_parts, locked_skills, agents_dir,
-                               **details)
+    items += list_skill_folder(project / ".claude" / "skills", "project", locked_skills, agents_dir, **details)
     items += list_markdown_items("command", project / ".claude" / "commands", "project", **details)
     items += list_markdown_items("agent", project / ".claude" / "agents", "project", **details)
     items += list_instruction_files(project / "CLAUDE.md", "project", seen, **details)
@@ -359,7 +330,6 @@ def collect_inventory(claude_dir=None, managed_dir=None, agents_dir=None):
     agents_dir = Path(agents_dir or Path.home() / ".agents")
     global_config_path = get_global_config_path(claude_dir)
     global_config = read_json(global_config_path) or {}
-    hub_parts = read_hub_parts(claude_dir)
     locked_skills = (read_json(agents_dir / SKILL_LOCK) or {}).get("skills") or {}
     seen = set()
     enabled = {}
@@ -380,7 +350,7 @@ def collect_inventory(claude_dir=None, managed_dir=None, agents_dir=None):
         items += settings_items
         enabled[("user", None)] = {**enabled.get(("user", None), {}), **user_enabled}
     items += list_server_items(global_config.get("mcpServers"), global_config_path, "user")
-    items += list_skill_folder(claude_dir / "skills", "user", hub_parts, locked_skills, agents_dir)
+    items += list_skill_folder(claude_dir / "skills", "user", locked_skills, agents_dir)
     items += list_synced_skills(claude_dir / "skills")
     items += list_markdown_items("command", claude_dir / "commands", "user")
     items += list_markdown_items("agent", claude_dir / "agents", "user")
@@ -389,12 +359,10 @@ def collect_inventory(claude_dir=None, managed_dir=None, agents_dir=None):
 
     for project in list_projects(global_config, claude_dir):
         project_entry = global_config["projects"].get(str(project)) or {}
-        items += list_project_items(project, project_entry, claude_dir, hub_parts, locked_skills, agents_dir, seen,
-                                    enabled)
+        items += list_project_items(project, project_entry, claude_dir, locked_skills, agents_dir, seen, enabled)
 
     skills_directory_plugins = [item["name"] for item in items if item["kind"] == "plugin"]
     items += list_plugins(claude_dir, enabled, skills_directory_plugins)
-    mark_hub_hooks(items, hub_parts)
     for path in sorted(claude_dir.glob("projects/*/memory/*.md")):
         items.append(make_item("memory", path.name, path, "local", project_folder=path.parent.parent.name,
                                size=path.stat().st_size))
