@@ -28,7 +28,7 @@ Use `python` or `py -3` where `python3` does not exist. Run `status` first whene
 `/hey-review-my-code` without text: run `status` and ask one question by its `state:` line, recommended option first:
 
 - `none`: Branch against the default branch (`init`), Uncommitted changes only (`init --base HEAD`), All code (`init --whole`); a described scope comes through the free-text answer.
-- `in-progress`: Continue, Start a new review. Continue runs here when the menu is the session's first review action; later in a session it tells the user to type `/hey-review-my-code-new-session`.
+- `in-progress`: Continue, Start a new review. Continue runs here when the menu is the session's first review action; later in a session it tells the user to type `/hey-review-my-code-fresh-session`.
 - `findings-open`: Fix all, Fix chosen findings (IDs in the free-text answer), Start a new review.
 - `fixed`: Start a new review, Show the report link.
 
@@ -57,7 +57,7 @@ The words `continue` and `fix <IDs|all>` run § 3 from the next group and § 7.
 **Goal:** <what the change should do> (<source>).
 
 **How the review goes:**
-1. Read the change in <n> parts: <part names>.< Too big for one session: <k> sessions, each next one started with /hey-review-my-code-new-session.>
+1. Read the change in <n> parts: <part names>.< Too big for one session: <k> sessions, each next one started with /hey-review-my-code-fresh-session.>
 2. Check <areas>. Security <is checked | is skipped>: <reason>.
 3. Get a starting point: <checks; reused results and why>.
 4. Prove every problem with a run, then write and test its fix in a separate copy.
@@ -99,7 +99,7 @@ Work through the groups in the order `status` gives. For each reading group:
    Find the callers and siblings of every new or changed symbol (`ast-grep`, else `grep`), reading their matches rather than their files. Keep what later steps need in `<work>/candidates.md`, so a whole file is not read twice. Code from an earlier group or session stays open to you: read the range a feature, caller or proof needs.
 2. Note candidates per area, then prove them (section 4).
 3. Save: write proven findings and `checked` entries into `<work>/review.json`, unproven candidates into `<work>/candidates.md`, then `mark group-<n>` and run `status`.
-4. Stop at this group boundary when the next group belongs to a later session, when a context-size note appears, or when the current context plus the next group's size from `status` would pass 250k. Post one line, `Review session <k> of <n> done; run /hey-review-my-code-new-session (or /clear, then /hey-review-my-code).`, and nothing else.
+4. Stop at this group boundary when the next group belongs to a later session, when a context-size note appears, or when the current context plus the next group's size from `status` would pass 250k. Post one line, `Review session <k> of <n> done; run /hey-review-my-code-fresh-session (or /clear, then /hey-review-my-code).`, and nothing else.
 
 **Second pass**, optional: for a group the threat pass or the design classification marks as high risk, run a second candidate pass in a fresh context (a subagent where the client has one) that reads the group without `candidates.md`; merge its candidates before proving.
 
