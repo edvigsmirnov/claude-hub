@@ -65,6 +65,7 @@
     },
     "integration": {"checked": ["Route names follow the existing /session prefix."], "findings": []},
     "simplicity": {"checked": ["No duplicated refresh logic."], "findings": []},
-    "comments": {"checked": ["New comments are short and current."], "findings": []}
+    "comments": {"checked": ["New comments are short and current."], "findings": []},
+    "naming": {"checked": ["New names say what the session code does."], "findings": []}
   }
 }

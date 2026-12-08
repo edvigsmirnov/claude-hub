@@ -13,6 +13,7 @@ Commands (run inside the reviewed repo or folder):
   apply ID ... | apply all
   mutate SPEC.json [--timeout SECONDS]
   test-map [--coverage FILE ...]   (lcov or Cobertura XML)
+  new-names          (identifiers on added lines that the base tree does not contain)
 
 --work DIR before the command picks a work folder; the default is the newest one.
 """
@@ -31,8 +32,8 @@ import tempfile
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
-SECTION_ORDER = "TBXQDISC"
-FINDING_ID = re.compile(r"^([TBXQDISC])([0-9]+)$")
+SECTION_ORDER = "TBXQDISCN"
+FINDING_ID = re.compile(r"^([TBXQDISCN])([0-9]+)$")
 BASE_CANDIDATES = [
     "origin/HEAD", "origin/main", "origin/master", "origin/develop", "origin/dev",
     "main", "master", "develop", "dev",
@@ -62,6 +63,8 @@ IMPORT_LINE = re.compile(
     r"^\s*(#\s*include|@?import|from|use|using|require\w*|include\w*|load|source)\b"
     r"|\b(require|import|import_module)\s*\("
 )
+IDENTIFIER = re.compile(r"(?<!\w)[^\W\d]\w*")
+HUNK_HEADER = re.compile(r"^@@ -[0-9,]+ \+([0-9]+)")
 DATA_SUFFIXES = {
     ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".tsv", ".ini", ".cfg", ".conf", ".properties",
     ".asset", ".prefab", ".unity", ".mat", ".anim", ".controller", ".png", ".jpg", ".jpeg", ".gif", ".bmp",
@@ -420,12 +423,12 @@ def count_sessions(tokens):
     return max(1, -(-tokens // SESSION_READ_TOKENS))
 
 
-def read_function_context_diff(root, mode, base, head, path, env):
+def read_file_diff(root, mode, base, head, path, env, context_option="--function-context"):
     pathspec = f":(literal){path}"
     if mode == "mr":
-        return run_git(root, "diff", "--function-context", "--no-renames", base, head, "--", pathspec).stdout
+        return run_git(root, "diff", context_option, "--no-renames", base, head, "--", pathspec).stdout
     return run_git(
-        root, "diff", "--cached", "--function-context", "--no-renames", base, "--", pathspec, env=env,
+        root, "diff", "--cached", context_option, "--no-renames", base, "--", pathspec, env=env,
     ).stdout
 
 
@@ -441,7 +444,7 @@ def add_reading_sizes(root, mode, base, head, files):
     index = open_snapshot_index(root) if mode == "diff" else contextlib.nullcontext()
     with index as env:
         for entry in readable:
-            diff = read_function_context_diff(root, mode, base, head, entry["path"], env)
+            diff = read_file_diff(root, mode, base, head, entry["path"], env)
             entry["tokens"] = estimate_tokens(len(diff))
 
 
@@ -1258,6 +1261,59 @@ def run_test_map(arguments):
     print_test_map(state["test_map"])
 
 
+def list_added_lines(diff):
+    """Yields (line number, text) of the added lines of a one-file diff made with -U0."""
+    line_number = None
+    for line in diff.decode("utf-8", "replace").split("\n"):
+        header = HUNK_HEADER.match(line)
+        if header:
+            line_number = int(header.group(1))
+        elif line_number is not None and line.startswith("+"):
+            yield line_number, line[1:]
+            line_number += 1
+
+
+def find_added_names(state):
+    """Returns {name: ["path:line", ...]} of the identifiers on added lines of source and test files."""
+    root = Path(state["root"])
+    names = {}
+    index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
+    with index as env:
+        for entry in state["files"]:
+            if entry["class"] not in GROUPED_CLASSES or entry["binary"]:
+                continue
+            diff = read_file_diff(root, state["mode"], state["base"], state["head"], entry["path"], env, "-U0")
+            for line_number, text in list_added_lines(diff):
+                for match in IDENTIFIER.finditer(text):
+                    names.setdefault(match.group(), []).append(f"{entry['path']}:{line_number}")
+    return names
+
+
+def find_base_names(state, names):
+    """Returns the names that occur as whole words anywhere in the base tree."""
+    patterns = "".join(f"{name}\n" for name in names).encode("utf-8")
+    result = run_git(
+        Path(state["root"]), "grep", "-o", "-h", "-w", "-F", "-I", "-f", "-", state["base"],
+        check=False, input_bytes=patterns,
+    )
+    if result.returncode > 1:
+        raise ReviewError(f"git grep failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+    return set(result.stdout.decode("utf-8", "replace").split("\n"))
+
+
+def run_new_names(arguments):
+    state = load_state(find_work(arguments))
+    if state["mode"] == "whole":
+        raise ReviewError("a whole review has no base; every name in the target is new")
+    names = find_added_names(state)
+    known = find_base_names(state, names) if names else set()
+    new_names = {name: places for name, places in names.items() if name not in known}
+    print(f"new names: {len(new_names)} of {len(names)} names on added lines")
+    for name, places in new_names.items():
+        more = f" (+{len(places) - 1} more)" if len(places) > 1 else ""
+        print(f"  {name}  {places[0]}{more}")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work", help="work folder; default: newest of this repo or folder")
@@ -1316,6 +1372,10 @@ def build_parser():
     test_map = commands.add_parser("test-map", help="map each grouped source file to the tests that refer to it")
     test_map.add_argument("--coverage", nargs="+", default=[], help="lcov or Cobertura XML coverage reports")
     test_map.set_defaults(handler=run_test_map)
+
+    commands.add_parser(
+        "new-names", help="list identifiers on added lines that the base tree does not contain",
+    ).set_defaults(handler=run_new_names)
     return parser
 
 

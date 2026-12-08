@@ -225,6 +225,8 @@ class ReviewScriptTest(unittest.TestCase):
     def test_apply_keeps_finding_order_and_reports_failures(self):
         self.init_review()
         worktree = Path(self.review("worktree", "create").split("worktree: ", 1)[1].strip())
+        self.write("src/new mod.py", "RENAMED = 1\n", folder=worktree)
+        self.review("patch", "save", "N1")
         self.write("src/app.py", "def run():\n    return 4\n", folder=worktree)
         self.review("patch", "save", "B10")
         self.write("README.md", "# App\n\nUsage.\nMore.\n", folder=worktree)
@@ -235,9 +237,10 @@ class ReviewScriptTest(unittest.TestCase):
 
         self.write("src/app.py", "def run():\n    return 99\n")
         output = self.review("apply", "all", expect=1)
-        self.assertIn("applied: T1 B2", output)
+        self.assertIn("applied: T1 B2 N1", output)
         self.assertIn("failed: B10:", output)
         self.assertEqual((self.repo / "src/app.py").read_text(), "def run():\n    return 99\n")
+        self.assertEqual((self.repo / "src/new mod.py").read_text(), "RENAMED = 1\n")
         self.assertEqual((self.repo / "src/extra file.py").read_text(), "EXTRA = 3\n")
 
     def test_bad_finding_id_is_rejected(self):
@@ -547,6 +550,43 @@ class ReviewScriptTest(unittest.TestCase):
         broken = self.top / "coverage.xml"
         broken.write_text("<coverage><unclosed></coverage>")
         self.assertIn("is not valid Cobertura XML", self.read_review_error("test-map", "--coverage", str(broken)))
+
+    def test_new_names_lists_added_identifiers_missing_from_base_tree(self):
+        self.write(
+            "src/app.py",
+            "def run():\n    return compute_größe(OLD, 0xFF)\n\n\ndef compute_größe(value, limit):\n    return value\n",
+        )
+        self.write("README.md", "# App\n\nUsage with documented_word.\n")
+        self.init_review()
+
+        output = self.review("new-names")
+
+        self.assertEqual(output.splitlines(), [
+            "new names: 5 of 8 names on added lines",
+            "  compute_größe  src/app.py:2 (+1 more)",
+            "  value  src/app.py:5 (+1 more)",
+            "  limit  src/app.py:5",
+            "  EXTRA  src/extra file.py:1",
+            "  NEW  src/new mod.py:1",
+        ])
+
+    def test_new_names_in_merge_request_mode_reads_pushed_head_only(self):
+        self.write("src/app.py", "def run():\n    return pushed_total\n")
+        self.git(self.repo, "commit", "--quiet", "-m", "pushed change", "--", "src/app.py")
+        self.git(self.repo, "push", "--quiet", "origin", "feature:refs/merge-requests/7/head")
+        self.write("src/app.py", "def run():\n    return local_total\n")
+        self.init_review("--mr", "7")
+
+        output = self.review("new-names")
+
+        self.assertEqual(output.splitlines(), [
+            "new names: 1 of 2 names on added lines",
+            "  pushed_total  src/app.py:2",
+        ])
+
+    def test_new_names_refuses_whole_review(self):
+        self.init_review("--whole")
+        self.assertIn("a whole review has no base", self.read_review_error("new-names"))
 
 
 if __name__ == "__main__":

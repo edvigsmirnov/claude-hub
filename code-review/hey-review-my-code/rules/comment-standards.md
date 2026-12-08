@@ -1,0 +1,23 @@
+# Comment standards
+
+Every comment written or changed meets these criteria, in any language. The repository's own comment conventions
+and lint win where they differ.
+
+1. **Purpose**: a comment states what the code cannot show: why a choice was made, a workaround, an order that
+   matters, a warning about code that looks removable, or the contract of an interface. It never restates the code.
+2. **Code first**: when a better name, an extracted function or variable, or an assertion says the same, change
+   the code instead of adding a comment.
+3. **Truth**: a comment matches the code beside it. A change that alters behaviour updates or deletes the comments
+   that describe it; every name, value and unit a comment mentions still exists and means the same.
+4. **Clarity**: one reading only: plain words, normal word order, the subject and what holds stated, no shorthand.
+5. **Brevity**: an inline comment is a few words or one line. Code that needs many lines of explanation is
+   restructured instead. An interface comment is as long as its contract needs.
+6. **Locality**: a comment describes the code beside it, not code elsewhere; one fact lives in one place.
+7. **Interface**: an interface comment says how to use the unit (inputs, outputs, units, ranges, empty or null
+   meaning, side effects, errors), never how it works inside.
+8. **No history**: no change logs, author names, dates or old behaviour; version control keeps them. No
+   commented-out code.
+9. **Self-contained**: a comment states the fact, never only a pointer to a plan, spec or discussion. Links fit
+   stable external sources: a standard, copied code, an issue on a `TODO` or workaround.
+10. **Open work**: a `TODO` names an owner or issue in the repository's format and says what is missing.
+11. **No noise**: no position markers, closing-brace labels, or boilerplate docs that repeat the signature.

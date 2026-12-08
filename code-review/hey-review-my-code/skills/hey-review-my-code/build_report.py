@@ -24,6 +24,7 @@ SECTIONS = [
     {"id": "integration", "letter": "I", "title": "Integration and conventions"},
     {"id": "simplicity", "letter": "S", "title": "Duplication and simplicity"},
     {"id": "comments", "letter": "C", "title": "Comments"},
+    {"id": "naming", "letter": "N", "title": "Naming"},
 ]
 SEVERITIES = {"blocker": "Blocker", "should-fix": "Should fix", "nit": "Nit"}
 VERDICTS = {"ship": "Ready to merge", "fix-first": "Fix before merge", "rework": "Needs rework"}

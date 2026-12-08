@@ -52,7 +52,7 @@ def make_valid_review():
         "questions": ["Keep the old endpoint?"],
         "verification": [{"command": "make test", "result": "12 passed"}],
         "groups": [{"name": "Session cache", "files": ["src/app.py", "tests/test_app.py"]}],
-        "areas": ["task", "bugs", "tests", "design", "integration", "simplicity", "comments"],
+        "areas": ["task", "bugs", "tests", "design", "integration", "simplicity", "comments", "naming"],
         "areasSkipped": {"security": "No input, network or file handling changed."},
     }
 
@@ -361,7 +361,7 @@ class CommandTest(unittest.TestCase):
         data = json.loads(embedded)
         self.assertEqual([finding["id"] for finding in data["sections"]["bugs"]["findings"]], ["B2", "B1"])
         schema = json.loads(re.search(r"const SCHEMA = (.*?);\n", page).group(1))
-        self.assertEqual([section["letter"] for section in schema["sections"]], list("TBXQDISC"))
+        self.assertEqual([section["letter"] for section in schema["sections"]], list("TBXQDISCN"))
 
     def test_page_embeds_coverage_from_work_folder(self):
         write_state(self.folder, test_map=TEST_MAP)

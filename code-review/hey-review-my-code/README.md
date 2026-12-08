@@ -19,9 +19,10 @@ answers. It ends with a report page and a chat summary whose sections are number
 applies one finding. A suspected security hole or data loss that cannot be proven with the tools at hand is asked
 as a question, never listed as a finding.
 
-The rule `test-standards` lists the criteria every test Claude writes or changes meets, in any project, and the
-review checks tests against the same criteria. Claude Code loads the rule at the start of every session, about 500
-tokens of context.
+Three rules list the criteria Claude follows in any project whenever it writes or changes code, and the review
+checks the change against the same criteria: `test-standards` for tests, `comment-standards` for comments,
+`naming-standards` for names. The repository's own conventions win where they differ. Claude Code loads the rules
+at the start of every session, about 500 tokens of context each.
 
 ## How to use
 

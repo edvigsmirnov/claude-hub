@@ -68,9 +68,8 @@ First classify the change and record the class with its reason as the first `che
 ## Integration, conventions and docs (`integration`, I)
 
 - New code reuses existing helpers, types and framework features instead of reimplementing them. Proof: the existing helper at `path:line` and the reimplementation.
-- The change follows the file's idioms and the repository's naming, layout, error handling, logging and test style (rule sources above).
+- The change follows the file's idioms and the repository's layout, error handling, logging and test style (rule sources above). Names are the Naming area's.
 - New failure paths report errors the way sibling code does (logged, returned or raised, counted across the siblings).
-- A name that says something the code does not do (a `get` that writes, an `isValid` that also saves, a count named as an index) is a finding without a counted convention. Proof: the name and the lines that contradict it.
 - Docs, changelogs, config samples and API descriptions that describe changed behaviour are updated in the same change.
 - Style or formatting changes are not mixed into functional changes of the same hunks, unless the repository's formatter produced them. Proof: the hunk with both kinds and the formatter run.
 - Generated files are regenerated, not hand-edited: rerun the generator when cheap and diff.
@@ -89,14 +88,58 @@ Proof: counts of implementations, call sites, copies, function length, nesting d
 
 Comments are judged by how close they are to the change:
 
-- **New:** comments the change adds or rewrites, docstrings in new code, and every comment of a new file; with `init --whole`, every comment in the target. Take them from the added lines of `git diff -U0 <base>` (lines starting with `+` and a comment marker) and from new untracked files in full. Judged fully against the rules below: content, length and style.
-- **Nearby:** existing comments inside a changed function or directly above a changed line, taken from the unchanged lines with a comment marker in `git diff --function-context <base>`. Judged for content only: the comment is still true for the changed code and still fits it. Length and style are no finding here.
+- **New:** comments the change adds or rewrites, docstrings in new code, and every comment of a new file; with `init --whole`, every comment in the target. Take them from the added lines of `git diff -U0 <base>` (lines starting with `+` and a comment marker) and from new untracked files in full. Judged against every criterion of the `comment-standards` rule: content, length and style.
+- **Nearby:** existing comments inside a changed function or directly above a changed line, taken from the unchanged lines with a comment marker in `git diff --function-context <base>`. Judged for Truth only: every identifier, literal, file name and unit the comment names still exists and means the same in the changed code (`grep -w` each); the condition, order or value it describes matches the changed lines; a comment moved or copied with code fits its new place. Length and style are no finding here.
 - Existing comments away from the change are out of scope.
 
-Rules and fixes:
+The loaded agent instructions, the repository's lint config and its documented conventions win over `comment-standards` where they differ. Breaks and their fixes, shown as code:
 
-- The rules come from the loaded agent instructions and the repository's lint config. When none exist: a comment is kept only when it marks real follow-up work (`TODO`) or states something the code cannot show, and it is short and plain, without history or ticket references.
-- Run the repository's own comment or doc lint when it has one, and keep only hits on new comments.
-- For a new comment that breaks the rules, the fix is a rename, an extracted function, a clearer structure or deletion, shown as code. For a nearby comment that the change made wrong, the fix is the corrected text, or deletion when the code now says it.
+| Criterion | Break | Fix |
+|---|---|---|
+| Purpose | restates the code | delete |
+| Code first | explains what a name, an extracted function or variable, or an assertion could say | rename, extract or assert |
+| Truth, Clarity | contradicts the code, or reads two ways | correct the text, or delete when the code now says it |
+| Brevity | many lines explaining a block | restructure; an interface contract may take what it needs |
+| Locality | describes code elsewhere, or repeats a comment kept elsewhere | move it to that code, or name it |
+| Interface | an interface comment describes the implementation | move it into the implementation, or delete |
+| No history | change log, author, date, old behaviour, commented-out code | delete |
+| Self-contained | only a pointer to a plan, spec or discussion | state the fact; an issue id may stay on a `TODO` or workaround |
+| Open work | a `TODO` without owner or issue, or without what is missing | add them in the repository's format |
+| No noise | position markers, closing-brace labels, boilerplate docs that repeat the signature | delete; shorten the function |
 
-Proof: `code` with the extraction command and the comment lines, or `build` with the lint output. A wrong nearby comment quotes the comment and the changed line that contradicts it.
+- Missing comments: a finding only with proof. A probe that simplifies code which looks removable breaks a test or a run, and neither the names nor a comment say why. The fix is a name first, else a short why comment. Missing interface docs count only as a repository convention break, with the count.
+- Not findings: legal headers, tool directives (`noqa`, `eslint-disable`, pragmas), generated and vendored files, doc formats the repository requires.
+- Run the repository's own comment or doc lint when configured (examples: Ruff `ERA001`, Sonar `S125`, clang-tidy `google-readability-todo`), and keep only hits on new comments.
+- Severity: a wrong or misleading comment is `should-fix`; the other breaks are `nit`.
+
+Proof: `code` with the extraction command and the comment lines; `build` with the lint output; for a wrong nearby comment, the comment and the changed line that contradicts it; for a missing comment, the probe run.
+
+## Naming (`naming`, N)
+
+Names are judged by how close they are to the change, as comments are:
+
+- **New:** names the change declares or renames: types, functions, parameters, fields, variables, constants, files, config keys. In a diff or merge request, `new-names` lists the identifiers on added lines of source and test files that the base tree does not contain, each with its first `path:line`; run it once per review and take each group's lines from it. Config keys and file names come from the diff. With `init --whole`, every name in the target is new. Judged against every criterion of the `naming-standards` rule.
+- **Nearby:** existing names whose thing the change altered (a function now does more, a variable now holds another unit or kind). Judged for Honest only: does the name still say what the thing is or does.
+- Existing names away from the change are out of scope.
+
+Form (case, prefixes and suffixes, file names, domain abbreviations) follows the repository, counted as in the rule sources above; consistency inside the file and module counts most. The meaning criteria hold in every repository (Clean Code ch. 2, A Philosophy of Software Design ch. 14, The Art of Readable Code ch. 2-3, the Google, .NET and Swift naming guidelines, PEP 8). Naming is subjective, so a finding needs a criterion and its proof, never taste:
+
+| Criterion | Break | Proof |
+|---|---|---|
+| Honest | a `get` that writes or returns nothing, an `is` that returns more than a boolean, a name that promises less than the function does, a plural for one value, a singular for a collection | the name and the lines that contradict it |
+| Precise | a vague word where the scope is wider than a few lines | the name, its scope (uses, files), and the precise name the code supports |
+| Consistent | a second word for a concept the repository already names, or one word for two meanings | counts of both words for that concept |
+| Distinct | near-identical names in one scope | both declarations |
+| Readable | an abbreviation neither widely known nor used in the repository, letters dropped inside a word | counts of the abbreviation and the full word in the repository |
+| Role, not type | the type or an encoding in the name | the declaration with its type |
+| Units and bounds | a quantity without its unit when the type does not carry it; a limit without inclusive or exclusive meaning | the declaration and a use that needs the unit |
+| Grammar of use | a side-effect function named as a noun, a query named as a command, a boolean not read as an assertion, a negated boolean | the call site |
+| Length follows scope | a one-letter or cryptic name with wide scope; a long name in a three-line scope | the scope |
+| One job | no precise name fits because the unit has several jobs | goes to Design as a separation-of-concerns finding |
+
+- A local convention that breaks a meaning criterion (the repository abbreviates the same word everywhere) is no finding: add a `questions` entry.
+- Severity: a dishonest name is `should-fix` (misleading names hurt comprehension more than meaningless ones, Avidan and Feitelson 2017), and so is a form break against a counted convention; the other criteria are `nit`. A rename of a public or exported name lists its callers and follows the compatibility check of Bugs.
+- The fix is the new name, applied to the declaration and every use, with the `grep -w` count before and after.
+- Run the repository's naming lint when configured (examples: Ruff `N` rules, ESLint `@typescript-eslint/naming-convention`, Checkstyle naming checks), and keep only hits on new names.
+
+Proof: `code` with the `new-names` line or the search, and the lines the criterion names; `build` with the lint output.

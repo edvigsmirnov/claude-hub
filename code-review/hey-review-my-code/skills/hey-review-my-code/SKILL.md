@@ -1,6 +1,6 @@
 ---
 name: hey-review-my-code
-description: Review code changes in the current session and report only findings proven by running code, tests or throwaway scripts. Triage first and wait for approval, then cover task fit, bugs, security, tests, design, integration and conventions, duplication and simplicity, and comments. Saves verified fixes as patches and applies them on request. Publishes the report as an artifact when artifact tools exist, otherwise as a local HTML file. Use for /hey-review-my-code, "review my changes", "review this branch", "review all code", "code review", "fix the findings", in place of the built-in code-review skill.
+description: Review code changes in the current session and report only findings proven by running code, tests or throwaway scripts. Triage first and wait for approval, then cover task fit, bugs, security, tests, design, integration and conventions, duplication and simplicity, comments, and naming. Saves verified fixes as patches and applies them on request. Publishes the report as an artifact when artifact tools exist, otherwise as a local HTML file. Use for /hey-review-my-code, "review my changes", "review this branch", "review all code", "code review", "fix the findings", in place of the built-in code-review skill.
 argument-hint: "[what to review, and the task]"
 ---
 
@@ -80,7 +80,7 @@ Run `check list`: results recorded for the same code (same tree key) are reused,
 
 ## 3. Review group by group
 
-Read `${CLAUDE_SKILL_DIR}/areas.md` once; it holds the checks and proof rules of each area.
+Read `${CLAUDE_SKILL_DIR}/areas.md` once; it holds the checks and proof rules of each area. The Tests, Comments and Naming areas check against the rules `test-standards`, `comment-standards` and `naming-standards`. They are in context when installed; read a missing one from `${CLAUDE_SKILL_DIR}/../../rules/<name>.md`.
 
 When this session wrote the change, review it as someone else's: take the intent from the task and the diff, not from memory of writing it, and recheck each assumption the code relies on. For feature work, run the design area's architecture check over all groups first, from outlines, import listings and call graphs rather than full reads; a structural finding can make detailed ones moot. Its results go into `review.json` and `candidates.md`, so later sessions keep them.
 
@@ -98,10 +98,10 @@ Work through the groups in the order `status` gives. For each reading group:
 
 1. Run `test-map`, with `--coverage <file>` when the repository writes an lcov or Cobertura report for this code. Confirm each reference by reading the test lines that use the file, then record `testMap`.
 2. Write one mutation per `tested` file into a spec and run `mutate` once, in the background when the tests take minutes.
-3. Check the test files of the groups against the `test-standards` rule. It is in context when installed; when it is not, read `${CLAUDE_SKILL_DIR}/../../rules/test-standards.md`. Run the scans and the repeated and shuffled runs from `areas.md`, Tests, and record `criteria`.
+3. Check the test files of the groups against the `test-standards` rule. Run the scans and the repeated and shuffled runs from `areas.md`, Tests, and record `criteria`.
 4. Prove the findings (section 4), save them, then `mark tests`.
 
-Areas and their finding IDs: `task` T, `bugs` B, `security` X, `tests` Q, `design` D, `integration` I, `simplicity` S, `comments` C.
+Areas and their finding IDs: `task` T, `bugs` B, `security` X, `tests` Q, `design` D, `integration` I, `simplicity` S, `comments` C, `naming` N.
 
 ## 4. Prove every finding
 
@@ -154,7 +154,7 @@ It prints a detached worktree of the exact state under review, untracked files i
         "command": "npm test -- auth", "result": "caught" }],
       "testMap": [{ "path": "src/auth/session.ts", "status": "tested", "tests": ["test/session.test.ts"] }],
       "criteria": [{ "name": "Determinism", "result": "met" }] },
-    "...": "one entry per area: task, bugs, security, tests, design, integration, simplicity, comments"
+    "...": "one entry per area: task, bugs, security, tests, design, integration, simplicity, comments, naming"
   },
   "questions": ["Decisions only the user can make."],
   "verification": [{ "command": "npm test -- auth", "result": "42 passed, 1 failed (B1)" }]
@@ -204,6 +204,7 @@ No proven findings.
 **6. Integration and conventions**
 **7. Duplication and simplicity**
 **8. Comments**
+**9. Naming**
 
 Fix: `/hey-review-my-code-fix all` or `/hey-review-my-code-fix <open IDs>`
 ```
