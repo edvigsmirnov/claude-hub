@@ -32,7 +32,7 @@ at the start of every session, about 500 tokens of context each.
 | `/hey-review-my-code [target]` | Review the code the words name. |
 | `/hey-review-my-code continue` | Go on with the open review. |
 | `/hey-review-my-code-fix [IDs]` | Apply the fix patches of the last review. |
-| `/hey-review-my-code-fresh-session` | continues a review too large for one session in a fresh session; added by `hey-review-my-code-plugin` |
+| `/hey-review-my-code-fresh-session` | Clear the context, continue the review. |
 | `/hey-review-my-code help` | Show the help page. |
 
 `[target]` names what to review in words: "my branch", "the uncommitted changes", "all code", "src/auth", "MR 42";

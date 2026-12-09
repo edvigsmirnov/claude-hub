@@ -9,7 +9,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: COMMAND_NAME,
-      description: 'Clear the context and continue the code review in the fresh session',
+      description: 'Clear the context, continue the review.',
     })
     return next(e)
   })
