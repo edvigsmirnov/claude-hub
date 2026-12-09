@@ -12,6 +12,10 @@ Run `python3 ${CLAUDE_SKILL_DIR}/scripts/workflow_facts.py --days <days>`, with 
 It prints the facts and candidates files with their sizes, the baseline it wrote, the run it compared with, and
 the report path. Read both files whole; the facts are capped at about 15k tokens, the candidates hold at most about 11k.
 
+Also run `python3 ${CLAUDE_SKILL_DIR}/scripts/estimate_facts.py`. It rewrites `<claude dir>/hey-improve/estimates.md`:
+Claude's measured working time per hey-lets-work step and per session, and past estimates against it, for later
+time estimates to read. The report names the file; it is not a finding.
+
 When `refusals` has `auto mode no verdict`, also run `refusal_batch.py <window since>`: it tells single calls from
 calls in a multi-call response. Both rtk scripts skip themselves without an rtk hook.
 

@@ -37,6 +37,8 @@ What you get:
 - In chat, the five most important problems: what goes wrong and how often, a possible solution and what else to
   try.
 - The full report with numbers, evidence and exact changes in `~/.claude/hey-improve/reports/`.
+- After the workflow review, Claude's measured working time per task step and per session in
+  `~/.claude/hey-improve/estimates.md`, for Claude's time estimates to read.
 - After the setup report, ask to apply the verdicts you choose; setup files are backed up first and never changed
   without that request.
 - Run a command again later, with the same project filter, to see what changed.
