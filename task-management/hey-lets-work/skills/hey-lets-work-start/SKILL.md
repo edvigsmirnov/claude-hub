@@ -1,7 +1,7 @@
 ---
 name: hey-lets-work-start
-description: Start a tracked task from a text, a ticket key or a slug, with goal, scope, done-condition and a phased plan in .claude/tasks/.
-argument-hint: "[task text, ticket key or slug]"
+description: Start a task and write its plan. Asks only what the code cannot answer.
+argument-hint: "[task text | ticket key | task name]"
 disable-model-invocation: true
 ---
 

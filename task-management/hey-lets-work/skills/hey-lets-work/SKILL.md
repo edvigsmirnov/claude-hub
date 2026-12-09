@@ -1,7 +1,8 @@
 ---
 name: hey-lets-work
-description: Track a large or multi-session task in .claude/tasks/<slug>/ (PLAN, STATUS, LOG, NOTES). Use for /hey-lets-work, "start a task", "save progress", "hand off", "where were we", "add to plan", "finish the task", or before /clear on long work.
-argument-hint: "[what you want to do]"
+description: Plan a large task and work through it across sessions.
+when_to_use: Use for /hey-lets-work, "start a task", "save progress", "hand off", "where were we", "add to plan", "finish the task", or before /clear on long work. Keeps the task in .claude/tasks/ (PLAN, STATUS, LOG, NOTES).
+argument-hint: "[continue | list | help | note]"
 ---
 
 # Task tracking
@@ -19,7 +20,13 @@ The entry skills invoke this skill with an action as the first word of the argum
 | `save` | `/hey-lets-work-save` | § Save |
 | `finish` | `/hey-lets-work-finish` | `actions/finish.md`, read first |
 | `list` | `/hey-lets-work list`, the menu | `actions/list.md`, read first |
-| `help` | `/hey-lets-work help`, the menu | show `HELP.md` as it is |
+| `help [topic]` | `/hey-lets-work help`, the menu | § Help |
+
+## Help
+
+Read `HELP.md`, or `help/<topic>.md` when a topic is given and its file exists, and output its content exactly as
+written, character for character, as your whole reply. Add no text before or after it. Do not summarise, reword,
+reorder, translate or reformat it, and do not apply any reply style to it.
 
 ## Task files
 

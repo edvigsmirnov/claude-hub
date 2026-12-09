@@ -1,6 +1,6 @@
 ---
 name: hey-lets-work-finish
-description: Finish the active task after its done-when checks, move lasting knowledge into the repository and archive the task folder.
+description: Check the task is done and archive it. Moves what lasts to the repository.
 disable-model-invocation: true
 ---
 

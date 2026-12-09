@@ -1,6 +1,6 @@
 ---
 name: hey-lets-work-pickup
-description: Continue the active task in this session, for a session that starts fresh, such as after a restart.
+description: Continue the task after Claude Code starts.
 disable-model-invocation: true
 ---
 

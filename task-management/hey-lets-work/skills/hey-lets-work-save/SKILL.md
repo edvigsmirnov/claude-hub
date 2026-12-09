@@ -1,6 +1,6 @@
 ---
 name: hey-lets-work-save
-description: Save where the active task stands, with the STATUS, a LOG line, the notes and the ticked plan.
+description: Save where the task stands. A later session goes on from there.
 disable-model-invocation: true
 ---
 

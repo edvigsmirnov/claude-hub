@@ -1,0 +1,25 @@
+hey-lets-work phases: what each kind of phase does, and how steps run.
+
+## Kinds
+- research: reads code, measures, looks up docs and known solutions at
+  the depth on its plan line; writes the approach with its sources.
+  Never edits source.
+- design: the structure of the change: files, types, interfaces, data
+  flow. You approve it; the next phase planning turns it into steps.
+- build: changes code in steps, each with its own check. A new feature
+  or a rework starts with research.
+- review: done-when, `/hey-review-my-code` and lint; last, unless the
+  approach places the review elsewhere. Reruns no passed check.
+
+## Steps
+- A phase gets its steps when it starts, and you approve them first.
+- A step fits one session. A step still open after its second session
+  stops and offers: accept it as it is, cut the rest, or plan the rest
+  as new steps.
+- Phases are numbered 1, 2, 3, steps 2.1, 2.2. An inserted step
+  renumbers the open ones after it; a dropped one stays, marked [-].
+- Each check states its expected time; one over 10 minutes is announced
+  with its expected end.
+- A second fix for the same symptom in one area stops the work and
+  becomes a research step on that area. A fault still open after it and
+  two more tries comes to you with its evidence.

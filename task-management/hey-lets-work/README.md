@@ -26,16 +26,18 @@ Once per repository, add `.claude/tasks/` to its `.gitignore` or `.git/info/excl
 
 | Command | What it does |
 |---|---|
-| `/hey-lets-work-start [task text, ticket key or slug]` | asks what the code cannot answer, then writes the plan |
-| `/hey-lets-work [text]` | without text: a menu of the actions that fit the task state; with text: runs the action it names or notes it in the inbox |
-| `/hey-lets-work-save` | saves where the task stands |
+| `/hey-lets-work-start [task]` | Start a task and write its plan. |
+| `/hey-lets-work` | Show the actions that fit the task now. |
+| `/hey-lets-work continue` | Run the next step of the task. |
+| `/hey-lets-work-save` | Save where the task stands. |
 | `/hey-lets-work-fresh-session` | saves when the task files are behind the work, clears the context and continues the task |
-| `/hey-lets-work-pickup` | continues the active task in a fresh session, such as after a restart |
-| `/hey-lets-work-finish` | checks the done-when list and archives the task |
-| `/hey-lets-work list` | lists the tasks of the repository |
-| `/hey-lets-work help` | shows all commands, plain phrases and examples |
+| `/hey-lets-work-pickup` | Continue the task after Claude Code starts. |
+| `/hey-lets-work-finish` | Check the task is done and archive it. |
+| `/hey-lets-work list` | List the tasks of this repository. |
+| `/hey-lets-work help [topic]` | Show the help page, or one topic. |
 
-Plain requests such as "save progress", "where were we" or "add to plan: ..." work too.
+`[task]` is a task text, a ticket key such as `PROJ-101`, or a task name. Plain requests such as "save progress",
+"where were we" or "add to plan: ..." work too; `/hey-lets-work help phrases` lists them.
 
 ## Install notes
 
