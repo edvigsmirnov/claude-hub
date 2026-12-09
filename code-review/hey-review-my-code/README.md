@@ -28,10 +28,16 @@ at the start of every session, about 500 tokens of context each.
 
 | Command | What it does |
 |---|---|
-| `/hey-review-my-code` | without text: a menu by review state (start a review of the branch, the uncommitted changes or all code; continue; fix; new review) |
-| `/hey-review-my-code <what to review, and the task>` | reviews the target named in words: "my branch", "the uncommitted changes", "MR 42", "src/auth", "all code", optionally "task: PROJ-101" |
-| `/hey-review-my-code-fix [IDs \| all]` | applies the saved fix patches; without IDs it asks |
+| `/hey-review-my-code` | Start, continue or fix a review. |
+| `/hey-review-my-code [target]` | Review the code the words name. |
+| `/hey-review-my-code continue` | Go on with the open review. |
+| `/hey-review-my-code-fix [IDs]` | Apply the fix patches of the last review. |
 | `/hey-review-my-code-fresh-session` | continues a review too large for one session in a fresh session; added by `hey-review-my-code-plugin` |
+| `/hey-review-my-code help` | Show the help page. |
+
+`[target]` names what to review in words: "my branch", "the uncommitted changes", "all code", "src/auth", "MR 42";
+add "task: PROJ-101" to check the change against what its ticket asks. `[IDs]` are finding IDs such as `B1 D2`, or
+`all`; without them the fix command asks.
 
 Optional tools:
 

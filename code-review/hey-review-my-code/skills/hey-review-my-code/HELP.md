@@ -1,0 +1,29 @@
+hey-review-my-code: review code changes and report only proven findings.
+
+## Commands
+```
+/hey-review-my-code                Start, continue or fix a review.
+/hey-review-my-code [target]       Review the code the words name.
+/hey-review-my-code continue       Go on with the open review.
+/hey-review-my-code-fix [IDs]      Apply the fix patches of the last review.
+/hey-review-my-code-fresh-session  Clear the context, continue the review.
+/hey-review-my-code help           Show this page.
+```
+
+## Words
+- [target]: what to review, in words: my branch, the uncommitted
+  changes, all code, src/auth, MR 42. Add task: PROJ-101 to check the
+  change against what its ticket asks.
+- finding: a problem the review proved by running code.
+- finding ID: the area letter and a number, such as B1 (bugs) or D2
+  (design).
+- [IDs]: finding IDs such as B1 D2, or all; without them it asks.
+- fix patch: a saved change that fixes one finding. Your files change
+  only when it is applied.
+- fresh-session: for a review too large for one session.
+
+## Examples
+```
+/hey-review-my-code my branch, task: PROJ-101
+/hey-review-my-code-fix B1 D2
+```

@@ -1,7 +1,7 @@
 ---
 name: hey-review-my-code-fix
-description: Apply the saved fix patches of the latest review, all of them or the chosen finding IDs.
-argument-hint: "[IDs | all]"
+description: Apply the fix patches of the last review. All, or the finding IDs given.
+argument-hint: "[finding IDs | all]"
 disable-model-invocation: true
 ---
 

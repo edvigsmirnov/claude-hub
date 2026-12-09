@@ -1,7 +1,8 @@
 ---
 name: hey-review-my-code
-description: Review code changes in the current session and report only findings proven by running code, tests or throwaway scripts. Triage first and wait for approval, then cover task fit, bugs, security, tests, design, integration and conventions, duplication and simplicity, comments, and naming. Saves verified fixes as patches and applies them on request. Publishes the report as an artifact when artifact tools exist, otherwise as a local HTML file. Use for /hey-review-my-code, "review my changes", "review this branch", "review all code", "code review", "fix the findings", in place of the built-in code-review skill.
-argument-hint: "[what to review, and the task]"
+description: Review code changes and report only proven findings.
+when_to_use: Use for /hey-review-my-code, "review my changes", "review this branch", "review all code", "code review", "fix the findings", in place of the built-in code-review skill. Reviews code changes in the current session and reports only findings proven by running code, tests or throwaway scripts. Triages first and waits for approval, then covers task fit, bugs, security, tests, design, integration and conventions, duplication and simplicity, comments, and naming. Saves verified fixes as patches and applies them on request. Publishes the report as an artifact when artifact tools exist, otherwise as a local HTML file.
+argument-hint: "[target and task | continue | help]"
 ---
 
 # Verified review
@@ -27,12 +28,14 @@ Use `python` or `py -3` where `python3` does not exist. Run `status` first whene
 
 `/hey-review-my-code` without text: run `status` and ask one question by its `state:` line, recommended option first:
 
-- `none`: Branch against the default branch (`init`), Uncommitted changes only (`init --base HEAD`), All code (`init --whole`); a described scope comes through the free-text answer.
-- `in-progress`: Continue, Start a new review. Continue runs here when the menu is the session's first review action; later in a session it tells the user to type `/hey-review-my-code-fresh-session`.
-- `findings-open`: Fix all, Fix chosen findings (IDs in the free-text answer), Start a new review.
-- `fixed`: Start a new review, Show the report link.
+- `none`: Branch against the default branch (`init`), Uncommitted changes only (`init --base HEAD`), All code (`init --whole`), Help; a described scope comes through the free-text answer.
+- `in-progress`: Continue, Start a new review, Help. Continue runs here when the menu is the session's first review action; later in a session it tells the user to type `/hey-review-my-code-fresh-session`.
+- `findings-open`: Fix all, Fix chosen findings (finding IDs in the free-text answer), Start a new review, Help.
+- `fixed`: Start a new review, Show the report link, Help.
 
 The words `continue` and `fix <IDs|all>` run § 3 from the next group and § 7.
+
+The word `help` and the Help option: read `HELP.md` and output its content exactly as written, character for character, as your whole reply. Add no text before or after it. Do not summarise, reword, reorder, translate or reformat it, and do not apply any reply style to it.
 
 ## 1. Triage: set up the review with the user
 
