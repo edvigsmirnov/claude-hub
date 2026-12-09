@@ -57,6 +57,13 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
 - The root README describes the shared repository for everyone who uses or adds to it; it names no particular item
   and no personal tools.
 - Audience and style guidance for the model goes in an item's skill or action files, never in its README.
+- Help: an item with commands has `HELP.md` in its main skill folder, which the skill's `help` action outputs
+  verbatim: a first line `<skill name>: <one sentence>`, then `## Commands` (one code block), `## Words`,
+  `## Examples`, optional `## Settings` and `## More`. At most 29 lines and 76 columns, so it fits one 80x40
+  terminal screen; longer help splits into `help/<topic>.md` files under the same limits.
+- A skill `description` starts with a sentence of about 40 to 50 characters that is also its help row and its README
+  `## How to use` row, word for word, and stays at most 75 characters so the slash menu shows it whole at 80
+  columns. Trigger phrases go to `when_to_use`, which the slash menu does not show.
 - Scratch installs that test an item (`HOME` or `CLAUDE_CONFIG_DIR` pointed at a probe folder) live under
   `~/.cache/claude-hub/`: Claude Code loads no rules or `CLAUDE.md` from a folder inside a session scratchpad
   (`claude/s/<digits>/scratchpad`). A probe project's plugins load only after its trust dialog, whose default
