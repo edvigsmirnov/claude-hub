@@ -75,7 +75,9 @@ Every phase in `PLAN.md` names its kind:
 
 ## Research depth
 
-Every research phase or step names its depth on its plan line, for example `research (depth: practice) — ...`. The planning gate reports it, and the user may change it in the reply.
+Every research phase or step names its depth on its plan line, for example `research (depth: practice) — ...`. The label stays in the task files; replies (task start, planning gate) describe the depth in its plain words below, never by the label alone, and end with how to change it: "Say 'code only' or 'go deeper' to change." The user changes it in such words ("code only", "check online", "go deeper", "proper research").
+
+Plain words: `code` "reads the code and measures; no web lookups"; `practice` "reads the code and checks official docs and known solutions online"; `deep` "also reads papers, talks and primary sources, and compares several approaches".
 
 - `code`: the repository's code, run history and measurements. For a bug whose cause is proven, a port, contract parity, or a choice an existing repository pattern settles.
 - `practice` (default for a feature, a rework, an architecture or library choice, and any question of how something is usually done): `code`, plus the official documentation of the engine, framework or language, plus at least two established sources such as well-known implementations or maintainers' guides. Needs web lookups.

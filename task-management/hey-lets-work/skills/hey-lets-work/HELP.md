@@ -52,8 +52,10 @@ Sync: at step end
 
 ## Research depth
 
-Each research phase or step line names its depth, for example `1. [ ] research (depth: practice) — ...`. Change it
-in your reply to the plan or planning gate.
+Claude picks how deep each research phase or step goes and tells you in plain words at task start and at the
+planning gate, for example "Research: reads the code and checks official docs and known solutions online." Change it
+in your reply: "code only", "check online", "go deeper". The plan file keeps a short label,
+`research (depth: practice)`.
 
 | Depth | Reads | Default for |
 |---|---|---|
