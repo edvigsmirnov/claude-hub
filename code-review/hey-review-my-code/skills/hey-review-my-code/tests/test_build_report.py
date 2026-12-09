@@ -53,7 +53,8 @@ def make_valid_review():
         "sections": sections,
         "questions": ["Keep the old endpoint?"],
         "verification": [{"command": "make test", "result": "12 passed"}],
-        "groups": [{"name": "Session cache", "files": ["src/app.py", "tests/test_app.py"]}],
+        "groups": [{"name": "Session cache", "files": ["src/app.py", "tests/test_app.py"],
+                    "judged": {"bugs": ["src/app.py", "tests/test_app.py"], "naming": ["src/app.py"]}}],
         "areas": ["task", "bugs", "tests", "design", "integration", "simplicity", "comments", "naming"],
         "areasSkipped": {"security": "No input, network or file handling changed."},
     }
@@ -113,6 +114,14 @@ INVALID_CASES = [
      "groups[0].files: must be a non-empty list of paths"),
     ("group without name", lambda data: data["groups"][0].pop("name"), "groups[0].name: missing text"),
     ("group not an object", lambda data: data.update(groups=["src/app.py"]), "groups[0].name: missing text"),
+    ("judged not an object", lambda data: data["groups"][0].update(judged=["bugs"]),
+     "groups[0].judged: must be an object of area id and the group files it judged"),
+    ("judged unknown area", lambda data: data["groups"][0]["judged"].update(style=["src/app.py"]),
+     "groups[0].judged.style: unknown area"),
+    ("judged not a list", lambda data: data["groups"][0]["judged"].update(bugs="src/app.py"),
+     "groups[0].judged.bugs: must be a list of paths"),
+    ("judged outside group", lambda data: data["groups"][0]["judged"]["naming"].append("src/other.py"),
+     "groups[0].judged.naming: paths not in the group (1):\n  src/other.py"),
     ("unknown area", lambda data: data["areas"].append("style"), "areas: unknown area 'style'"),
     ("required area skipped", lambda data: data["areasSkipped"].update(bugs="x"),
      "areasSkipped.bugs: only security and tests may be skipped"),
@@ -410,6 +419,28 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(json.loads(embedded)["coverage"],
                          {"read": 2, "total": 3, "excluded": {"src/cli.py": "entry point stub, no logic"}})
 
+    def test_page_embeds_files_judged_per_area(self):
+        data = make_valid_review()
+        data["groups"].append({"name": "Login", "files": ["src/login.py"], "judged": {"bugs": ["src/login.py"]}})
+        data["sections"]["tests"]["mutations"].append(
+            {"group": "Login", "change": "src/login.py:2 returns early", "command": "make test", "result": "caught"})
+        self.data_path.write_text(json.dumps(data))
+        page_path = self.folder / "report.html"
+
+        result = self.run_script(str(self.data_path), str(page_path))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        embedded = re.search(r'id="review-data">(.*?)</script>', page_path.read_text(), re.DOTALL).group(1)
+        self.assertEqual(json.loads(embedded)["areaCoverage"], [
+            {"area": "task", "judged": 0, "total": 3},
+            {"area": "bugs", "judged": 3, "total": 3},
+            {"area": "design", "judged": 0, "total": 3},
+            {"area": "integration", "judged": 0, "total": 3},
+            {"area": "simplicity", "judged": 0, "total": 3},
+            {"area": "comments", "judged": 0, "total": 3},
+            {"area": "naming", "judged": 1, "total": 3},
+        ])
+
     def test_page_is_full_document(self):
         page = build_report.render_page(make_valid_review())
         self.assertTrue(page.startswith("<!DOCTYPE html>\n<html lang=\"en\">"), page[:80])
@@ -531,6 +562,7 @@ class RenderTest(unittest.TestCase):
                      {"path": "src/auth/admin.ts", "status": "untested", "tests": []}],
             criteria=[{"name": "Determinism", "result": "met"}],
         )
+        data["areaCoverage"] = [{"area": "bugs", "judged": 4, "total": 4}, {"area": "naming", "judged": 3, "total": 4}]
         cls.dom = render_dom(data)
 
     def test_test_map_and_criteria_render(self):
@@ -593,6 +625,10 @@ class RenderTest(unittest.TestCase):
     def test_coverage_and_not_read_list_render(self):
         self.assertIn("<span>read 3 of 4 source and test files</span>", self.dom)
         self.assertIn("<h4>Not read</h4><ul><li>src/legacy.ts: removed next release</li></ul>", self.dom)
+
+    def test_files_judged_per_area_render_with_section_titles(self):
+        self.assertIn("<h4>Files judged per area</h4><ul><li>Bugs and oversights: 4 of 4</li>"
+                      "<li>Naming: 3 of 4</li></ul>", self.dom)
 
     def test_mutations_render_with_test_count(self):
         self.assertIn("<h4>Mutations: 2 run against 42 tests, 1 caught, 0 survived, 1 not run</h4>", self.dom)

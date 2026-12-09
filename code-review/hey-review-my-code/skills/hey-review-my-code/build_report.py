@@ -13,7 +13,7 @@ import re
 import sys
 from pathlib import Path
 
-from review import get_coverage, list_problem_paths
+from review import get_area_coverage, get_coverage, list_group_files, list_problem_paths
 
 SECTIONS = [
     {"id": "task", "letter": "T", "title": "Task fit and edge cases"},
@@ -44,6 +44,8 @@ PAGE_TEXTS = {
     "coverage": "read {read} of {total} source and test files",
     "task": "Task",
     "notRead": "Not read",
+    "judged": "Files judged per area",
+    "judgedArea": "{area}: {judged} of {total}",
     "openFindings": "Open findings",
     "section": "Section",
     "show": "Show",
@@ -237,6 +239,25 @@ def check_section(problems, section, content, seen_ids, base_folder):
         check_finding(problems, finding, f"{where}.findings[{index}]", section, seen_ids, base_folder)
 
 
+def check_judged(problems, group, where):
+    """Checks a group's optional "judged" record: area id to the files of the group that area judged."""
+    judged = group.get("judged")
+    if judged is None:
+        return
+    if not isinstance(judged, dict):
+        problems.append(f"{where}: must be an object of area id and the group files it judged")
+        return
+    group_files = set(list_group_files(group))
+    for area, paths in judged.items():
+        if area not in SECTION_BY_ID:
+            problems.append(f"{where}.{area}: unknown area; known: {', '.join(SECTION_BY_ID)}")
+        elif not isinstance(paths, list) or not all(has_text(path) for path in paths):
+            problems.append(f"{where}.{area}: must be a list of paths")
+        else:
+            list_problem_paths(problems, f"{where}.{area}: paths not in the group",
+                               sorted(set(paths) - group_files))
+
+
 def check_triage(problems, data):
     """Checks the optional triage record: groups, areas and areasSkipped."""
     groups = data.get("groups")
@@ -250,6 +271,7 @@ def check_triage(problems, data):
                 files = group.get("files")
                 if not isinstance(files, list) or not files or not all(has_text(path) for path in files):
                     problems.append(f"groups[{index}].files: must be a non-empty list of paths")
+                check_judged(problems, group, f"groups[{index}].judged")
 
     excluded = data.get("excluded")
     if excluded is not None and not isinstance(excluded, dict):
@@ -605,6 +627,10 @@ def main():
     if "files" in state:
         coverage = get_coverage(state["files"], data)
         data["coverage"] = {key: coverage[key] for key in ("read", "total", "excluded")}
+    if data.get("groups"):
+        data["areaCoverage"] = [
+            {"area": area, "judged": judged, "total": total} for area, judged, total in get_area_coverage(data)
+        ]
     arguments.output.write_text(render_page(data), encoding="utf-8")
     print(f"wrote {arguments.output}")
 

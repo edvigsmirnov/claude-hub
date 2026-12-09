@@ -354,7 +354,8 @@ class ReviewScriptTest(unittest.TestCase):
             entry["tokens"] = tokens
         (work / "state.json").write_text(json.dumps(state))
         groups = [{"name": f"part {entry['path']}", "files": [entry["path"]]} for entry in files[:4]]
-        (work / "review.json").write_text(json.dumps({"groups": groups}))
+        groups[0]["judged"] = {"bugs": [files[0]["path"]]}
+        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["bugs"]}))
         self.review("mark", "group-1")
         status = self.review("status")
         self.assertIn("groups: 1 of 4 done; sessions planned: 3", status)
@@ -401,6 +402,51 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("files read: 3 of 5 source and test; excluded: 2", output)
         self.assertIn("triage", load_steps(work))
         self.assertIn("files read: 3 of 5 source and test; excluded: 2", self.review("status"))
+
+    def test_mark_group_refuses_while_an_area_has_not_judged_every_group_file(self):
+        work, _state = self.init_review("--whole")
+        files = ["src/app.py", "tests/test_app.py"]
+        group = {"name": "app", "files": files, "judged": {"bugs": files, "naming": ["src/app.py"]}}
+        review = {"groups": [group], "areas": ["bugs", "naming", "comments", "tests"]}
+        (work / "review.json").write_text(json.dumps(review))
+
+        error = self.read_review_error("mark", "group-1")
+
+        self.assertIn("group 1 is not judged by every area; list the files each area judged in groups[0].judged",
+                      error)
+        self.assertIn("naming (1):\n  tests/test_app.py", error)
+        self.assertIn("comments (2):\n  src/app.py\n  tests/test_app.py", error)
+        self.assertNotIn("bugs (", error)
+        self.assertNotIn("tests (", error)
+        self.assertNotIn("group-1", load_steps(work))
+
+    def test_mark_group_records_step_and_status_counts_judged_files_per_area(self):
+        work, _state = self.init_review("--whole")
+        files = ["src/app.py", "tests/test_app.py"]
+        groups = [
+            {"name": "app", "files": files, "judged": {"bugs": files, "naming": files}},
+            {"name": "extra", "files": ["src/extra file.py"], "judged": {"bugs": ["src/extra file.py"]}},
+        ]
+        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["bugs", "naming", "tests"]}))
+
+        output = self.review("mark", "group-1")
+
+        self.assertIn("steps done: group-1", output)
+        self.assertIn("files judged: bugs 3 of 3, naming 2 of 3\n", self.review("status"))
+
+    def test_mark_group_refuses_without_groups_areas_or_the_group(self):
+        work, _state = self.init_review("--whole")
+        group = {"name": "app", "files": ["src/app.py"], "judged": {"bugs": ["src/app.py"]}}
+        cases = [
+            ({"areas": ["bugs"]}, "group-1", "record the reading groups in review.json before mark group-1"),
+            ({"groups": [group]}, "group-1", 'record "areas" in review.json before mark group-1'),
+            ({"groups": [group], "areas": ["bugs"]}, "group-2", "review.json has no group 2; groups recorded: 1"),
+        ]
+        for review, step, message in cases:
+            with self.subTest(step=step, message=message):
+                (work / "review.json").write_text(json.dumps(review))
+                self.assertIn(message, self.read_review_error("mark", step))
+        self.assertEqual(load_steps(work), [])
 
     def test_path_outside_git(self):
         folder = self.top / "plain folder"
@@ -650,9 +696,79 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("  first_word  src/app.py:2", output.splitlines())
         self.assertNotIn("tsecond_word", output)
 
-    def test_new_names_refuses_whole_review(self):
-        self.init_review("--whole")
-        self.assertIn("a whole review has no base", self.read_review_error("new-names"))
+    def test_new_names_in_whole_review_lists_names_the_group_files_declare(self):
+        self.write("src/Dispatch.cs", (
+            "public sealed class Dispatcher\n{\n    // speed_note in m/s\n    private float speed = 1f;\n"
+            "    public bool Send(Call call, int[] slots)\n    {\n        var url = \"http://x string_word\";\n"
+            "        return call.Ready(speed);\n    }\n}\n"
+        ))
+        self.write("tools/calc.py", (
+            "LIMIT = 3  # max_items\n\n\ndef scale(value, *rest, factor=2):\n    \"\"\"Scale value_name.\"\"\"\n"
+            "    for item in rest:\n        value += item\n    return lambda extra: extra * factor\n"
+        ))
+        work, _state = self.init_review("--whole")
+        groups = [{"name": "tools", "files": ["src/Dispatch.cs", "tools/calc.py"]},
+                  {"name": "app", "files": ["src/app.py"]}]
+        (work / "review.json").write_text(json.dumps({"groups": groups}))
+
+        output = self.review("new-names", "--group", "1")
+
+        self.assertEqual(output.splitlines(), [
+            "declared names: 13 in 2 files",
+            "  Dispatcher  src/Dispatch.cs:1",
+            "  speed  src/Dispatch.cs:4",
+            "  Send  src/Dispatch.cs:5",
+            "  call  src/Dispatch.cs:5",
+            "  slots  src/Dispatch.cs:5",
+            "  url  src/Dispatch.cs:7",
+            "  LIMIT  tools/calc.py:1",
+            "  scale  tools/calc.py:4",
+            "  value  tools/calc.py:4",
+            "  rest  tools/calc.py:4",
+            "  factor  tools/calc.py:4",
+            "  item  tools/calc.py:6",
+            "  extra  tools/calc.py:8",
+        ])
+
+    def test_new_names_with_group_refuses_without_recorded_groups(self):
+        self.init_review()
+        self.assertIn("record the reading groups in review.json before --group 1",
+                      self.read_review_error("new-names", "--group", "1"))
+
+    def test_comments_in_whole_review_lists_every_comment_line(self):
+        self.write("src/Dispatch.cs", (
+            "class Dispatcher\n{\n    /* Sends units\n       to calls. */\n"
+            "    string url = \"http://x\"; // default\n}\n"
+        ))
+        self.write("tools/calc.py", (
+            "LIMIT = 3  # max\nTEXT = \"\"\"not # a comment\"\"\"\n\n\ndef scale():\n    \"\"\"Scale it.\"\"\"\n"
+            "    return \"#\"\n"
+        ))
+        self.init_review("--whole", "--path", "src/Dispatch.cs", "tools/calc.py")
+
+        output = self.review("comments")
+
+        self.assertEqual(output.splitlines(), [
+            "comment lines: 5 in 2 of 2 files",
+            "  src/Dispatch.cs:3  /* Sends units",
+            "  src/Dispatch.cs:4  to calls. */",
+            "  src/Dispatch.cs:5  string url = \"http://x\"; // default",
+            "  tools/calc.py:1  LIMIT = 3  # max",
+            "  tools/calc.py:6  \"\"\"Scale it.\"\"\"",
+        ])
+
+    def test_comments_in_diff_review_lists_comment_lines_on_added_lines_only(self):
+        self.commit_files({"src/app.py": "# Old note.\ndef run():\n    return 2\n"})
+        self.write("src/app.py", "# Old note.\ndef run():\n    # New note.\n    return 3  # three\n")
+        self.init_review("--base", "HEAD", "--path", "src/app.py")
+
+        output = self.review("comments")
+
+        self.assertEqual(output.splitlines(), [
+            "comment lines on added lines: 2 in 1 of 1 files",
+            "  src/app.py:3  # New note.",
+            "  src/app.py:4  return 3  # three",
+        ])
 
     def commit_renamed_function(self):
         self.commit_files({

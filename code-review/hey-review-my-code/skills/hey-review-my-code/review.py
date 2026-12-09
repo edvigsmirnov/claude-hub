@@ -5,7 +5,9 @@ Commands (run inside the reviewed repo or folder):
   init [--base REF | --mr N [--remote NAME] | --whole] [--path P ...]
   status
   tree-key
-  mark STEP          (mark triage refuses while a source or test file is in no group and not excluded)
+  mark STEP          (mark triage refuses while a source or test file is in no group and not excluded;
+                      mark group-N refuses while an area other than tests lacks a file of group N in
+                      groups[N-1].judged.<area>)
   check record COMMAND RESULT [--log FILE] | check list
   artifact SLUG VERSION
   worktree create [--base] | reset | link PATH ... | remove
@@ -13,7 +15,9 @@ Commands (run inside the reviewed repo or folder):
   apply ID ... | apply all
   mutate SPEC.json [--timeout SECONDS]
   test-map [--coverage FILE ...]   (lcov or Cobertura XML)
-  new-names          (identifiers on added lines that the base tree does not contain)
+  new-names [--group N]  (identifiers on added lines that the base tree does not contain; a whole review lists
+                      the names the files likely declare, found by a language-neutral pattern match)
+  comments [--group N]   (comment lines on added lines; a whole review lists every comment line)
   new-imports        (dependency lines the change adds: source and target module, base edge counts both ways,
                       instability of both ends, new module cycles; a whole review lists all dependency lines)
   removed-names      (identifiers on deleted lines that the head's source and test files no longer contain,
@@ -51,6 +55,8 @@ SKIPPED_FOLDERS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".ide
 LARGEST_COUNTED_FILE = 2_000_000
 READ_CLASSES = {"source", "test", "docs"}
 GROUPED_CLASSES = {"source", "test"}
+PASS_AREAS = {"tests"}
+GROUP_STEP = re.compile(r"^group-([0-9]+)$")
 BYTES_PER_TOKEN = 4
 SESSION_READ_TOKENS = 80_000
 MUTATION_KEYS = ("group", "path", "find", "replace", "command", "note")
@@ -117,6 +123,45 @@ DEPENDENCY_LINE_FILTER = (
     r'|^[[:space:]]*([[:alnum:]_.]+[[:space:]]+)?"[^"]+"[[:space:]]*$'
 )
 RESOLVED_EXTENSIONS = ("", ".py", ".php", ".rs", ".go", ".h", ".hpp", *SCRIPT_SUFFIXES)
+SLASH_COMMENTS = (("//",), (("/*", "*/"),))
+MARKUP_SUFFIXES = (".html", ".htm", ".xml", ".xaml", ".vue", ".svelte")
+COMMENT_SYNTAX = {
+    **dict.fromkeys(
+        (".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".java", ".kt", ".kts", ".go", ".rs", ".swift", ".scala", ".dart",
+         ".css", ".scss", ".less", *SCRIPT_SUFFIXES),
+        SLASH_COMMENTS,
+    ),
+    **dict.fromkeys((".py", ".sh", ".bash", ".zsh", ".rb", ".pl", ".r", ".ps1", ".yaml", ".yml", ".toml"), (("#",), ())),
+    **dict.fromkeys((".lua", ".hs"), (("--",), ())),
+    **dict.fromkeys(MARKUP_SUFFIXES, ((), (("<!--", "-->"),))),
+    ".php": (("//", "#"), (("/*", "*/"),)),
+    ".sql": (("--",), (("/*", "*/"),)),
+}
+UNKNOWN_COMMENTS = (("#", "//"), ())
+TRIPLE_QUOTES = ('"""', "'''")
+CODE_TOKEN = re.compile(r"\$?[^\W\d]\w*|::|=>|:=|==|\d\w*|\S")
+WORD_TOKEN = re.compile(r"\$?[^\W\d]\w*")
+DECLARING_WORDS = {
+    "class", "struct", "interface", "enum", "record", "trait", "type", "typedef", "union", "delegate", "event",
+    "namespace", "module", "def", "function", "fn", "func", "lambda", "var", "let", "const", "val", "mut", "auto",
+    "for", "void", "bool", "boolean", "int", "uint", "long", "ulong", "short", "ushort", "byte", "sbyte", "char",
+    "float", "double", "decimal", "string", "object", "dynamic", "unsigned", "signed",
+}
+LANGUAGE_WORDS = DECLARING_WORDS | {
+    "return", "new", "throw", "await", "yield", "case", "default", "in", "is", "as", "not", "and", "or", "else",
+    "if", "elif", "while", "do", "switch", "match", "break", "continue", "pass", "goto", "import", "from", "using",
+    "package", "typeof", "sizeof", "nameof", "instanceof", "delete", "echo", "print", "then", "of", "where",
+    "select", "orderby", "by", "on", "equals", "into", "when", "with", "except", "catch", "try", "finally", "raise",
+    "assert", "public", "private", "protected", "internal", "static", "readonly", "final", "abstract", "virtual",
+    "override", "sealed", "async", "extern", "volatile", "unsafe", "partial", "export", "pub", "ref", "out",
+    "params", "this", "base", "self", "super", "true", "false", "null", "None", "True", "False", "nil",
+    "undefined", "global", "nonlocal", "get", "set", "operator", "implicit", "explicit", "fixed", "lock",
+    "checked", "unchecked", "stackalloc", "impl", "extends", "implements", "del", "$this", "_",
+}
+DEFINING_WORDS = {"def", "function", "fn", "func"}
+PARAMETER_OPENERS = {"(", ",", "*", "&"}
+PARAMETER_ENDS = {",", ")", ":", "="}
+DECLARATION_ENDS = {"=", ";", ",", ")", "(", "{", ":", "=>", None}
 DATA_SUFFIXES = {
     ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".tsv", ".ini", ".cfg", ".conf", ".properties",
     ".asset", ".prefab", ".unity", ".mat", ".anim", ".controller", ".png", ".jpg", ".jpeg", ".gif", ".bmp",
@@ -654,6 +699,52 @@ def format_coverage(coverage):
             f"excluded: {len(coverage['excluded'])}")
 
 
+def list_judging_areas(review):
+    """Returns the recorded areas that judge each group's files: areas minus skipped ones and the test pass."""
+    areas = review.get("areas") if isinstance(review.get("areas"), list) else []
+    skipped = review.get("areasSkipped") if isinstance(review.get("areasSkipped"), dict) else {}
+    return [area for area in areas if area not in skipped and area not in PASS_AREAS]
+
+
+def list_group_files(group):
+    files = group.get("files") if isinstance(group, dict) else None
+    return [path for path in files if isinstance(path, str)] if isinstance(files, list) else []
+
+
+def list_judged_files(group, area):
+    judged = group.get("judged") if isinstance(group, dict) else None
+    listed = judged.get(area) if isinstance(judged, dict) else None
+    return {path for path in listed if isinstance(path, str)} if isinstance(listed, list) else set()
+
+
+def find_unjudged_files(group, areas):
+    """Returns {area: [paths]} of the group's files that the area's "judged" list of the group leaves out."""
+    unjudged = {}
+    for area in areas:
+        judged = list_judged_files(group, area)
+        missing = [path for path in list_group_files(group) if path not in judged]
+        if missing:
+            unjudged[area] = missing
+    return unjudged
+
+
+def get_area_coverage(review):
+    """Returns (area, files judged, files in groups) per judging area, over the distinct files of all groups."""
+    groups = review.get("groups") if isinstance(review.get("groups"), list) else []
+    files = set()
+    judged = {area: set() for area in list_judging_areas(review)}
+    for group in groups:
+        group_files = set(list_group_files(group))
+        files |= group_files
+        for area, judged_files in judged.items():
+            judged_files |= group_files & list_judged_files(group, area)
+    return [(area, len(judged_files), len(files)) for area, judged_files in judged.items()]
+
+
+def format_area_coverage(area_coverage):
+    return "files judged: " + ", ".join(f"{area} {count} of {total}" for area, count, total in area_coverage)
+
+
 def plan_sessions(groups, file_tokens):
     """Packs reading groups in order into sessions; returns (number, name, tokens, session) per group."""
     planned = []
@@ -677,6 +768,9 @@ def print_session_plan(state, review):
     done = [number for number, *_rest in planned if f"group-{number}" in state["steps"]]
     print(f"groups: {len(done)} of {len(planned)} done; sessions planned: {sessions}")
     print(format_coverage(get_coverage(state["files"], review)))
+    area_coverage = get_area_coverage(review)
+    if area_coverage:
+        print(format_area_coverage(area_coverage))
     for number, name, tokens, session in planned:
         mark = " done" if number in done else ""
         print(f"  group-{number} ~{format_tokens(tokens)} session {session}{mark}  {name}")
@@ -753,11 +847,46 @@ def require_full_coverage(work, state):
     print(format_coverage(coverage))
 
 
+def load_triage(work, command):
+    """Returns review.json as a dict; raises ReviewError when it is missing, invalid or holds no groups."""
+    review = load_review(work)
+    if isinstance(review, str):
+        raise ReviewError(review)
+    if not review or not review.get("groups"):
+        raise ReviewError(f"record the reading groups in review.json before {command}")
+    return review
+
+
+def read_group(review, number):
+    groups = review["groups"] if isinstance(review["groups"], list) else []
+    if not 1 <= number <= len(groups) or not isinstance(groups[number - 1], dict):
+        raise ReviewError(f"review.json has no group {number}; groups recorded: {len(groups)}")
+    return groups[number - 1]
+
+
+def require_group_judged(work, number):
+    review = load_triage(work, f"mark group-{number}")
+    if not isinstance(review.get("areas"), list) or not review["areas"]:
+        raise ReviewError(f"record \"areas\" in review.json before mark group-{number}")
+    unjudged = find_unjudged_files(read_group(review, number), list_judging_areas(review))
+    if unjudged:
+        problems = []
+        for area, paths in unjudged.items():
+            list_problem_paths(problems, area, paths)
+        raise ReviewError(
+            f"group {number} is not judged by every area; list the files each area judged in "
+            f"groups[{number - 1}].judged.<area>. Files not judged:\n" + "\n".join(problems)
+        )
+
+
 def run_mark(arguments):
     work = find_work(arguments)
     state = load_state(work)
+    group_step = GROUP_STEP.match(arguments.step)
     if arguments.step == "triage":
         require_full_coverage(work, state)
+    elif group_step:
+        require_group_judged(work, int(group_step.group(1)))
     if arguments.step not in state["steps"]:
         state["steps"].append(arguments.step)
     save_state(work, state)
@@ -1173,6 +1302,21 @@ def is_text(content):
     return len(content) <= LARGEST_COUNTED_FILE and b"\0" not in content[:8000]
 
 
+def read_head_text(state, path):
+    """Returns the file's text at the reviewed state, or None when it is deleted there or not text."""
+    root = Path(state["root"])
+    if state["mode"] == "mr":
+        result = run_git(root, "show", f"{state['head']}:{path}", check=False)
+        if result.returncode:
+            return None
+        content = result.stdout
+    elif (root / path).is_file():
+        content = (root / path).read_bytes()
+    else:
+        return None
+    return content.decode("utf-8", "replace") if is_text(content) else None
+
+
 def read_test_files(state):
     """Returns {path: text} of the repository's test files at the reviewed state, fixture folders left out."""
     root = Path(state["root"])
@@ -1190,14 +1334,9 @@ def read_test_files(state):
     generated = read_generated_attributes(root, candidates) if state["root_kind"] == "git" else set()
     tests = {}
     for name in candidates:
-        if name in generated:
-            continue
-        if state["mode"] == "mr":
-            content = run_git(root, "show", f"{state['head']}:{name}").stdout
-        else:
-            content = (root / name).read_bytes()
-        if is_text(content):
-            tests[name] = content.decode("utf-8", "replace")
+        text = None if name in generated else read_head_text(state, name)
+        if text is not None:
+            tests[name] = text
     return tests
 
 
@@ -1342,11 +1481,7 @@ def print_test_map(test_map):
 def run_test_map(arguments):
     work = find_work(arguments)
     state = load_state(work)
-    review = load_review(work)
-    if isinstance(review, str):
-        raise ReviewError(review)
-    if not review or not review.get("groups"):
-        raise ReviewError("record the reading groups in review.json before test-map")
+    review = load_triage(work, "test-map")
     coverage_paths = [str(Path(path).resolve()) for path in arguments.coverage]
     state["test_map"] = build_test_map(state, review, coverage_paths)
     save_state(work, state)
@@ -1369,19 +1504,26 @@ def list_diff_lines(diff, sign):
             line_number += 1
 
 
-def find_changed_names(state, sign):
-    """Returns {name: ["path:line", ...]} of the identifiers on added ("+") or deleted ("-") lines of grouped files."""
+def list_listing_paths(work, state, group_number):
+    """Returns the source and test text files under review, only those of group n when a number is given."""
+    paths = [entry["path"] for entry in state["files"] if entry["class"] in GROUPED_CLASSES and not entry["binary"]]
+    if group_number is None:
+        return paths
+    group_files = list_group_files(read_group(load_triage(work, f"--group {group_number}"), group_number))
+    return [path for path in paths if path in group_files]
+
+
+def find_changed_names(state, sign, paths):
+    """Returns {name: ["path:line", ...]} of the identifiers on added ("+") or deleted ("-") lines of the files."""
     root = Path(state["root"])
     names = {}
     index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
     with index as env:
-        for entry in state["files"]:
-            if entry["class"] not in GROUPED_CLASSES or entry["binary"]:
-                continue
-            diff = read_file_diff(root, state["mode"], state["base"], state["head"], entry["path"], env, "-U0")
+        for path in paths:
+            diff = read_file_diff(root, state["mode"], state["base"], state["head"], path, env, "-U0")
             for line_number, text in list_diff_lines(diff, sign):
                 for match in IDENTIFIER.finditer(text):
-                    names.setdefault(match.group(), []).append(f"{entry['path']}:{line_number}")
+                    names.setdefault(match.group(), []).append(f"{path}:{line_number}")
     return names
 
 
@@ -1401,16 +1543,189 @@ def find_base_names(state, names):
     ))
 
 
+def get_quote_characters(suffix):
+    if suffix == ".rs":
+        return '"'
+    if suffix in SCRIPT_SUFFIXES or suffix == ".go":
+        return "\"'`"
+    return "" if suffix in MARKUP_SUFFIXES else "\"'"
+
+
+def scan_source_lines(path, text):
+    """Yields (line number, code, holds a comment) for each line of a source file.
+
+    The code drops every comment and the content of string literals; a Python docstring counts as a comment.
+    """
+    suffix = os.path.splitext(path)[1].lower()
+    markers, blocks = COMMENT_SYNTAX.get(suffix, UNKNOWN_COMMENTS)
+    quotes = get_quote_characters(suffix)
+    closing, closing_is_comment = None, False
+    for number, line in enumerate(text.split("\n"), 1):
+        code, holds_comment, position, quote = [], False, 0, None
+        while position < len(line):
+            if closing:
+                holds_comment = holds_comment or closing_is_comment
+                end = line.find(closing, position)
+                if end < 0:
+                    break
+                position, closing = end + len(closing), None
+                code.append(" ")
+                continue
+            character = line[position]
+            if quote:
+                if character == quote:
+                    code.append(character)
+                    quote = None
+                position += 2 if character == "\\" else 1
+                continue
+            if markers and line.startswith(markers, position):
+                holds_comment = True
+                break
+            block = next((pair for pair in blocks if line.startswith(pair[0], position)), None)
+            if suffix == ".py" and line.startswith(TRIPLE_QUOTES, position):
+                closing, closing_is_comment = line[position:position + 3], not "".join(code).strip()
+                position += 3
+            elif block:
+                closing, closing_is_comment = block[1], True
+                position += len(block[0])
+            else:
+                if character in quotes:
+                    quote = character
+                code.append(character)
+                position += 1
+        yield number, "".join(code), holds_comment
+
+
+def find_matching_parenthesis(tokens, start, step):
+    """Returns the index of the parenthesis that closes (step 1) or opens (step -1) the one at start, else the end."""
+    depth = 0
+    position = start
+    while 0 <= position < len(tokens):
+        depth += {"(": step, ")": -step}.get(tokens[position], 0)
+        if depth == 0:
+            return position
+        position += step
+    return position
+
+
+def list_parameter_names(tokens):
+    """Returns the parameter names in the parentheses after a defining word or before "=>"."""
+    names = []
+    for index, token in enumerate(tokens):
+        if token in DEFINING_WORDS and "(" in tokens[index:]:
+            opening = tokens.index("(", index)
+            closing = find_matching_parenthesis(tokens, opening, 1)
+        elif token == "=>" and index and tokens[index - 1] == ")":
+            closing = index - 1
+            opening = find_matching_parenthesis(tokens, closing, -1)
+        else:
+            continue
+        depth = 0
+        for position in range(max(opening + 1, 1), min(closing, len(tokens) - 1)):
+            name = tokens[position]
+            depth += {"(": 1, ")": -1}.get(name, 0)
+            is_name = WORD_TOKEN.fullmatch(name) and name not in LANGUAGE_WORDS
+            if depth == 0 and is_name and tokens[position - 1] in PARAMETER_OPENERS \
+                    and tokens[position + 1] in PARAMETER_ENDS:
+                names.append(name)
+    return names
+
+
+def is_declared_at(tokens, index, code):
+    """Tells whether the name token at index sits where a declaration puts the name it declares."""
+    name = tokens[index]
+    before = tokens[index - 1] if index else None
+    earlier = tokens[index - 2] if index > 1 else None
+    after = tokens[index + 1] if index + 1 < len(tokens) else None
+    if before in (None, ";", "{"):
+        return after in ("=", ":=") or (before is None and after == ":")
+    if after == "=" and (before == "." and earlier in ("self", "this") or before == ">" and earlier == "-"
+                         and index > 2 and tokens[index - 3] == "$this"):
+        return True
+    if before == "as":
+        return name.startswith("$")
+    if WORD_TOKEN.fullmatch(before) and not before.startswith("$"):
+        return before in DECLARING_WORDS or before not in LANGUAGE_WORDS
+    if after == "=>":
+        return before != "."
+    if after not in DECLARATION_ENDS:
+        return False
+    if before == ">":
+        return re.search(r"\w<", code) is not None
+    if before == "]":
+        return earlier == "["
+    return before == "?" and re.search(rf"\w\?\s+{re.escape(name)}\b", code) is not None
+
+
+def list_declared_names(code):
+    """Returns the names a line of code likely declares; the code holds no comments and no string contents."""
+    if code.lstrip().startswith("#"):
+        return []
+    tokens = CODE_TOKEN.findall(code)
+    declared = [
+        token for index, token in enumerate(tokens)
+        if WORD_TOKEN.fullmatch(token) and token not in LANGUAGE_WORDS and is_declared_at(tokens, index, code)
+    ]
+    return list(dict.fromkeys(declared + list_parameter_names(tokens)))
+
+
+def find_declared_names(state, paths):
+    """Returns {name: ["path:line", ...]} of the declarations in the files at the reviewed state."""
+    names = {}
+    for path in paths:
+        text = read_head_text(state, path)
+        for number, code, _holds_comment in scan_source_lines(path, text or ""):
+            for name in list_declared_names(code):
+                names.setdefault(name, []).append(f"{path}:{number}")
+    return names
+
+
 def run_new_names(arguments):
-    state = load_state(find_work(arguments))
+    work = find_work(arguments)
+    state = load_state(work)
+    paths = list_listing_paths(work, state, arguments.group)
     if state["mode"] == "whole":
-        raise ReviewError("a whole review has no base; every name in the target is new")
-    names = find_changed_names(state, "+")
+        declared = find_declared_names(state, paths)
+        print(f"declared names: {len(declared)} in {len(paths)} files")
+        for name, places in declared.items():
+            print(f"  {name}  {format_places(places)}")
+        return
+    names = find_changed_names(state, "+", paths)
     known = find_base_names(state, names) if names else set()
     new_names = {name: places for name, places in names.items() if name not in known}
     print(f"new names: {len(new_names)} of {len(names)} names on added lines")
     for name, places in new_names.items():
         print(f"  {name}  {format_places(places)}")
+
+
+def find_comment_lines(state, paths):
+    """Returns (path, line number, line text) of each comment line; outside a whole review only on added lines."""
+    root = Path(state["root"])
+    found = []
+    index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
+    with index as env:
+        for path in paths:
+            text = read_head_text(state, path) or ""
+            added = None
+            if state["mode"] != "whole":
+                diff = read_file_diff(root, state["mode"], state["base"], state["head"], path, env, "-U0")
+                added = {number for number, _line in list_diff_lines(diff, "+")}
+            lines = text.split("\n")
+            for number, _code, holds_comment in scan_source_lines(path, text):
+                if holds_comment and (added is None or number in added):
+                    found.append((path, number, lines[number - 1].strip()))
+    return found
+
+
+def run_comments(arguments):
+    work = find_work(arguments)
+    state = load_state(work)
+    paths = list_listing_paths(work, state, arguments.group)
+    found = find_comment_lines(state, paths)
+    scope = "" if state["mode"] == "whole" else " on added lines"
+    print(f"comment lines{scope}: {len(found)} in {len({path for path, *_rest in found})} of {len(paths)} files")
+    for path, number, text in found:
+        print(f"  {path}:{number}  {text}")
 
 
 def format_places(places):
@@ -1439,10 +1754,11 @@ def find_head_name_places(state, names):
 
 
 def run_removed_names(arguments):
-    state = load_state(find_work(arguments))
+    work = find_work(arguments)
+    state = load_state(work)
     if state["mode"] == "whole":
         raise ReviewError("a whole review has no base; no name is removed")
-    names = find_changed_names(state, "-")
+    names = find_changed_names(state, "-", list_listing_paths(work, state, None))
     head_places = find_head_name_places(state, names) if names else {}
     removed = {}
     for name, places in names.items():
@@ -1937,9 +2253,17 @@ def build_parser():
     test_map.add_argument("--coverage", nargs="+", default=[], help="lcov or Cobertura XML coverage reports")
     test_map.set_defaults(handler=run_test_map)
 
-    commands.add_parser(
-        "new-names", help="list identifiers on added lines that the base tree does not contain",
-    ).set_defaults(handler=run_new_names)
+    new_names = commands.add_parser(
+        "new-names", help="list identifiers on added lines that the base tree does not contain; "
+        "in a whole review, the names the files declare",
+    )
+    new_names.add_argument("--group", type=int, help="only the files of reading group N")
+    new_names.set_defaults(handler=run_new_names)
+    comments = commands.add_parser(
+        "comments", help="list comment lines: on added lines, or every one in a whole review",
+    )
+    comments.add_argument("--group", type=int, help="only the files of reading group N")
+    comments.set_defaults(handler=run_comments)
     commands.add_parser(
         "new-imports", help="list dependency lines the change adds, with module edge counts and new cycles",
     ).set_defaults(handler=run_new_imports)

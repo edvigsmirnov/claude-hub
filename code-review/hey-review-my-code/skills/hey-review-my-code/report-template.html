@@ -195,6 +195,17 @@ function renderHeader() {
     block.append(make("h4", null, PAGE.notRead), list);
     header.append(block);
   }
+  const areaCoverage = data.areaCoverage || [];
+  if (areaCoverage.length) {
+    const titles = Object.fromEntries(SECTIONS);
+    const block = make("div", "block");
+    const list = make("ul");
+    for (const entry of areaCoverage) {
+      list.append(make("li", null, fill(PAGE.judgedArea, { ...entry, area: titles[entry.area] || entry.area })));
+    }
+    block.append(make("h4", null, PAGE.judged), list);
+    header.append(block);
+  }
   return header;
 }
 

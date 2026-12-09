@@ -1,6 +1,6 @@
 # Review areas
 
-Each area lists what to check and what proves a finding. Every area needs at least one `checked` entry naming what was found sound; `security` and `tests` may instead say `"applies": false` with the reason from triage. Proof methods are in `SKILL.md` section 4.
+Each area lists what to check and what proves a finding. Every area except `tests` judges every file of every reading group and records them per group in `groups[n].judged.<area>` (`SKILL.md` section 3, step 3). Every area needs at least one `checked` entry naming what was found sound; `security` and `tests` may instead say `"applies": false` with the reason from triage. Proof methods are in `SKILL.md` section 4.
 
 Rule sources, used by every area:
 - **Repository conventions**, proven by counting them (`grep -c`, ast-grep match counts), never by taste. They win for style, naming, layout and patterns, and every fix is written in the repository's style.
@@ -115,6 +115,7 @@ Start with the change's structural footprint: run `new-imports` (dependency line
 - Injected dependencies: domain logic that constructs its own I/O dependencies (network, files, database, engine, clock, random) where the repository injects them is a finding; proof: the sibling units that receive them.
 - Architecture, feature work only: the feature sits where the repository's architecture expects it (count where similar features live); state has one owner and one source of truth; a new public member has callers outside its unit (count them, none means it should not be public); core logic is testable without real I/O; extension points match known requirements and no more. Forwarding layers and one-user abstractions are Duplication and simplicity findings.
 - Planned work: when the task or plan names next steps, check whether the structure is one those steps must undo or work around. Name the planned step in the finding.
+- Whole-code reviews: the existing structure is the change. A structural problem the plan already names is still a finding, marked with the planned step that fixes it. Each bug or quality finding whose cause is a design finding names it, so the report shows which planned rework removes which bugs.
 - Optimal structure, for every change: sketch the simplest implementation that meets the task, plus a structural alternative where the change spans modules, and compare each with the change on concrete costs: lines and new types or concepts added, call levels a reader passes through, files touched by a likely next change named in the task or plan, places holding the same knowledge, dependencies a unit needs to be tested. The simplest implementation includes an existing helper, framework feature, configuration or data change doing the job. Report only when the alternative wins on these counts without losing behaviour the tests or the task require; when it is cheap, build it in the worktree and run the tests for a `test` proof with the line counts of both.
 - Every design finding names the target structure and the first step toward it; advice without a target ("consider decoupling") is not a finding. A fix spanning many files gives the file layout and key signatures as code and the steps to get there. Verify it by building a skeleton in the worktree when that is cheap; otherwise `verified` starts with `Not run:`. When a design finding states a rule and the repository's tests can express it, the fix may add the test as a fitness function.
 
@@ -150,7 +151,7 @@ Proof: counts of implementations, call sites and copies; complexity values for b
 
 Comments are judged by how close they are to the change:
 
-- **New:** comments the change adds or rewrites, docstrings in new code, and every comment of a new file; with `init --whole`, every comment in the target. Take them from the added lines of `git diff -U0 <base>` (lines starting with `+` and a comment marker) and from new untracked files in full. Judged against every criterion of the `comment-standards` rule: content, length and style.
+- **New:** comments the change adds or rewrites, docstrings in new code, and every comment of a new file; with `init --whole`, every comment in the target. `comments --group <n>` lists the group's comment lines on added lines, or every comment line in a whole review, each with `path:line`; work through its whole list for each group. Judged against every criterion of the `comment-standards` rule: content, length and style.
 - **Nearby:** existing comments inside a changed function or directly above a changed line, taken from the unchanged lines with a comment marker in `git diff --function-context <base>`. Judged for Truth only: every identifier, literal, file name and unit the comment names still exists and means the same in the changed code (`grep -w` each); the condition, order or value it describes matches the changed lines; a comment moved or copied with code fits its new place; a `TODO` or `FIXME` whose work the change did is stale. Length and style are no finding here.
 - Existing comments away from the change are out of scope.
 
@@ -165,7 +166,7 @@ The loaded agent instructions, the repository's lint config and its documented c
 | Locality | describes code elsewhere, or repeats a comment kept elsewhere | move it to that code, or name it |
 | Interface | an interface comment describes the implementation | move it into the implementation, or delete |
 | No history | change log, author, date, old behaviour, commented-out code | delete |
-| Self-contained | only a pointer to a plan, spec or discussion | state the fact; an issue id may stay on a `TODO` or workaround |
+| Self-contained | a pointer to a plan, spec or discussion, or a task, plan, step, phase or note id, even beside the fact | state the fact and drop the id; an issue id may stay on a `TODO` or workaround |
 | Open work | a `TODO` without owner or issue, or without what is missing | add them in the repository's format |
 | No noise | position markers, closing-brace labels, boilerplate docs that repeat the signature | delete; shorten the function |
 
@@ -180,7 +181,7 @@ Proof: `code` with the extraction command and the comment lines; `build` with th
 
 Names are judged by how close they are to the change, as comments are:
 
-- **New:** names the change declares or renames: types, functions, parameters, fields, variables, constants, files, config keys. In a diff or merge request, `new-names` lists the identifiers on added lines of source and test files that the base tree does not contain, each with its first `path:line`; run it once per review and take each group's lines from it. Config keys and file names come from the diff. With `init --whole`, every name in the target is new. Judged against every criterion of the `naming-standards` rule.
+- **New:** names the change declares or renames: types, functions, parameters, fields, variables, constants, files, config keys. In a diff or merge request, `new-names` lists the identifiers on added lines of source and test files that the base tree does not contain, each with its first `path:line`. With `init --whole`, every name in the target is new, and `new-names` lists the names the files declare instead, found by a pattern match that may miss a declaration form; outline each file for the forms it misses. Run `new-names --group <n>` for each group and work through its whole list. Config keys and file names come from the diff or the file list. Judged against every criterion of the `naming-standards` rule.
 - **Nearby:** existing names whose thing the change altered (a function now does more, a variable now holds another unit or kind). Judged for Honest only: does the name still say what the thing is or does.
 - Existing names away from the change are out of scope.
 

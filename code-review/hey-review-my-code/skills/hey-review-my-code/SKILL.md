@@ -72,7 +72,7 @@ The **What** line names the target read from the request or the menu, so a wrong
 - **Skipped areas**, only when an area is skipped: "<area> is skipped: <reason>. Check it anyway?" Skip, or check it. Several skipped areas share one multi-select question.
 - **Checks**, only for a slow or heavy check: "<check> takes <time> and <resource>. Run it?" Run once, or skip and leave out the findings that need it.
 
-The answers are the approval. Record the answered triage at the top level of `<work>/review.json`: `"task"`, `"taskSource"`, `"groups": [{"name": "...", "files": ["..."]}]`, `"excluded": {"<path>": "<reason>"}`, `"areas": ["task", ...]`, `"areasSkipped": {"security": "<reason>"}`. Then run `mark triage`; it refuses while a source or test file is in no group and not excluded, and lists those files. Group `n` is the n-th entry; `status` then lists each group's size and session and names the next group.
+The answers are the approval. Record the answered triage at the top level of `<work>/review.json`: `"task"`, `"taskSource"`, `"groups": [{"name": "...", "files": ["..."], "judged": {}}]` (`judged` fills during the review, section 3), `"excluded": {"<path>": "<reason>"}`, `"areas": ["task", ...]`, `"areasSkipped": {"security": "<reason>"}`. Then run `mark triage`; it refuses while a source or test file is in no group and not excluded, and lists those files. Group `n` is the n-th entry; `status` then lists each group's size and session and names the next group.
 
 ## 2. Baseline checks
 
@@ -98,7 +98,7 @@ Work through the groups in the order `status` gives. For each reading group:
    - in a whole review, outline each file, then read it in full once.
    Find the callers and siblings of every new or changed symbol (`ast-grep`, else `grep`), reading their matches rather than their files. Keep what later steps need in `<work>/candidates.md`, so a whole file is not read twice. Code from an earlier group or session stays open to you: read the range a feature, caller or proof needs.
 2. Note candidates per area, then prove them (section 4).
-3. Save: write proven findings and `checked` entries into `<work>/review.json`, unproven candidates into `<work>/candidates.md`, then `mark group-<n>` and run `status`.
+3. Save: write proven findings and `checked` entries into `<work>/review.json`, unproven candidates into `<work>/candidates.md`. Every area in `areas` except `tests` (the test pass covers it) judges every file of the group and records it in `groups[n-1].judged.<area>`, the list of the group's files it judged. Then `mark group-<n>`, which refuses and lists the files while an area has not judged one of them, and run `status`; its `files judged` line shows each area's count over all groups.
 4. Stop at this group boundary when the next group belongs to a later session, when a context-size note appears, or when the current context plus the next group's size from `status` would pass 250k. Post one line, `Review session <k> of <n> done; run /hey-review-my-code-fresh-session (or /clear, then /hey-review-my-code).`, and nothing else.
 
 **Second pass**, optional: for a group the threat pass or the design classification marks as high risk, run a second candidate pass in a fresh context (a subagent where the client has one) that reads the group without `candidates.md`; merge its candidates before proving.
@@ -193,7 +193,7 @@ A finding:
 
 When the user writes in a language other than English, write every text of `review.json` in that language, set `"language"` to its code (`"de"`), and add `"labels"` with the page texts translated: `build_report.py --labels` prints the English defaults by group (`page`, `sections`, `severities`, `verdicts`, `proofLabels`, `origins`, `statuses`); a group or key left out stays English, and each `{name}` placeholder must stay. `Not run:` at the start of `verified` and of a mutation `result`, and the mutation results `caught` and `survived`, are fixed keywords: keep them in English, the reason after `Not run:` in the user's language; the page shows them through the labels.
 
-Only `security` and `tests` may say `"applies": false`. When `tests` applies, `testMap` lists every file `test-map` mapped, each `tested` file has a mutation run, each `untested` file a finding, and `criteria` is filled. `ship` is refused while a `blocker` or `should-fix` of origin `change` is open. Build the page; the script rejects data that breaks the contract with a list of problems — fix the data, never the script:
+Only `security` and `tests` may say `"applies": false`. When `tests` applies, `testMap` lists every file `test-map` mapped, each `tested` file has a mutation run, each `untested` file a finding, and `criteria` is filled. `ship` is refused while a `blocker` or `should-fix` of origin `change` is open. The page shows "read x of y source and test files", the excluded list and, from `groups[n].judged`, the files each area judged of the files in the groups. Build the page; the script rejects data that breaks the contract with a list of problems — fix the data, never the script:
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/build_report.py" "<work>/review.json" "<work>/report.html"
