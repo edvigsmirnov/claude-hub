@@ -1,7 +1,7 @@
 ---
 name: hey-improve-my-workflow
-description: Measure how Claude Code sessions on this machine went from their transcripts and propose fixes to rules, hooks and skills.
-argument-hint: "[days] [project folder]"
+description: Measure recent sessions and propose fixes to the setup.
+argument-hint: "[days] [project]"
 disable-model-invocation: true
 ---
 

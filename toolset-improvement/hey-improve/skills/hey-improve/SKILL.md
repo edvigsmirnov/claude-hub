@@ -1,7 +1,8 @@
 ---
 name: hey-improve
-description: Measure how Claude Code sessions on this machine went from their transcripts and propose fixes to rules, hooks and skills; review the installed setup against its use. Use for /hey-improve-my-workflow, /hey-improve-my-setup, "improve my workflow", "what slows my sessions down", "where do my sessions waste context", "review my setup", "which skills or plugins do I not use".
-argument-hint: "[what you want to improve]"
+description: Measure how sessions and the setup are used, and propose fixes.
+when_to_use: Use for /hey-improve-my-workflow, /hey-improve-my-setup, "improve my workflow", "what slows my sessions down", "where do my sessions waste context", "review my setup", "which skills or plugins do I not use". Measures how Claude Code sessions on this machine went from their transcripts and proposes fixes to rules, hooks and skills; reviews the installed setup against its use.
+argument-hint: "[workflow | setup | help]"
 ---
 
 # Workflow and setup improvement
@@ -15,6 +16,13 @@ The entry skills invoke this skill with an action as the first word of the argum
 |---|---|---|
 | `workflow [days] [project folder]` | `/hey-improve-my-workflow` | `actions/workflow.md`, read first |
 | `setup [days] [claude dir]` | `/hey-improve-my-setup` | `actions/setup.md`, read first |
+| `help` | `/hey-improve help` | § Help |
+
+## Help
+
+Read `HELP.md` and output its content exactly as written, character for character, as your whole reply. Add no text
+before or after it. Do not summarise, reword, reorder, translate or reformat it, and do not apply any reply style to
+it.
 
 ## Scripts
 

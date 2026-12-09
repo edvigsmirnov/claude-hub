@@ -24,8 +24,13 @@ Transcript data, reports and baselines stay in `~/.claude/hey-improve/`. Nothing
 
 | Command | What it does |
 |---|---|
-| `/hey-improve-my-workflow [days] [project]` | reviews the sessions of the last days (default 14), optionally only projects whose folder name contains the text |
-| `/hey-improve-my-setup [days] [claude dir]` | reviews the setup against its use in the last days (default 30); the running Claude folder unless one is given |
+| `/hey-improve-my-workflow [days] [project]` | Measure recent sessions and propose fixes to the setup. |
+| `/hey-improve-my-setup [days] [claude dir]` | Review plugins, skills, hooks and settings: keep, fix or remove. |
+| `/hey-improve help` | Show the help page. |
+
+`[days]` is how many days back to read: 14 for sessions, 30 for the setup. `[project]` keeps only projects whose
+folder name contains the text. `[claude dir]` is the Claude Code settings folder to review, the running one unless
+given.
 
 What you get:
 
