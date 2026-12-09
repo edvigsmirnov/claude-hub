@@ -10,8 +10,10 @@ requires: python3, git
 ## What it does
 
 Keeps a large task on track across sessions. The task lives in `<repository>/.claude/tasks/<slug>/`: a plan with
-goal, scope, decisions and phases, a status file that says where the task stands, a log and notes. Each phase sets
-when Claude runs on and when it stops for your approval. Ideas and remarks that come up during the work go to the
+goal, scope, decisions and phases, a status file that says where the task stands, a log and notes. The plan's
+approach sets the phases: research, design, build and review by default, research and design before every build
+phase, before every build step, or your own list. Each phase sets when Claude runs on and when it stops for your
+approval. Ideas and remarks that come up during the work go to the
 plan's inbox; Claude sorts them in at each step end without breaking off the current step.
 
 The plugin `hey-lets-work-plugin` adds the active task's `STATUS.md` to the context at every session start, clear

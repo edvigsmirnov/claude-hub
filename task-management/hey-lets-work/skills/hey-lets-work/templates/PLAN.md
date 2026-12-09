@@ -1,6 +1,7 @@
 # <Title>
 
 Ticket: <key or link, or "none"; a phase task of a long project adds its index, e.g. "none (index phase 7)">
+Approach: <standard | per-phase | per-step | custom: <kinds in order>>, optionally "; review: in <task or phase> (<reason>)" or "; review: none (<reason>)"
 Autonomy: <per phase kind, e.g. "research, design: run-to-done; build: halt-per-step">
 Commit: <at step end | on request>; Push: <yes | no>
 Sync: <at step end | on request>
@@ -37,7 +38,9 @@ Sync: <at step end | on request>
 
 ## Phases
 
-<!-- kind: research | design | build | review; steps are added by the planning gate when a phase starts -->
+<!-- kind: research | design | build | review; the phase list follows Approach; steps are added by the planning gate when a phase starts -->
+<!-- per-phase and per-step: research and design phases before every build phase -->
+<!-- per-step: every build step writes notes/<step>.md § Research and § Design (templates/STEP.md) before its first source edit -->
 1. [ ] research — <topic>: <approach and references in notes/1.md> — check: <user approves the approach>
 2. [ ] build — <phase>: <outcome> — check: <how>
    - 2.1 [ ] <step> — check: <how>, about <expected duration>

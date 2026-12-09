@@ -33,7 +33,7 @@ State for a task lives in `<repository>/.claude/tasks/<slug>/`, git-ignored:
 | `NOTES.md` | task-wide findings, measurements with their command, rejected options | read by section; at most 60 KB |
 | `notes/<id>.md` | one file per step (`notes/4.13.md`) and per phase (`notes/4.md`): step findings and research, step-level decisions, plan text of a closed phase | read by section; at most 60 KB a file |
 
-Templates: `templates/`. Template headings, header lines (`Updated:`, `State:`, `Autonomy:`, `Commit:`, `Sync:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
+Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `State:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
 
 **Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repository (or with `--dir`); it resolves the task folder like the hook.
 
@@ -59,9 +59,9 @@ changes, with offset and limit from the `section` header.
 Every phase in `PLAN.md` names its kind:
 
 - **research**: read the code, look up how the problem is normally solved (engine and framework docs, papers, well-known implementations, the repository's own patterns), compare, and write the chosen approach with its references to the phase notes (`notes/<phase>.md`). Read a large file by its outline first (with the `ast-grep-outline` skill when installed), then only the line ranges the question needs. A research step whose question covers a whole system (architecture, rework) reads every file of it, split over sessions. Every research report starts with its coverage: files and lines read of the total. No source edits, no symptom probes.
-- **design**: turn the research into the structure of the change (files, types, data flow) and end with the steps of the build phase.
+- **design**: turn the research into the structure of the change: files, types, interfaces, data flow and the existing code each part attaches to, written to `notes/<phase>.md`. Its check is the user's approval of that structure; the planning gate of the next build phase turns it into steps.
 - **build**: change the code. A build phase that adds a feature or reworks a system follows an approved research phase, or starts with a research step.
-- **review**: check the work against Done when, run the `hey-review-my-code` skill and the repository's lint. It reruns no check that already passed on the same code. Every plan keeps its review phase; skipping it marks the phase `[-]` with the user's reason.
+- **review**: check the work against Done when, run the `hey-review-my-code` skill and the repository's lint. It reruns no check that already passed on the same code. The plan keeps its review phase unless `Approach:` places the review elsewhere (§ Approach).
 
 **Planning gate:** when a phase starts and `PLAN.md` does not split it into steps, each with its own check and small enough for one session, write those steps into the plan, report them and stop with no code. The report ends with one line on how the steps will run under the plan's autonomy, for example "Runs halt-per-phase: 6.1–6.8 without stops; say 'per step' to change." The user approves them and may change the run mode in the reply.
 
@@ -73,8 +73,24 @@ Every phase in `PLAN.md` names its kind:
 
 **Cause over symptom:** a second fix for the same symptom in the same area stops the work. The next step becomes a research step on that area's design, compared with established practice, ending in a rework plan. One rework research per area and phase: a fault still open after it and two tweak rounds goes to the user with its evidence (shots, numbers), not into another research step.
 
+## Approach
+
+`Approach:` in the plan header sets the shape of the phase list and how much research and design comes before code:
+
+- `standard` (default): research and design for the whole task, then the build phases, then review.
+- `per-phase`: every build phase follows its own research and design phases; review last.
+- `per-step`: the phases of `per-phase`, and every build step does its own research and design before its first source edit (below).
+- `custom: <kinds in order>`, for example `custom: research, build, build, review`: the user's own phase list, with the kinds of § Phases.
+
+A review placed elsewhere is a suffix with its reason: `; review: in <task or phase> (<reason>)` or `; review: none (<reason>)`. The plan then has no review phase.
+
+**Step research and design** (`per-step`): before the step's first source edit, `notes/<step>.md` holds `## Research` and `## Design` in the layout of `templates/STEP.md`. Research names a reference for each aspect of the step (link, documentation section or `file:line`) and its coverage; design names files, types, data flow and the existing code it attaches to. Research depth follows the project's rules (`CLAUDE.md`, `.claude/workflow.md`). A step whose code was written before both sections fails its check. When the research shows the step will not fit its session, the step stops and the rest goes through the planning gate as new steps. Step research and design add no halt of their own; the autonomy decides the halts.
+
+**Defaults**, first match wins: the request, the index task's `Approach:` and `Autonomy:` header lines for its phase tasks, `.claude/workflow.md`, then `standard`. A change of approach during the task is a dated decision; the next phase planning adds the research and design phases it needs to the open phases, renumbered by the numbering rule of § Phases.
+
 ## Plan header
 
+- `Approach:` the phase shape, § Approach.
 - `Autonomy:` per phase kind, for example `research, design: run-to-done; build: halt-per-step`. Values: `plan-only`, `halt-per-step`, `halt-per-phase`, `run-to-done`. A halt ends the step or phase with its check, report and save. `/hey-lets-work` then starts the next one directly: never ask for a "go".
 - `Commit:` `at step end` (after the check passes, in the repository's format) or `on request`. `Push:` `yes` or `no`.
 - `Sync:` `at step end` (default) or `on request`; sync means § Save.

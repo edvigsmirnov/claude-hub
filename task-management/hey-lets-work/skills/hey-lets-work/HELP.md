@@ -30,11 +30,13 @@ Tracks work that spans sessions in `<repository>/.claude/tasks/<slug>/`:
 ## Plan header
 
 ```
+Approach: standard
 Autonomy: research, design: run-to-done; build: halt-per-step
 Commit: at step end; Push: yes
 Sync: at step end
 ```
 
+- `Approach:` the shape of the phase list, see Approaches below. `/hey-lets-work-start` names it with its phase list before writing the plan; say "per phase", "per step" or list your own phases to change it.
 - Autonomy values: `plan-only`, `halt-per-step`, `halt-per-phase`, `run-to-done`, set per phase kind. Under a halt, `/hey-lets-work` starts the next step without asking for a go.
 - `Commit: at step end` commits after each passed check, so you never type "commit".
 - `## Decide by`: criteria Claude applies instead of asking you (e.g. "no duplication, readable, responses equal the old API", "60 fps on the target hardware"). Its first line, "Good enough when", sets the bar at which a result is done.
@@ -44,9 +46,22 @@ Sync: at step end
 | Kind | Does | Never |
 |---|---|---|
 | research | Reads code, looks up docs, papers, known implementations and repository patterns; writes the approach with references to the phase notes | edits source, runs symptom probes |
-| design | Structure of the change: files, types, data flow; ends with build steps | writes code |
+| design | Structure of the change: files, types, interfaces, data flow; you approve it, and the next phase planning turns it into steps | writes code |
 | build | Changes code in steps, each with its own check | starts a new feature or rework without research |
-| review | Done-when, `/hey-review-my-code`, lint; stays in every plan, and skipping it marks it `[-]` with your reason | reruns checks that already passed |
+| review | Done-when, `/hey-review-my-code`, lint; last phase unless `Approach:` places the review elsewhere | reruns checks that already passed |
+
+## Approaches
+
+| `Approach:` | Phase list | Before each build step's code |
+|---|---|---|
+| `standard` (default) | research, design, build phases, review | nothing extra |
+| `per-phase` | research and design before every build phase, review last | nothing extra |
+| `per-step` | as `per-phase` | `notes/<step>.md` gets `## Research` (a reference per aspect) and `## Design` (files, types, data flow) |
+| `custom: research, build, build, review` | your own list | nothing extra |
+
+`; review: in full-review (one review after the rework)` or `; review: none (<reason>)` after the value drops the
+review phase. Defaults, first match wins: your request, the index task's `Approach:` and `Autonomy:` for its phase
+tasks, `.claude/workflow.md`, `standard`. Changing the approach mid-task takes effect at the next phase planning.
 
 A second fix for the same symptom in one area stops the work and turns into a research step on that area. One such
 research per area and phase; a fault still open after it and two tweak rounds comes to you with its evidence.
@@ -61,7 +76,7 @@ entries after it, and a dropped or moved entry stays marked `[-]`. Checks state 
 **Ticket, one branch**
 ```
 /hey-lets-work-start PROJ-101
-  -> goal / scope / out / done + questions
+  -> goal / scope / out / done, "Approach: standard (research, design, build, review)" + questions
 you: halt per phase, commit at step end, no push
 /hey-lets-work-fresh-session   (phase 1, research: report + approach)
 /hey-lets-work-fresh-session   (phase 2, planning gate: steps listed, "Runs halt-per-phase: ...", stop)
@@ -84,9 +99,18 @@ you: approve, halt after each step
 you: research and design run to done; build halt per step; commit and push at step end
 ```
 
+**Research and design for every step**
+```
+/hey-lets-work-start weather "Rain and storms seen through the glass roof"
+you: per step; research and design run to done; build run to done
+  -> Approach: per-step; phases research, design, build, review
+  -> each build step: notes/<step>.md § Research and § Design first, then code and its check
+```
+
 **Long project (game, port)**
 ```
-index/              index task: vision, agreed decisions, one line per phase
+index/              index task: vision, agreed decisions, one line per phase;
+                    its Approach: and Autonomy: lines are the defaults of its phase tasks
 phase-7/            /hey-lets-work-start phase-7  -> its own plan, finished when done
 phase-8/            /hey-lets-work-start phase-8
 ```
@@ -122,7 +146,7 @@ you: <area> is wrong everywhere, plan a rework
 | `STATUS.md` | 40 lines, overwritten | branch and sha, phase and step, `State:` (`halted`, `awaiting-approval`, `mid-step`), done last, next step, "Blocked by" (questions already asked and unanswered) |
 | `LOG.md` | 160 characters a line | `date | phase.step | what | result | commit` |
 | `NOTES.md` | 60 KB, read by section | task-wide findings, measurements with commands, rejected options |
-| `notes/<id>.md` | 60 KB a file, read by section | one per step (`notes/4.13.md`) or phase (`notes/4.md`): findings, research with references, step-level decisions, plan text of a closed phase |
+| `notes/<id>.md` | 60 KB a file, read by section | one per step (`notes/4.13.md`, layout `templates/STEP.md`) or phase (`notes/4.md`): findings, research with references, step-level decisions, plan text of a closed phase |
 | `ACTIVE` | one line | slug when the branch name is not the task (outside git, or several tasks on `dev`/`main`) |
 
 ## Helper

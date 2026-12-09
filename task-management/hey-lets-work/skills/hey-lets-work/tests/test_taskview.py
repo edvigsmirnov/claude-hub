@@ -263,6 +263,13 @@ class ResumeTest(TaskFolderTest):
         self.assertIn("Position: phase 3 of 5: build — current phase — check: tests; next step 3.2 (2 of 2)", out)
         self.assertNotIn("! Numbering", out)
 
+    def test_prints_approach_line_of_header(self):
+        approach = "Approach: per-step; review: in full-review (one review after the rework)"
+        write_task(self.tasks, "sample", plan=PLAN.replace("Autonomy:", approach + "\nAutonomy:", 1))
+        code, out, _ = self.resume()
+        self.assertEqual(code, 0)
+        self.assertIn(approach + "\nAutonomy: build: halt-per-step", out)
+
     def test_status_flag_and_missing_files(self):
         folder = write_task(self.tasks, "sample")
         (folder / "LOG.md").unlink()
