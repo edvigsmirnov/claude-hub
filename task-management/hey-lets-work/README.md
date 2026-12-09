@@ -30,7 +30,7 @@ Once per repository, add `.claude/tasks/` to its `.gitignore` or `.git/info/excl
 | `/hey-lets-work` | Show the actions that fit the task now. |
 | `/hey-lets-work continue` | Run the next step of the task. |
 | `/hey-lets-work-save` | Save where the task stands. |
-| `/hey-lets-work-fresh-session` | saves when the task files are behind the work, clears the context and continues the task |
+| `/hey-lets-work-fresh-session` | Save, clear the context, continue the task. |
 | `/hey-lets-work-pickup` | Continue the task after Claude Code starts. |
 | `/hey-lets-work-finish` | Check the task is done and archive it. |
 | `/hey-lets-work list` | List the tasks of this repository. |

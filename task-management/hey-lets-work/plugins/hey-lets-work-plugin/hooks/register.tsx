@@ -13,7 +13,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: COMMAND_NAME,
-      description: 'Save the task when needed, clear the context and continue the task in the fresh session',
+      description: 'Save, clear the context, continue the task.',
     })
     return next(e)
   })
