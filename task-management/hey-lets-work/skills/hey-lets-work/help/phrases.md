@@ -2,8 +2,9 @@ hey-lets-work phrases: plain requests that work like commands.
 
 ## Notes
 - "add to plan: ...", "note: ...", a play report: goes to the plan's
-  inbox and the current step goes on. The step report says where each
-  note went.
+  inbox and the current step goes on. At the step end each note moves
+  into the step or phase it belongs to; a note no phase covers is asked
+  about. The step report says where each note went.
 - "from now on ...": becomes a decision of the plan at once.
 
 ## Running the plan

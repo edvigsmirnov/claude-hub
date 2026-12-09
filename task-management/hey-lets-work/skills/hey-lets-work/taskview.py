@@ -330,6 +330,8 @@ def build_resume(folder, directory, with_status):
         entries = parse_inbox(plan[start + 1:end])
         out += ["", f"## Inbox: {len(entries)} entries"]
         out += [f"- {entry}" for entry in entries]
+        if entries:
+            out.append("! Inbox not empty: place each item before the next step (SKILL.md § Inbox).")
 
     log = [line for line in read_lines(folder / "LOG.md")
            if line.strip() and not line.startswith("#") and not is_comment(line)]

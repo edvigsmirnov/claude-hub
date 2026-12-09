@@ -314,6 +314,19 @@ class ResumeTest(TaskFolderTest):
         _, out, _ = self.resume()
         self.assertIn(entry.strip(), out)
 
+    def test_inbox_with_entries_warns_to_place_them(self):
+        write_task(self.tasks, "sample")
+        _, out, _ = self.resume()
+        self.assertIn("## Inbox: 2 entries", out)
+        self.assertIn("! Inbox not empty: place each item before the next step (SKILL.md § Inbox).", out)
+
+    def test_empty_inbox_has_no_warning(self):
+        empty_inbox = PLAN.split("## Inbox")[0] + "## Inbox\n"
+        write_task(self.tasks, "sample", plan=empty_inbox)
+        _, out, _ = self.resume()
+        self.assertIn("## Inbox: 0 entries", out)
+        self.assertNotIn("! Inbox", out)
+
     def test_git_line(self):
         self.init_git("feature/x")
         write_task(self.tasks, "feature-x")
