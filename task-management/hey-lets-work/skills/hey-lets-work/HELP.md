@@ -45,10 +45,26 @@ Sync: at step end
 
 | Kind | Does | Never |
 |---|---|---|
-| research | Reads code, looks up docs, papers, known implementations and repository patterns; writes the approach with references to the phase notes | edits source, runs symptom probes |
+| research | Reads code, measures, looks up docs, papers, known implementations and repository patterns at the depth on its plan line; writes the approach with references to the phase notes | edits source, runs symptom probes, rests a decision on a source it did not open |
 | design | Structure of the change: files, types, interfaces, data flow; you approve it, and the next phase planning turns it into steps | writes code |
 | build | Changes code in steps, each with its own check | starts a new feature or rework without research |
 | review | Done-when, `/hey-review-my-code`, lint; last phase unless `Approach:` places the review elsewhere | reruns checks that already passed |
+
+## Research depth
+
+Each research phase or step line names its depth, for example `1. [ ] research (depth: practice) — ...`. Change it
+in your reply to the plan or planning gate.
+
+| Depth | Reads | Default for |
+|---|---|---|
+| `code` | code, run history, measurements | proven bug cause, port, contract parity, a choice an existing pattern settles |
+| `practice` | `code` plus official docs and at least two established sources (web) | feature, rework, architecture or library choice, "how is it usually done" |
+| `deep` | `practice` plus papers, talks, primary sources; three or more approaches compared | realism and visual fidelity, new algorithms, whole-system rework |
+
+Saying "research", "google", "best practice" or "proper research" means at least `practice`. A project can map its
+areas to depths in `CLAUDE.md` or `.claude/workflow.md`. Research first lists the topics the question covers from an
+overview source, cites only sources it opened, and stops when every topic has a reference and "Good enough when"
+settles the choice; more research than planned comes to you as new steps.
 
 ## Approaches
 

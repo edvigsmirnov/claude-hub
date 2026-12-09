@@ -41,7 +41,7 @@ Sync: <at step end | on request>
 <!-- kind: research | design | build | review; the phase list follows Approach; steps are added by the planning gate when a phase starts -->
 <!-- per-phase and per-step: research and design phases before every build phase -->
 <!-- per-step: every build step writes notes/<step>.md § Research and § Design (templates/STEP.md) before its first source edit -->
-1. [ ] research — <topic>: <approach and references in notes/1.md> — check: <user approves the approach>
+1. [ ] research (depth: <code | practice | deep>) — <topic>: <approach and references in notes/1.md> — check: <user approves the approach>
 2. [ ] build — <phase>: <outcome> — check: <how>
    - 2.1 [ ] <step> — check: <how>, about <expected duration>
 3. [ ] review — done-when, `hey-review-my-code`, lint — check: findings fixed or listed

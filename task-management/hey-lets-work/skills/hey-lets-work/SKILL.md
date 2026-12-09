@@ -58,12 +58,12 @@ changes, with offset and limit from the `section` header.
 
 Every phase in `PLAN.md` names its kind:
 
-- **research**: read the code, look up how the problem is normally solved (engine and framework docs, papers, well-known implementations, the repository's own patterns), compare, and write the chosen approach with its references to the phase notes (`notes/<phase>.md`). Read a large file by its outline first (with the `ast-grep-outline` skill when installed), then only the line ranges the question needs. A research step whose question covers a whole system (architecture, rework) reads every file of it, split over sessions. Every research report starts with its coverage: files and lines read of the total. No source edits, no symptom probes.
+- **research**: answer the question at the depth its plan line names (§ Research depth): read the code, measure where the question needs numbers, look up how the problem is normally solved, compare the options, and write the chosen approach with its references to the phase notes (`notes/<phase>.md`) in the layout of `templates/STEP.md § Research`. Read a large file by its outline first (with the `ast-grep-outline` skill when installed), then only the line ranges the question needs. A research step whose question covers a whole system (architecture, rework) reads every file of it, split over sessions. Every research report starts with its coverage. No source edits, no symptom probes.
 - **design**: turn the research into the structure of the change: files, types, interfaces, data flow and the existing code each part attaches to, written to `notes/<phase>.md`. Its check is the user's approval of that structure; the planning gate of the next build phase turns it into steps.
 - **build**: change the code. A build phase that adds a feature or reworks a system follows an approved research phase, or starts with a research step.
 - **review**: check the work against Done when, run the `hey-review-my-code` skill and the repository's lint. It reruns no check that already passed on the same code. The plan keeps its review phase unless `Approach:` places the review elsewhere (§ Approach).
 
-**Planning gate:** when a phase starts and `PLAN.md` does not split it into steps, each with its own check and small enough for one session, write those steps into the plan, report them and stop with no code. The report ends with one line on how the steps will run under the plan's autonomy, for example "Runs halt-per-phase: 6.1–6.8 without stops; say 'per step' to change." The user approves them and may change the run mode in the reply.
+**Planning gate:** when a phase starts and `PLAN.md` does not split it into steps, each with its own check and small enough for one session, write those steps into the plan, a research step with its depth (§ Research depth), report them and stop with no code. The report ends with one line on how the steps will run under the plan's autonomy, for example "Runs halt-per-phase: 6.1–6.8 without stops; say 'per step' to change." The user approves them and may change the run mode in the reply.
 
 **Step budget:** a step fits one session. A step still open at the end of its second session stops: the report names the sessions spent, what is left, and three options: accept the result as it is, cut the rest, or write the rest as new steps through the planning gate. Sub-work never grows as parts inside a notes file.
 
@@ -72,6 +72,26 @@ Every phase in `PLAN.md` names its kind:
 **Checks:** each step runs its own check. No closing step or phase repeats checks that passed on the same code. The plan holds Claude's work only; manual checks for the user (play tests, QA passes) go into the step report, not into the plan. A step Claude can run itself (launch the app, pick more test cases, one more run) is run, not handed to the user. A step's check in the plan names its expected duration. A check expected to run over 10 minutes is announced with its duration and expected end before it starts; when a faster variant shows the same result (fewer cases, one run instead of three, a shorter cap), the faster one runs first. While a long check runs, each reply gives done and total and the expected end.
 
 **Cause over symptom:** a second fix for the same symptom in the same area stops the work. The next step becomes a research step on that area's design, compared with established practice, ending in a rework plan. One rework research per area and phase: a fault still open after it and two tweak rounds goes to the user with its evidence (shots, numbers), not into another research step.
+
+## Research depth
+
+Every research phase or step names its depth on its plan line, for example `research (depth: practice) — ...`. The planning gate reports it, and the user may change it in the reply.
+
+- `code`: the repository's code, run history and measurements. For a bug whose cause is proven, a port, contract parity, or a choice an existing repository pattern settles.
+- `practice` (default for a feature, a rework, an architecture or library choice, and any question of how something is usually done): `code`, plus the official documentation of the engine, framework or language, plus at least two established sources such as well-known implementations or maintainers' guides. Needs web lookups.
+- `deep`: `practice`, plus papers, talks and primary sources, with at least three approaches compared. For realism and visual fidelity, new algorithms, and reworks of a whole system.
+
+The user's words "research", "google", "best practice", "how it is usually done" or "proper research" mean at least `practice`. A project's mapping of its areas to depths (`CLAUDE.md`, `.claude/workflow.md`) sets the depth for those areas; the defaults above cover the rest.
+
+**Topics first:** `practice` and `deep` research first lists every topic the question covers, taken from an overview source (an official guide, a standard checklist, a taxonomy of the field) rather than from the current code, then goes deep topic by topic.
+
+**Sources:** a reference counts only when it was opened during the task: a fetched page, local documentation, or package and framework source. Cite it with its link or path, the section, and what it sets. A source named from memory is marked "not opened" and never carries a decision alone. Order of trust: official documentation, specifications and framework source; maintainers' guidance and well-known implementations; papers and talks; blogs and forums only as pointers to one of these. For fast-moving technology the source matches the project's version.
+
+**Coverage:** every research report starts with topics covered of the list, files and lines read of the total, and the count of sources opened and searches run.
+
+**Stop:** research ends when every topic has a reference and § Decide by settles the choice at its "Good enough when" bar. A topic needs no further source once two independent sources agree. Research beyond the plan's research steps goes through the planning gate as new steps.
+
+**Without web access:** when web search or fetch is denied or unavailable, the coverage says so, the research runs at `code`, and the report names the topics left without an outside reference.
 
 ## Approach
 
@@ -84,7 +104,7 @@ Every phase in `PLAN.md` names its kind:
 
 A review placed elsewhere is a suffix with its reason: `; review: in <task or phase> (<reason>)` or `; review: none (<reason>)`. The plan then has no review phase.
 
-**Step research and design** (`per-step`): before the step's first source edit, `notes/<step>.md` holds `## Research` and `## Design` in the layout of `templates/STEP.md`. Research names a reference for each aspect of the step (link, documentation section or `file:line`) and its coverage; design names files, types, data flow and the existing code it attaches to. Research depth follows the project's rules (`CLAUDE.md`, `.claude/workflow.md`). A step whose code was written before both sections fails its check. When the research shows the step will not fit its session, the step stops and the rest goes through the planning gate as new steps. Step research and design add no halt of their own; the autonomy decides the halts.
+**Step research and design** (`per-step`): before the step's first source edit, `notes/<step>.md` holds `## Research` and `## Design` in the layout of `templates/STEP.md`. Research names a reference for each topic of the step (link, documentation section or `file:line`) and its coverage, at the depth of the phase's research unless the step line names its own (§ Research depth); design names files, types, data flow and the existing code it attaches to. A step whose code was written before both sections fails its check. When the research shows the step will not fit its session, the step stops and the rest goes through the planning gate as new steps. Step research and design add no halt of their own; the autonomy decides the halts.
 
 **Defaults**, first match wins: the request, the index task's `Approach:` and `Autonomy:` header lines for its phase tasks, `.claude/workflow.md`, then `standard`. A change of approach during the task is a dated decision; the next phase planning adds the research and design phases it needs to the open phases, renumbered by the numbering rule of § Phases.
 

@@ -3,9 +3,14 @@
 ## Research
 
 Question: <what the step must get right>
-Coverage: <files and lines read, of the total; sources consulted>
+Depth: <code | practice | deep> — <why>
+Topics: <every topic the question covers>, from <overview source>
+Coverage: <topics covered, of the list; files and lines read, of the total; sources opened, searches run>
 
-- <aspect>: <reference: link, documentation section or file:line> — <what it sets for this step>
+- <topic>: <reference: link or path, section, or file:line> — <what it sets for this step>
+
+Options: <option — why it lost>
+Not verified: <sources named but not opened, topics without an outside reference>
 
 ## Design
 
