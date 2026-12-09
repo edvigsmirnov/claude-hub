@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "taskview.py"
@@ -584,6 +585,111 @@ class SplitTest(TaskFolderTest):
                 code, _, _ = self.run_split(ranges, "--write")
                 self.assertIn(message, str(code))
                 self.assertEqual(self.read_folder(), before)
+
+
+def prompt(stamp, text="do it"):
+    return {"type": "user", "timestamp": stamp, "message": {"role": "user", "content": text}}
+
+
+def reply(stamp, tool=None, tool_id=None, sidechain=False):
+    part = {"type": "tool_use", "id": tool_id, "name": tool, "input": {}} if tool else {"type": "text", "text": "ok"}
+    return {"type": "assistant", "timestamp": stamp, "isSidechain": sidechain,
+            "message": {"role": "assistant", "content": [part]}}
+
+
+def tool_result(stamp, tool_id):
+    return {"type": "user", "timestamp": stamp,
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "content": "done"}]}}
+
+
+def attachment(stamp):
+    return {"type": "attachment", "timestamp": stamp, "attachment": {"type": "deferred_tools_record"}}
+
+
+TWO_TURNS = [
+    prompt("2026-12-09T10:00:00Z"),
+    reply("2026-12-09T10:01:00Z", "Bash", "t1"),
+    attachment("2026-12-09T10:02:00Z"),
+    tool_result("2026-12-09T10:03:00Z", "t1"),
+    reply("2026-12-09T10:04:00Z"),
+    attachment("2026-12-09T10:20:00Z"),
+    prompt("2026-12-09T10:30:00Z"),
+    reply("2026-12-09T10:32:00Z"),
+]
+
+
+class MinutesTest(TaskFolderTest):
+    def write_transcript(self, records, path=None):
+        path = path or self.root / "session.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [record if isinstance(record, str) else json.dumps(record) for record in records]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def run_minutes(self, *args):
+        return run_main("minutes", "--dir", str(self.root), *args)
+
+    def test_counts_claude_work_and_skips_user_pauses(self):
+        transcript = self.write_transcript(TWO_TURNS)
+        code, out, _ = self.run_minutes("--transcript", str(transcript), "--since", "2026-12-09T09:00:00Z")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "6 min (Claude working time since 2026-12-09 09:00 UTC)\n")
+
+    def test_counts_only_work_after_since(self):
+        transcript = self.write_transcript(TWO_TURNS)
+        _, out, _ = self.run_minutes("--transcript", str(transcript), "--since", "2026-12-09T10:02:00Z")
+        self.assertEqual(out, "4 min (Claude working time since 2026-12-09 10:02 UTC)\n")
+
+    def test_partial_minute_rounds_up(self):
+        transcript = self.write_transcript([prompt("2026-12-09T10:00:00Z"), reply("2026-12-09T10:01:01Z")])
+        _, out, _ = self.run_minutes("--transcript", str(transcript), "--since", "2026-12-09T09:00:00Z")
+        self.assertEqual(out, "2 min (Claude working time since 2026-12-09 09:00 UTC)\n")
+
+    def test_wait_for_answer_to_question_is_not_counted(self):
+        transcript = self.write_transcript([
+            prompt("2026-12-09T10:00:00Z"),
+            reply("2026-12-09T10:01:00Z", "AskUserQuestion", "q1"),
+            tool_result("2026-12-09T10:20:00Z", "q1"),
+            reply("2026-12-09T10:21:00Z"),
+        ])
+        _, out, _ = self.run_minutes("--transcript", str(transcript), "--since", "2026-12-09T09:00:00Z")
+        self.assertEqual(out, "2 min (Claude working time since 2026-12-09 09:00 UTC)\n")
+
+    def test_subagent_records_and_broken_lines_are_skipped(self):
+        transcript = self.write_transcript([
+            prompt("2026-12-09T10:00:00Z"),
+            reply("2026-12-09T10:01:00Z"),
+            "not json",
+            reply("2026-12-09T10:50:00Z", sidechain=True),
+            prompt("2026-12-09T11:00:00Z"),
+            reply("2026-12-09T11:01:00Z"),
+        ])
+        _, out, _ = self.run_minutes("--transcript", str(transcript), "--since", "2026-12-09T09:00:00Z")
+        self.assertEqual(out, "2 min (Claude working time since 2026-12-09 09:00 UTC)\n")
+
+    def test_since_defaults_to_log_change_time(self):
+        self.init_git("feature/x-1")
+        folder = write_task(self.tasks, "feature-x-1")
+        saved = datetime.datetime(2026, 12, 9, 10, 2, tzinfo=datetime.timezone.utc).timestamp()
+        os.utime(folder / "LOG.md", (saved, saved))
+        transcript = self.write_transcript(TWO_TURNS)
+        _, out, _ = self.run_minutes("--transcript", str(transcript))
+        self.assertEqual(out, "4 min (Claude working time since 2026-12-09 10:02 UTC)\n")
+
+    def test_finds_transcript_from_session_id(self):
+        claude_dir = self.root / "claude"
+        self.write_transcript(TWO_TURNS, claude_dir / "projects" / "-repository" / "session-1.jsonl")
+        environment = {"CLAUDE_CONFIG_DIR": str(claude_dir), "CLAUDE_CODE_SESSION_ID": "session-1"}
+        with unittest.mock.patch.dict(os.environ, environment):
+            _, out, _ = self.run_minutes("--since", "2026-12-09T09:00:00Z")
+        self.assertEqual(out, "6 min (Claude working time since 2026-12-09 09:00 UTC)\n")
+
+    def test_missing_transcript_prints_unknown(self):
+        environment = {"CLAUDE_CONFIG_DIR": str(self.root / "claude"), "CLAUDE_CODE_SESSION_ID": "session-1"}
+        with unittest.mock.patch.dict(os.environ, environment):
+            code, out, _ = self.run_minutes("--since", "2026-12-09T09:00:00Z")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "? min (no transcript found for this session)\n")
 
 
 if __name__ == "__main__":

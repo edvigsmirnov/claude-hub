@@ -11,8 +11,8 @@ A project can override rules in `.claude/workflow.md`.
 - STATUS.md, 40 lines, overwritten: branch and sha, phase and step,
   State (halted, awaiting-approval, mid-step), what got done, the next
   step, questions still unanswered.
-- LOG.md, 160 characters a line:
-  date | phase.step | what | result | commit
+- LOG.md, 160 characters a line, with Claude's working minutes:
+  date | phase.step | [minutes] min | what | result | commit
 - NOTES.md, 60 KB, read by section: task-wide findings, measurements
   with their commands, rejected options.
 - notes/4.13.md, notes/4.md, 60 KB each: one file per step or phase:

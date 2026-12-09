@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print the parts of a task folder that a step needs.
 
-Commands: resume, section, status, state, list, split. The task folder resolves like the
+Commands: resume, section, status, state, list, split, minutes. The task folder resolves like the
 SessionStart hook: the branch slug folder under the git root, else the slug
 named in .claude/tasks/ACTIVE.
 """
@@ -9,6 +9,7 @@ import argparse
 import datetime
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -573,6 +574,86 @@ def build_list(root, today):
     return out
 
 
+def get_claude_dir():
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(configured) if configured else Path.home() / ".claude"
+
+
+def find_transcript(session_id, claude_dir):
+    if not session_id:
+        return None
+    matches = sorted((claude_dir / "projects").glob(f"*/{session_id}.jsonl"))
+    return matches[0] if matches else None
+
+
+def parse_time(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def list_parts(record):
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [part for part in content if isinstance(part, dict)] if isinstance(content, list) else []
+
+
+def classify_record(record, question_ids):
+    if record.get("type") == "assistant":
+        return "work"
+    if record.get("type") != "user":
+        return "other"
+    results = [part for part in list_parts(record) if part.get("type") == "tool_result"]
+    if results and not any(part.get("tool_use_id") in question_ids for part in results):
+        return "work"
+    return "user"
+
+
+def list_work_spans(lines):
+    spans = []
+    question_ids = set()
+    work_start = None
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(record, dict) or record.get("isSidechain") or "timestamp" not in record:
+            continue
+        stamp = parse_time(record["timestamp"])
+        for part in list_parts(record):
+            if part.get("type") == "tool_use" and part.get("name") == "AskUserQuestion":
+                question_ids.add(part.get("id"))
+        kind = classify_record(record, question_ids)
+        if kind == "work" and work_start is not None and stamp > work_start:
+            spans.append((work_start, stamp))
+        if kind != "other" and (work_start is None or stamp > work_start):
+            work_start = stamp
+    return spans
+
+
+def count_minutes(spans, since):
+    total = datetime.timedelta()
+    for start, end in spans:
+        overlap = end - max(start, since)
+        if overlap > datetime.timedelta():
+            total += overlap
+    return math.ceil(total.total_seconds() / 60)
+
+
+def read_log_time(folder):
+    log_path = folder / "LOG.md"
+    if not log_path.is_file():
+        return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    return datetime.datetime.fromtimestamp(log_path.stat().st_mtime, datetime.timezone.utc)
+
+
+def build_minutes(transcript, since):
+    if transcript is None or not transcript.is_file():
+        return ["? min (no transcript found for this session)"]
+    lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
+    minutes = count_minutes(list_work_spans(lines), since)
+    return [f"{minutes} min (Claude working time since {since:%Y-%m-%d %H:%M} UTC)"]
+
+
 def resolve_or_exit(directory):
     folder = find_task(directory)
     if folder is None:
@@ -600,6 +681,9 @@ def main(argv=None):
     split.add_argument("map", type=Path, help="JSON list of [first line, last line, target], 1-based and inclusive")
     split.add_argument("--source", default="NOTES.md", help="file to split, relative to the task folder")
     split.add_argument("--write", action="store_true", help="write the files; without it only print the plan")
+    minutes = commands.add_parser("minutes", parents=[common], help="Claude time of this session since the last LOG.md write")
+    minutes.add_argument("--transcript", type=Path, help="session transcript; default from CLAUDE_CODE_SESSION_ID")
+    minutes.add_argument("--since", type=parse_time, help="ISO time to count from; default LOG.md change time")
     args = parser.parse_args(argv)
     directory = args.dir.resolve()
 
@@ -614,6 +698,10 @@ def main(argv=None):
         out = build_resume(resolve_or_exit(directory), directory, args.status)
     elif args.command == "split":
         out = build_split(resolve_or_exit(directory), args.source, args.map.resolve(), args.write)
+    elif args.command == "minutes":
+        since = args.since or read_log_time(resolve_or_exit(directory))
+        transcript = args.transcript or find_transcript(os.environ.get("CLAUDE_CODE_SESSION_ID"), get_claude_dir())
+        out = build_minutes(transcript, since)
     else:
         if not args.outline and not args.text:
             parser.error("section needs heading text or --outline")

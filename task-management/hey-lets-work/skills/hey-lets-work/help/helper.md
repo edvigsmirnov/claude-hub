@@ -14,6 +14,7 @@ status                     STATUS block of the session start hook
 state                      task state and staleness for the menu
 list                       /hey-lets-work list
 split MAP [--write]        move line ranges into notes files
+minutes                    Claude working time since the last LOG.md line
 ```
 All take --dir PATH to find the task from another folder.
 

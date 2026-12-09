@@ -43,7 +43,7 @@ Sync: <at step end | on request>
 <!-- per-step: every build step writes notes/<step>.md § Research and § Design (templates/STEP.md) before its first source edit -->
 1. [ ] research (depth: <code | practice | deep>) — <topic>: <approach and references in notes/1.md> — check: <user approves the approach>
 2. [ ] build — <phase>: <outcome> — check: <how>
-   - 2.1 [ ] <step> — check: <how>, about <expected duration>
+   - 2.1 [ ] <step> — Claude ~<minutes or rounds> — check: <how>, run ~<minutes>
 3. [ ] review — done-when, `hey-review-my-code`, lint — check: findings fixed or listed
 
 ## Inbox
