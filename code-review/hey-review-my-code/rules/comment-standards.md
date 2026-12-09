@@ -17,7 +17,8 @@ and lint win where they differ.
    meaning, side effects, errors), never how it works inside.
 8. **No history**: no change logs, author names, dates or old behaviour; version control keeps them. No
    commented-out code.
-9. **Self-contained**: a comment states the fact, never only a pointer to a plan, spec or discussion. Links fit
-   stable external sources: a standard, copied code, an issue on a `TODO` or workaround.
+9. **Self-contained**: a comment states the fact itself. It never names a task, plan, step, phase or note file
+   (`4.2`, `PROJ-101 step 3`, `notes/4.2.md`), even beside the fact: those ids mean nothing once the task closes.
+   Links fit stable external sources: a standard, copied code, an issue on a `TODO` or workaround.
 10. **Open work**: a `TODO` names an owner or issue in the repository's format and says what is missing.
 11. **No noise**: no position markers, closing-brace labels, or boilerplate docs that repeat the signature.
