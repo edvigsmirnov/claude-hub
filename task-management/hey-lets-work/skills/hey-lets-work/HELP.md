@@ -37,7 +37,7 @@ Sync: at step end
 
 - Autonomy values: `plan-only`, `halt-per-step`, `halt-per-phase`, `run-to-done`, set per phase kind. Under a halt, `/hey-lets-work` starts the next step without asking for a go.
 - `Commit: at step end` commits after each passed check, so you never type "commit".
-- `## Decide by`: criteria Claude applies instead of asking you (e.g. "no duplication, readable, responses equal the old API", "60 fps on the target hardware").
+- `## Decide by`: criteria Claude applies instead of asking you (e.g. "no duplication, readable, responses equal the old API", "60 fps on the target hardware"). Its first line, "Good enough when", sets the bar at which a result is done.
 
 ## Phase kinds
 
@@ -48,7 +48,13 @@ Sync: at step end
 | build | Changes code in steps, each with its own check | starts a new feature or rework without research |
 | review | Done-when, `/hey-review-my-code`, lint; stays in every plan, and skipping it marks it `[-]` with your reason | reruns checks that already passed |
 
-A second fix for the same symptom in one area stops the work and turns into a research step on that area.
+A second fix for the same symptom in one area stops the work and turns into a research step on that area. One such
+research per area and phase; a fault still open after it and two tweak rounds comes to you with its evidence.
+
+A step fits one session. A step still open after its second session stops and offers: accept it as it is, cut the
+rest, or plan the rest as new steps. Phases are numbered `1, 2, 3`, steps `2.1, 2.2`; an insert renumbers the open
+entries after it, and a dropped or moved entry stays marked `[-]`. Checks state their expected duration; one over
+10 minutes is announced with its expected end.
 
 ## Examples
 

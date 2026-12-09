@@ -164,6 +164,50 @@ class PhaseTest(unittest.TestCase):
         phases = taskview.parse_phases(["1. [x] one", "2. [X] two", "3. [-] three"])
         self.assertIsNone(taskview.find_current_phase(phases))
 
+    def test_steps_with_mark_before_or_after_id(self):
+        phases = taskview.parse_phases(["3. [ ] build", "   - 3.1 [x] done", "   - [ ] 3.2 open", "   - 3.5 m wide"])
+        self.assertEqual(taskview.parse_steps(phases[0][2]), [("3.1", "x"), ("3.2", " ")])
+
+
+class PositionTest(unittest.TestCase):
+    def test_total_is_last_phase_number_when_closed_entries_carry_letters(self):
+        phases = taskview.parse_phases(["1. [x] one", "1b. [x] extra", "2. [ ] two", "   - 2.1 [x] a", "3. [ ] three"])
+        self.assertEqual(taskview.describe_position(phases, 2), "Position: phase 2 of 3: two")
+
+    def test_total_is_entry_count_when_last_id_has_letter(self):
+        phases = taskview.parse_phases(["1. [ ] one", "   - 1.1 [ ] a", "1b. [ ] extra"])
+        self.assertEqual(taskview.describe_position(phases, 0), "Position: phase 1 of 2: one; next step 1.1 (1 of 1)")
+
+
+class NumberingTest(unittest.TestCase):
+    def test_plain_numbering_has_no_warning(self):
+        phases = taskview.parse_phases(["1. [x] one", "   - 1.1 [x] a", "2. [ ] two", "   - 2.1 [ ] b", "3. [-] three"])
+        self.assertEqual(taskview.find_numbering_problems(phases), [])
+
+    def test_open_letter_and_third_level_ids_are_named(self):
+        phases = taskview.parse_phases([
+            "7. [ ] build",
+            "   - [x] 7.12a.1b closed",
+            "   - 7.12e [ ] letter step",
+            "     - [ ] 7.12e.1 third level",
+            "   - 7.13 [ ] plain step",
+            "8b. [ ] lettered phase",
+        ])
+        self.assertEqual(taskview.find_numbering_problems(phases), [
+            "! Numbering: open entries 8b, 7.12e, 7.12e.1 break the phase `<n>` and step `<n>.<m>` format;"
+            " renumber them at the next phase planning.",
+        ])
+
+    def test_phase_number_jump(self):
+        phases = taskview.parse_phases(["8. [x] eight", "9. [x] nine", "13. [ ] thirteen"])
+        self.assertEqual(taskview.find_numbering_problems(phases), ["! Numbering: phase numbers jump from 9 to 13."])
+
+    def test_long_id_list_is_cut(self):
+        lines = ["1. [ ] build"] + [f"   - 1.{n}a [ ] step" for n in range(1, 11)]
+        problems = taskview.find_numbering_problems(taskview.parse_phases(lines))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("1.8a and 2 more break", problems[0])
+
 
 class HeadingTest(unittest.TestCase):
     def test_section_ends_at_same_or_higher_level(self):
@@ -216,6 +260,8 @@ class ResumeTest(TaskFolderTest):
         self.assertNotIn("Detail", out)
         self.assertNotIn("# STATUS.md", out)
         self.assertNotIn("! Decisions", out)
+        self.assertIn("Position: phase 3 of 5: build — current phase — check: tests; next step 3.2 (2 of 2)", out)
+        self.assertNotIn("! Numbering", out)
 
     def test_status_flag_and_missing_files(self):
         folder = write_task(self.tasks, "sample")

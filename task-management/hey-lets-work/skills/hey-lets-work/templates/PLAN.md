@@ -28,6 +28,7 @@ Sync: <at step end | on request>
 
 ## Decide by
 
+- Good enough when: <the bar a result must meet, in the user's terms, e.g. "believable to a player", not measured targets>
 - <criterion that settles choices without asking, e.g. no duplication, contract parity, 60 fps on the target GPU>
 
 ## Decisions
@@ -39,7 +40,7 @@ Sync: <at step end | on request>
 <!-- kind: research | design | build | review; steps are added by the planning gate when a phase starts -->
 1. [ ] research — <topic>: <approach and references in notes/1.md> — check: <user approves the approach>
 2. [ ] build — <phase>: <outcome> — check: <how>
-   - 2.1 [ ] <step> — check: <how>
+   - 2.1 [ ] <step> — check: <how>, about <expected duration>
 3. [ ] review — done-when, `hey-review-my-code`, lint — check: findings fixed or listed
 
 ## Inbox

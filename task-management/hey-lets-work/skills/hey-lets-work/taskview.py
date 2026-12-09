@@ -20,6 +20,12 @@ TASKS = Path(".claude") / "tasks"
 HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 PHASE = re.compile(r"^(\d[0-9A-Za-z]*)\.\s+\[(.)\]")
+STEP = re.compile(
+    r"^\s*-\s+(?:\[(?P<before>.)\]\s+)?(?P<id>\d[0-9A-Za-z]*(?:\.[0-9A-Za-z]+)+)(?:\s+\[(?P<after>.)\])?(?:\s|$)"
+)
+PHASE_ID = re.compile(r"\d+")
+STEP_ID = re.compile(r"\d+\.\d+")
+NUMBERING_IDS_SHOWN = 8
 UPDATED = re.compile(r"^Updated:\s*(\d{4}-\d{2}-\d{2})")
 STATE_LINE = re.compile(r"^State:\s*([a-z-]+)")
 SPLIT_TARGET = re.compile(r"^(NOTES\.md|notes/[^/]+\.md|drop)$")
@@ -166,6 +172,52 @@ def find_current_phase(phases):
     return None
 
 
+def parse_steps(body):
+    """Return (id, mark) per step line of one phase body."""
+    steps = []
+    for line in body[1:]:
+        match = STEP.match(line)
+        if not match:
+            continue
+        mark = match.group("before") or match.group("after")
+        if mark is not None:
+            steps.append((match.group("id"), mark.lower()))
+    return steps
+
+
+def find_numbering_problems(phases):
+    """Return warnings for open ids outside `<n>` and `<n>.<m>` and for jumps in the phase numbers."""
+    problems = []
+    open_ids = [phase_id for phase_id, mark, _ in phases if not is_closed(mark) and not PHASE_ID.fullmatch(phase_id)]
+    for _, _, body in phases:
+        open_ids += [step_id for step_id, mark in parse_steps(body)
+                     if not is_closed(mark) and not STEP_ID.fullmatch(step_id)]
+    if open_ids:
+        shown = ", ".join(open_ids[:NUMBERING_IDS_SHOWN])
+        more = f" and {len(open_ids) - NUMBERING_IDS_SHOWN} more" if len(open_ids) > NUMBERING_IDS_SHOWN else ""
+        problems.append(f"! Numbering: open entries {shown}{more} break the phase `<n>` and step `<n>.<m>` format;"
+                        " renumber them at the next phase planning.")
+    numbers = [int(phase_id) for phase_id, _, _ in phases if PHASE_ID.fullmatch(phase_id)]
+    for previous, current in zip(numbers, numbers[1:]):
+        if current != previous + 1:
+            problems.append(f"! Numbering: phase numbers jump from {previous} to {current}.")
+    return problems
+
+
+def describe_position(phases, current):
+    phase_id, _, body = phases[current]
+    title = body[0].split("]", 1)[1].strip() if "]" in body[0] else body[0]
+    last_id = phases[-1][0]
+    total = last_id if PHASE_ID.fullmatch(last_id) else str(len(phases))
+    position = f"Position: phase {phase_id} of {total}: {shorten(title, 80)}"
+    steps = parse_steps(body)
+    open_steps = [index for index, (_, mark) in enumerate(steps) if not is_closed(mark)]
+    if open_steps:
+        index = open_steps[0]
+        position += f"; next step {steps[index][0]} ({index + 1} of {len(steps)})"
+    return position
+
+
 def parse_inbox(lines):
     entries = []
     for line in lines:
@@ -269,6 +321,8 @@ def build_resume(folder, directory, with_status):
             later = len(phases) - current - 2
             if later > 0:
                 out.append(f"... {later} more phases")
+            out.append(describe_position(phases, current))
+        out += find_numbering_problems(phases)
 
     if "Inbox" in sections:
         start, end = sections["Inbox"]

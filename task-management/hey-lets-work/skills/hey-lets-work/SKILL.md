@@ -43,7 +43,8 @@ Templates: `templates/`. Template headings, header lines (`Updated:`, `State:`, 
 - `state`: `state: none | halted | awaiting-approval | mid-step | all-done` and `stale: yes | no` (task or repository files changed after the last save).
 - `split <map.json> [--source <file>] [--write]`: moves line ranges of `NOTES.md` (or the source) into `notes/<id>.md` files, losing no line; the original stays in `scratch/`.
 
-Read task files through the helper, not with `cat` or wide `sed` ranges.
+Read task files through the helper, not with `cat` or wide `sed` ranges. Before an Edit, Read only the lines it
+changes, with offset and limit from the `section` header.
 
 **Slug:** the git branch with `/` replaced by `-` when the task has its own branch. Otherwise (outside git, or several tasks on one long-lived branch such as `dev` or `main`) a short name, and `.claude/tasks/ACTIVE` holds it. The branch folder wins; `ACTIVE` is the fallback.
 
@@ -57,16 +58,20 @@ Read task files through the helper, not with `cat` or wide `sed` ranges.
 
 Every phase in `PLAN.md` names its kind:
 
-- **research**: read the code, look up how the problem is normally solved (engine and framework docs, papers, well-known implementations, the repository's own patterns), compare, and write the chosen approach with its references to the phase notes (`notes/<phase>.md`). Read a large file by its outline first (with the `ast-grep-outline` skill when installed), then only the line ranges the question needs. No source edits, no symptom probes.
+- **research**: read the code, look up how the problem is normally solved (engine and framework docs, papers, well-known implementations, the repository's own patterns), compare, and write the chosen approach with its references to the phase notes (`notes/<phase>.md`). Read a large file by its outline first (with the `ast-grep-outline` skill when installed), then only the line ranges the question needs. A research step whose question covers a whole system (architecture, rework) reads every file of it, split over sessions. Every research report starts with its coverage: files and lines read of the total. No source edits, no symptom probes.
 - **design**: turn the research into the structure of the change (files, types, data flow) and end with the steps of the build phase.
 - **build**: change the code. A build phase that adds a feature or reworks a system follows an approved research phase, or starts with a research step.
 - **review**: check the work against Done when, run the `hey-review-my-code` skill and the repository's lint. It reruns no check that already passed on the same code. Every plan keeps its review phase; skipping it marks the phase `[-]` with the user's reason.
 
 **Planning gate:** when a phase starts and `PLAN.md` does not split it into steps, each with its own check and small enough for one session, write those steps into the plan, report them and stop with no code. The report ends with one line on how the steps will run under the plan's autonomy, for example "Runs halt-per-phase: 6.1–6.8 without stops; say 'per step' to change." The user approves them and may change the run mode in the reply.
 
-**Checks:** each step runs its own check. No closing step or phase repeats checks that passed on the same code. The plan holds Claude's work only; manual checks for the user (play tests, QA passes) go into the step report, not into the plan. A step Claude can run itself (launch the app, pick more test cases, one more run) is run, not handed to the user.
+**Step budget:** a step fits one session. A step still open at the end of its second session stops: the report names the sessions spent, what is left, and three options: accept the result as it is, cut the rest, or write the rest as new steps through the planning gate. Sub-work never grows as parts inside a notes file.
 
-**Cause over symptom:** a second fix for the same symptom in the same area stops the work. The next step becomes a research step on that area's design, compared with established practice, ending in a rework plan.
+**Numbering:** phases are integers in run order, steps `<phase>.<n>`; no third level and no letter suffixes. Work inside one step that closes in the same session is an unnumbered checklist under the step. A step that needs more than one session is replaced by new steps; a group of steps with its own goal becomes its own phase (its own task when it spans many sessions); a phase planned with more than about 12 steps is split. An added or split entry renumbers the open entries after it and updates every reference to them in `PLAN.md` and the open notes; the change is a dated decision with the old and new ids. Closed entries and their notes files keep their ids. A phase or step that is dropped or moved to another task stays in the list marked `[-]` with the reason or the new place, so the numbers stay without gaps. `taskview.py resume` prints the position and warns about open ids outside this format and about gaps; every step report and save names the position: "phase <n> of <total>: <name>, step <id> of <count>".
+
+**Checks:** each step runs its own check. No closing step or phase repeats checks that passed on the same code. The plan holds Claude's work only; manual checks for the user (play tests, QA passes) go into the step report, not into the plan. A step Claude can run itself (launch the app, pick more test cases, one more run) is run, not handed to the user. A step's check in the plan names its expected duration. A check expected to run over 10 minutes is announced with its duration and expected end before it starts; when a faster variant shows the same result (fewer cases, one run instead of three, a shorter cap), the faster one runs first. While a long check runs, each reply gives done and total and the expected end.
+
+**Cause over symptom:** a second fix for the same symptom in the same area stops the work. The next step becomes a research step on that area's design, compared with established practice, ending in a rework plan. One rework research per area and phase: a fault still open after it and two tweak rounds goes to the user with its evidence (shots, numbers), not into another research step.
 
 ## Plan header
 
@@ -90,13 +95,13 @@ A request for a new phase, or for work in an area outside the current task's sco
 
 ## Continue
 
-1. Run `taskview.py resume` (`--status` when the hook did not inject `STATUS.md`). Read more only with `taskview.py section`, and only what the next step needs.
+1. Run `taskview.py resume` (`--status` when the hook did not inject `STATUS.md`). Read more only with `taskview.py section`, and only what the next step needs: first the notes section `STATUS.md` names for it.
 2. Check git branch, sha and working tree against `STATUS.md`. Name any difference.
 3. If the current phase has no steps, apply the planning gate. Otherwise state the next step in one line and run it within the autonomy in `PLAN.md`.
 
 ## Step end
 
-After a step's check passes: tick the step, triage the inbox (§ Inbox), commit when `Commit: at step end` (push when `Push: yes`), save when `Sync: at step end`, then halt or continue by the autonomy. The report names what changed, the check result, the commit, and the next step.
+After a step's check passes: tick the step, triage the inbox (§ Inbox), commit when `Commit: at step end` (push when `Push: yes`), save when `Sync: at step end`, then halt or continue by the autonomy. The report names the position, what changed, the check result, the commit, and the next step.
 
 ## Save
 
@@ -106,7 +111,7 @@ Run at the end of a step or phase, when a context-size note appears, or before `
 2. Append one `LOG.md` line: `date | phase.step | what | result | commit or uncommitted`, at most 160 characters. Details go to the notes files.
 3. Move the step's findings to `notes/<step>.md`, task-wide findings and measurements to `NOTES.md`; tick finished steps and phases in `PLAN.md`; record any decision change with its date. A decision that only one step depends on goes to that step's notes file when the step closes; `PLAN.md § Decisions` keeps goal, scope, approach and decisions later steps rely on. Move the plan text of a finished phase from `PLAN.md` to `notes/<phase>.md`, keeping its one-line entry, so the plan stays under about 30 KB.
 4. When the user's instructions say where learned preferences go at a save, move them there; otherwise leave memory files alone.
-5. Overwrite `STATUS.md` last, so `taskview.py state` reads the save as fresh: updated time, branch and sha, phase and step, `State:`, what got done, the one next step, and under "Blocked by" only questions already asked and still unanswered. `State:` is `awaiting-approval` when the report waits for the user's approval (planning gate, research approach), `mid-step` when the step's check has not passed yet, otherwise `halted`. No phase list and no text copied from the plan.
+5. Overwrite `STATUS.md` last, so `taskview.py state` reads the save as fresh: updated time, branch and sha, phase and step, `State:`, what got done, the one next step with the notes section it needs (`notes/<step>.md § <heading>`), and under "Blocked by" only questions already asked and still unanswered. `State:` is `awaiting-approval` when the report waits for the user's approval (planning gate, research approach), `mid-step` when the step's check has not passed yet, otherwise `halted`. No phase list and no text copied from the plan.
 6. Give the commit message when one is due and `Commit: on request`. Tell the user to run `/hey-lets-work-fresh-session`.
 
 ## New session

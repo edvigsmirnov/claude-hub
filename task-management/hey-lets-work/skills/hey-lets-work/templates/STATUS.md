@@ -11,7 +11,7 @@ State: <halted | awaiting-approval | mid-step>
 
 ## Next step
 
-<One concrete action.>
+<One concrete action, with the notes section it needs: notes/<step>.md § <heading>.>
 
 ## Blocked by
 
