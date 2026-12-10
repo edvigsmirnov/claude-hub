@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Print the parts of a task folder that a step needs.
 
-Commands: resume, section, status, state, list, split, minutes. The task folder resolves like the
+Commands: resume, section, status, state, list, split, minutes, check. The task folder resolves like the
 SessionStart hook: the branch slug folder under the git root, else the slug
 named in .claude/tasks/ACTIVE.
 """
 import argparse
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -41,6 +42,9 @@ NOTES_LIMIT_KB = 60
 STALE_DAYS = 5
 STATUS_LINES = 40
 LOG_LINES = 5
+CHECKS_FILE = "checks.jsonl"
+CHECK_FIELDS = ("time", "check", "result", "head", "scope", "files")
+CHANGED_FILES_SHOWN = 8
 
 
 def run_git(directory, *args, strip=True):
@@ -656,6 +660,119 @@ def build_minutes(transcript, since):
     return [f"{minutes} min (Claude working time since {since:%Y-%m-%d %H:%M} UTC)"]
 
 
+def get_utc_now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def normalize_scope(root, directory, paths):
+    """Return the scope paths relative to the repository root; exit when one is missing or outside it."""
+    scope = []
+    for entry in paths:
+        path = (directory / entry).resolve()
+        if not path.exists():
+            sys.exit(f"Scope path not found: {entry}")
+        if not path.is_relative_to(root):
+            sys.exit(f"Scope path outside the repository {root}: {entry}")
+        scope.append(path.relative_to(root).as_posix())
+    return scope
+
+
+def list_scope_files(root, scope):
+    """Return the root-relative files under the scope paths; inside git, ignored files are left out."""
+    listed = run_git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *scope, strip=False)
+    if listed is not None:
+        return sorted({name for name in listed.split("\0") if name})
+    names = set()
+    for entry in scope:
+        path = root / entry
+        if path.is_file():
+            names.add(path.relative_to(root).as_posix())
+        for folder, _, files in os.walk(path):
+            names.update(Path(folder, name).relative_to(root).as_posix() for name in files)
+    return sorted(names)
+
+
+def hash_scope(root, scope):
+    """Return a SHA-1 of the content of every existing file under the scope, keyed by root-relative path.
+
+    Task folders are left out, so writing the ledger or task notes never changes a scope.
+    """
+    hashes = {}
+    tasks_prefix = TASKS.as_posix() + "/"
+    for name in list_scope_files(root, scope):
+        path = root / name
+        if path.is_file() and not name.startswith(tasks_prefix):
+            hashes[name] = hashlib.sha1(path.read_bytes()).hexdigest()
+    return hashes
+
+
+def record_check(folder, root, name, result, scope):
+    files = hash_scope(root, scope)
+    if not files:
+        sys.exit(f"No files under the scope: {' '.join(scope)}")
+    entry = {
+        "time": f"{get_utc_now():%Y-%m-%dT%H:%M}",
+        "check": name,
+        "result": result,
+        "head": run_git(root, "rev-parse", "--short", "HEAD") or "",
+        "scope": scope,
+        "files": files,
+    }
+    with (folder / CHECKS_FILE).open("a", encoding="utf-8") as ledger:
+        ledger.write(json.dumps(entry) + "\n")
+    return [f"recorded {name}: {result}; {len(files)} files under {' '.join(scope)}"]
+
+
+def read_checks(folder):
+    """Return the newest recorded run of each check, in the order the checks were first recorded."""
+    newest = {}
+    for number, line in enumerate(read_lines(folder / CHECKS_FILE), start=1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            sys.exit(f"{CHECKS_FILE}:{number} is not JSON")
+        missing = [field for field in CHECK_FIELDS if field not in entry]
+        if missing:
+            sys.exit(f"{CHECKS_FILE}:{number} lacks {', '.join(missing)}")
+        newest[entry["check"]] = entry
+    return newest
+
+
+def describe_changes(recorded, current):
+    changes = []
+    for name in sorted(recorded.keys() | current.keys()):
+        if name not in recorded:
+            changes.append(f"{name} (added)")
+        elif name not in current:
+            changes.append(f"{name} (removed)")
+        elif recorded[name] != current[name]:
+            changes.append(name)
+    if not changes:
+        return "unchanged"
+    shown = ", ".join(changes[:CHANGED_FILES_SHOWN])
+    hidden = len(changes) - CHANGED_FILES_SHOWN
+    more = f" and {hidden} more" if hidden > 0 else ""
+    return f"changed: {shown}{more}"
+
+
+def build_check_list(folder, root, name):
+    checks = read_checks(folder)
+    if not checks:
+        return [f"no recorded checks in {folder / CHECKS_FILE}"]
+    if name:
+        if name not in checks:
+            return [f"no recorded run of {name}; recorded: {', '.join(checks)}"]
+        checks = {name: checks[name]}
+    out = []
+    for check, entry in checks.items():
+        state = describe_changes(entry["files"], hash_scope(root, entry["scope"]))
+        head = entry["head"] or "no commit"
+        out.append(f"{check}: {entry['result']} at {entry['time']} UTC on {head}, scope {' '.join(entry['scope'])}; {state}")
+    return out
+
+
 def resolve_or_exit(directory):
     folder = find_task(directory)
     if folder is None:
@@ -686,6 +803,14 @@ def main(argv=None):
     minutes = commands.add_parser("minutes", parents=[common], help="Claude time of this session since the last LOG.md write")
     minutes.add_argument("--transcript", type=Path, help="session transcript; default from CLAUDE_CODE_SESSION_ID")
     minutes.add_argument("--since", type=parse_time, help="ISO time to count from; default LOG.md change time")
+    check = commands.add_parser("check", help="record slow check runs and show whether their scope changed since")
+    check_commands = check.add_subparsers(dest="check_command", required=True)
+    check_record = check_commands.add_parser("record", parents=[common], help=f"append a run to {CHECKS_FILE}")
+    check_record.add_argument("name", help="check name, e.g. 'Windows suite'")
+    check_record.add_argument("result", help="result line, e.g. '1160 passed, 70 skipped'")
+    check_record.add_argument("paths", nargs="+", help="scope: files and folders whose change can alter the result")
+    check_list = check_commands.add_parser("list", parents=[common], help="newest run per check and the files changed since")
+    check_list.add_argument("name", nargs="?", help="only this check")
     args = parser.parse_args(argv)
     directory = args.dir.resolve()
 
@@ -704,6 +829,14 @@ def main(argv=None):
         since = args.since or read_log_time(resolve_or_exit(directory))
         transcript = args.transcript or find_transcript(os.environ.get("CLAUDE_CODE_SESSION_ID"), get_claude_dir())
         out = build_minutes(transcript, since)
+    elif args.command == "check":
+        folder = resolve_or_exit(directory)
+        root = find_root(directory).resolve()
+        if args.check_command == "record":
+            scope = normalize_scope(root, directory, args.paths)
+            out = record_check(folder, root, args.name, args.result, scope)
+        else:
+            out = build_check_list(folder, root, args.name)
     else:
         if not args.outline and not args.text:
             parser.error("section needs heading text or --outline")

@@ -9,7 +9,8 @@ hey-lets-work phases: what each kind of phase does, and how steps run.
 - build: changes code in steps, each with its own check. A new feature
   or a rework starts with research.
 - review: done-when, `/hey-review-my-code` and lint; last, unless the
-  approach places the review elsewhere. Reruns no passed check.
+  approach places the review elsewhere. Reruns a passed check only
+  when a file in its scope changed.
 
 ## Steps
 - A phase gets its steps when it starts, and you approve them first.

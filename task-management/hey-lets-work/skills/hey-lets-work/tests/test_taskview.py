@@ -705,5 +705,123 @@ class MinutesTest(TaskFolderTest):
         self.assertEqual(out, "? min (no transcript found for this session)\n")
 
 
+CHECK_TIME = datetime.datetime(2026, 12, 10, 9, 7, tzinfo=datetime.timezone.utc)
+
+
+class CheckTest(TaskFolderTest):
+    def setUp(self):
+        super().setUp()
+        self.folder = write_task(self.tasks, "sample")
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        self.write_file("src/app.py", "print(1)\n")
+        self.write_file("src/util.py", "VALUE = 1\n")
+        self.write_file("README.md", "# Readme\n")
+
+    def write_file(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def init_repository(self):
+        self.init_git("dev")
+        git = ["git", "-C", str(self.root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+        subprocess.run([*git, "add", "src", "README.md"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "first"], check=True)
+        head = subprocess.run([*git, "rev-parse", "--short", "HEAD"], check=True, capture_output=True, text=True)
+        self.assertRegex(head.stdout, r"^[0-9a-f]{7,}\n$", "git rev-parse gave no short commit id")
+        return head.stdout.strip()
+
+    def run_check(self, *args):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=CHECK_TIME):
+            return run_main("check", *args, "--dir", str(self.root))
+
+    def test_record_then_list_with_unchanged_scope_reports_unchanged(self):
+        head = self.init_repository()
+        recorded = self.run_check("record", "Linux suite", "12 passed", "src")
+        self.assertEqual(recorded, (0, "recorded Linux suite: 12 passed; 2 files under src\n", ""))
+        listed = self.run_check("list")
+        self.assertEqual(listed, (0, f"Linux suite: 12 passed at 2026-12-10T09:07 UTC on {head}, scope src; unchanged\n", ""))
+
+    def test_list_after_change_inside_scope_names_file(self):
+        head = self.init_repository()
+        self.run_check("record", "Linux suite", "12 passed", "src")
+        self.write_file("src/util.py", "VALUE = 2\n")
+        _, out, _ = self.run_check("list")
+        self.assertEqual(out, f"Linux suite: 12 passed at 2026-12-10T09:07 UTC on {head}, scope src; changed: src/util.py\n")
+
+    def test_list_after_change_outside_scope_reports_unchanged(self):
+        head = self.init_repository()
+        self.run_check("record", "Linux suite", "12 passed", "src")
+        self.write_file("README.md", "# Readme, rewritten\n")
+        _, out, _ = self.run_check("list", "Linux suite")
+        self.assertEqual(out, f"Linux suite: 12 passed at 2026-12-10T09:07 UTC on {head}, scope src; unchanged\n")
+
+    def test_list_labels_added_and_removed_files(self):
+        head = self.init_repository()
+        self.run_check("record", "Linux suite", "12 passed", "src")
+        self.write_file("src/new.py", "NEW = 1\n")
+        (self.root / "src" / "app.py").unlink()
+        _, out, _ = self.run_check("list")
+        self.assertEqual(out, f"Linux suite: 12 passed at 2026-12-10T09:07 UTC on {head}, scope src;"
+                              " changed: src/app.py (removed), src/new.py (added)\n")
+
+    def test_list_ignores_ignored_files_and_task_folder(self):
+        head = self.init_repository()
+        self.write_file(".gitignore", "build/\n")
+        self.run_check("record", "Everything", "passed", ".")
+        self.write_file("build/out.txt", "artefact\n")
+        (self.folder / "NOTES.md").write_text("# Notes\n\nNew finding.\n", encoding="utf-8")
+        _, out, _ = self.run_check("list")
+        self.assertEqual(out, f"Everything: passed at 2026-12-10T09:07 UTC on {head}, scope .; unchanged\n")
+
+    def test_list_shows_newest_run_of_check_only(self):
+        head = self.init_repository()
+        self.run_check("record", "Linux suite", "3 failed", "src")
+        self.write_file("src/util.py", "VALUE = 2\n")
+        self.run_check("record", "Linux suite", "12 passed", "src")
+        _, out, _ = self.run_check("list")
+        self.assertEqual(out, f"Linux suite: 12 passed at 2026-12-10T09:07 UTC on {head}, scope src; unchanged\n")
+
+    def test_record_and_list_work_outside_git(self):
+        self.run_check("record", "Screens", "4 shots", "src/app.py")
+        self.write_file("src/app.py", "print(2)\n")
+        _, out, _ = self.run_check("list")
+        self.assertEqual(out, "Screens: 4 shots at 2026-12-10T09:07 UTC on no commit, scope src/app.py; changed: src/app.py\n")
+
+    def test_list_cuts_long_change_list(self):
+        head = self.init_repository()
+        self.run_check("record", "Linux suite", "12 passed", "src")
+        for number in range(10):
+            self.write_file(f"src/extra_{number}.py", "\n")
+        _, out, _ = self.run_check("list")
+        shown = ", ".join(f"src/extra_{number}.py (added)" for number in range(8))
+        self.assertEqual(out, f"Linux suite: 12 passed at 2026-12-10T09:07 UTC on {head}, scope src;"
+                              f" changed: {shown} and 2 more\n")
+
+    def test_record_with_missing_scope_path_fails_with_message(self):
+        result = self.run_check("record", "Linux suite", "12 passed", "missing")
+        self.assertEqual(result, ("Scope path not found: missing", "", ""))
+        self.assertFalse((self.folder / taskview.CHECKS_FILE).exists())
+
+    def test_record_with_scope_without_files_fails_with_message(self):
+        (self.root / "empty").mkdir()
+        result = self.run_check("record", "Linux suite", "12 passed", "empty")
+        self.assertEqual(result, ("No files under the scope: empty", "", ""))
+
+    def test_list_without_records_says_so(self):
+        _, out, _ = self.run_check("list")
+        self.assertEqual(out, f"no recorded checks in {self.folder / taskview.CHECKS_FILE}\n")
+
+    def test_list_of_unknown_check_names_recorded_ones(self):
+        self.run_check("record", "Linux suite", "12 passed", "src")
+        _, out, _ = self.run_check("list", "Windows suite")
+        self.assertEqual(out, "no recorded run of Windows suite; recorded: Linux suite\n")
+
+    def test_list_with_broken_ledger_line_fails_with_line_number(self):
+        (self.folder / taskview.CHECKS_FILE).write_text('{"check": "x"}\n', encoding="utf-8")
+        result = self.run_check("list")
+        self.assertEqual(result, (f"{taskview.CHECKS_FILE}:1 lacks time, result, head, scope, files", "", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
