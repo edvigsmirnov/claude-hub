@@ -490,8 +490,8 @@ class ListTest(TaskFolderTest):
         closed_plan = PLAN.replace("[ ]", "[x]")
         write_task(self.tasks, "finished", plan=closed_plan)
         stale = write_task(self.tasks, "stale", status="# Status\n")
-        old = time.time() - 9 * 86400
-        os.utime(stale / "STATUS.md", (old, old))
+        nine_days_before_today = datetime.datetime(2026, 11, 27, 12, 0).timestamp()
+        os.utime(stale / "STATUS.md", (nine_days_before_today, nine_days_before_today))
         big = write_task(self.tasks, "big", plan=PLAN + "x" * 31 * 1024)
         (big / "notes").mkdir()
         (big / "notes" / "3.1.md").write_text("y" * 61 * 1024)
@@ -504,8 +504,7 @@ class ListTest(TaskFolderTest):
         self.assertNotIn("_done", flags)
         self.assertEqual(flags["fresh"], [])
         self.assertEqual(flags["finished"], ["all phases ticked, task not closed"])
-        self.assertEqual(len(flags["stale"]), 1)
-        self.assertRegex(flags["stale"][0], r"STATUS.md \d+ days old")
+        self.assertEqual(flags["stale"], ["STATUS.md 9 days old"])
         self.assertEqual(flags["big"], [
             "PLAN.md 32 KB, over 30 KB",
             "NOTES.md 61 KB, over 60 KB",
