@@ -562,6 +562,56 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn("1 file(s) changed after the log: src/extra file.py", result.stderr)
 
+    def test_check_list_keeps_results_after_docs_images_and_task_edits(self):
+        self.init_review()
+        self.review("check", "record", "pytest", "3 passed")
+        self.write("README.md", "# App\n\nRewritten usage.\n")
+        self.write("docs/images/shot.png", "not really a picture\n")
+        self.write(".claude/tasks/sample/NOTES.md", "# Notes\n")
+        self.assertIn("pytest  ->  3 passed", self.review("check", "list"))
+
+    def test_check_list_drops_results_after_source_edit(self):
+        self.init_review()
+        self.review("check", "record", "pytest", "3 passed")
+        self.write("src/app.py", "def run():\n    return 3\n")
+        self.assertEqual(self.review("check", "list"), "no recorded checks for the current code\n")
+
+    def test_check_list_drops_results_after_docs_edit_in_test_folder(self):
+        self.init_review()
+        self.review("check", "record", "pytest", "3 passed")
+        self.write("tests/expected.md", "# Expected output\n")
+        self.assertEqual(self.review("check", "list"), "no recorded checks for the current code\n")
+
+    def test_check_list_matches_record_without_check_key_by_whole_tree(self):
+        work, _state = self.init_review()
+        self.review("check", "record", "pytest", "3 passed")
+        state = json.loads((work / "state.json").read_text())
+        self.assertEqual(len(state["checks"]), 1, "check record wrote no check")
+        del state["checks"][0]["check_key"]
+        (work / "state.json").write_text(json.dumps(state))
+        self.assertIn("pytest  ->  3 passed", self.review("check", "list"))
+        self.write("README.md", "# App\n\nRewritten usage.\n")
+        self.assertEqual(self.review("check", "list"), "no recorded checks for the current code\n")
+
+    def test_check_record_from_log_accepts_newer_docs(self):
+        self.init_review()
+        log = self.top / "round log.txt"
+        log.write_text("build ok\n")
+        now = time.time()
+        os.utime(log, (now + 60, now + 60))
+        os.utime(self.repo / "README.md", (now + 120, now + 120))
+        self.review("check", "record", "npm run build", "ok", "--log", str(log))
+        self.assertIn(f"npm run build  ->  ok  (from {log.resolve()})", self.review("check", "list"))
+
+    def test_folder_review_keeps_checks_after_docs_edit(self):
+        folder = self.top / "plain folder"
+        self.write("a.py", "A = 1\n", folder=folder)
+        self.write("notes.md", "# Notes\n", folder=folder)
+        self.init_review(cwd=folder)
+        self.review("check", "record", "pytest", "1 passed", cwd=folder)
+        self.write("notes.md", "# Notes, longer\n", folder=folder)
+        self.assertIn("pytest  ->  1 passed", self.review("check", "list", cwd=folder))
+
     def test_folder_review_keys_checks_by_content(self):
         folder = self.top / "plain folder"
         self.write("a.py", "A = 1\n", folder=folder)

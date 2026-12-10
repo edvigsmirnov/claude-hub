@@ -76,6 +76,9 @@ TEST_FOLDERS = {"test", "tests", "spec", "specs", "__tests__", "testing"}
 FIXTURE_FOLDERS = {"fixture", "fixtures", "__fixtures__", "testdata", "snapshots", "__snapshots__"}
 TEST_STEM_ENDINGS = ("Test", "Tests", "Spec", "_test", "_spec")
 DOC_SUFFIXES = {".md", ".rst", ".adoc", ".txt"}
+# Files that builds and tests do not read. ".txt" stays out because of requirements files.
+CHECK_NEUTRAL_SUFFIXES = {".md", ".rst", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".webp"}
+CHECK_NEUTRAL_FOLDERS = (".claude/tasks/",)
 IMPORT_LINE = re.compile(
     r"^\s*(#\s*include|@?import|from|use|using|require\w*|include\w*|load|source)\b"
     r"|\b(require|import|import_module)\s*\("
@@ -256,12 +259,23 @@ def list_working_files(state):
     return [os.path.relpath(file_path, root) for target in targets for file_path in walk_folder_files(target)]
 
 
-def get_folder_key(state):
+def is_check_neutral(path):
+    """Returns True for docs and images outside test folders and for task folders."""
+    relative = Path(path).as_posix()
+    if relative.startswith(CHECK_NEUTRAL_FOLDERS):
+        return True
+    parts = relative.lower().split("/")
+    if set(parts[:-1]) & (TEST_FOLDERS | FIXTURE_FOLDERS):
+        return False
+    return os.path.splitext(parts[-1])[1] in CHECK_NEUTRAL_SUFFIXES
+
+
+def get_folder_key(state, skip=None):
     root = Path(state["root"])
     digest = hashlib.sha1()
     for name in list_working_files(state):
         path = root / name
-        if not path.is_file():
+        if not path.is_file() or (skip and skip(name)):
             continue
         content = path.read_bytes()
         digest.update(f"{name}\0{len(content)}\0".encode("utf-8", "surrogateescape"))
@@ -276,6 +290,28 @@ def get_tree_key(state):
     if state["mode"] == "mr":
         return read_git_text(root, "rev-parse", f"{state['head']}^{{tree}}")
     return get_working_tree_key(root)
+
+
+def get_check_key(state):
+    """Returns the key recorded checks are matched by: the working state without check-neutral files.
+
+    A docs, image or task-file edit keeps the key, so recorded results stay reusable after it.
+    """
+    if state["mode"] == "mr":
+        return get_tree_key(state)
+    if state["root_kind"] != "git":
+        return get_folder_key(state, skip=is_check_neutral)
+    root = Path(state["root"])
+    with open_snapshot_index(root) as env:
+        listed = run_git(root, "ls-files", "--stage", "-z", env=env).stdout
+    digest = hashlib.sha1()
+    for record in listed.split(b"\0"):
+        if not record:
+            continue
+        path = record.split(b"\t", 1)[1].decode("utf-8", "surrogateescape")
+        if not is_check_neutral(path):
+            digest.update(record + b"\0")
+    return digest.hexdigest()
 
 
 def parse_numstat(output):
@@ -894,7 +930,10 @@ def run_mark(arguments):
 
 
 def verify_log_is_current(state, log_path):
-    """Returns the log's absolute path when no file of the working state is newer than the log."""
+    """Returns the log's absolute path when no file of the working state is newer than the log.
+
+    Check-neutral files (docs, images, task folders) may be newer.
+    """
     if state["mode"] == "mr":
         raise ReviewError("--log needs a review of the working state, not of a merge request")
     log_path = log_path.resolve()
@@ -905,6 +944,8 @@ def verify_log_is_current(state, log_path):
     newer = []
     for name in list_working_files(state):
         path = root / name
+        if is_check_neutral(name):
+            continue
         if os.path.lexists(path) and path.lstat().st_mtime > log_time:
             newer.append(name)
     if newer:
@@ -917,6 +958,7 @@ def run_check(arguments):
     work = find_work(arguments)
     state = load_state(work)
     tree_key = get_tree_key(state)
+    check_key = get_check_key(state)
     if arguments.action == "record":
         if not arguments.command or arguments.result is None:
             raise ReviewError("check record needs COMMAND and RESULT")
@@ -924,6 +966,7 @@ def run_check(arguments):
             "command": arguments.command,
             "result": arguments.result,
             "tree_key": tree_key,
+            "check_key": check_key,
             "recorded": datetime.datetime.now().isoformat(timespec="seconds"),
         }
         if arguments.log:
@@ -935,7 +978,8 @@ def run_check(arguments):
     matches = []
     for folder in list_work_folders(work.parent):
         for check in load_state(folder).get("checks", []):
-            if check["tree_key"] == tree_key:
+            # Records written before check keys existed match by the whole tree only.
+            if check.get("check_key") == check_key or check["tree_key"] == tree_key:
                 matches.append(check)
     if not matches:
         print("no recorded checks for the current code")
