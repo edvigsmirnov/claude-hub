@@ -138,26 +138,26 @@ class FindTaskTest(TaskFolderTest):
         (self.tasks / "ACTIVE").write_text("other\n")
         sub = self.root / "src"
         sub.mkdir()
-        self.assertEqual(taskview.find_task(sub), branch_folder)
+        self.assertEqual(taskview.resolve_task(sub).folder, branch_folder)
 
     def test_active_used_without_branch_folder(self):
         self.init_git("dev")
         folder = write_task(self.tasks, "other")
         (self.tasks / "ACTIVE").write_text("other\n")
-        self.assertEqual(taskview.find_task(self.root), folder)
+        self.assertEqual(taskview.resolve_task(self.root).folder, folder)
 
     def test_active_used_outside_git(self):
         folder = write_task(self.tasks, "plain")
         (self.tasks / "ACTIVE").write_text("plain\n")
-        self.assertEqual(taskview.find_task(self.root), folder)
+        self.assertEqual(taskview.resolve_task(self.root).folder, folder)
         (folder / "notes").mkdir()
-        self.assertEqual(taskview.find_task(folder / "notes"), folder)
+        self.assertEqual(taskview.resolve_task(folder / "notes").folder, folder)
 
     def test_nothing_resolves(self):
-        self.assertIsNone(taskview.find_task(self.root))
+        self.assertIsNone(taskview.resolve_task(self.root).folder)
         self.tasks.mkdir(parents=True)
         (self.tasks / "ACTIVE").write_text("missing\n")
-        self.assertIsNone(taskview.find_task(self.root))
+        self.assertIsNone(taskview.resolve_task(self.root).folder)
 
 
 class WorktreeTest(TaskFolderTest):
@@ -179,11 +179,11 @@ class WorktreeTest(TaskFolderTest):
 class StoreRootTest(WorktreeTest):
     def test_linked_worktree_resolves_branch_folder_in_main_worktree(self):
         folder = write_task(self.tasks, "feature-x")
-        self.assertEqual(taskview.find_task(self.linked), folder)
+        self.assertEqual(taskview.resolve_task(self.linked).folder, folder)
 
     def test_linked_worktree_ignores_task_folder_in_its_own_checkout(self):
         write_task(self.linked / ".claude" / "tasks", "feature-x")
-        self.assertIsNone(taskview.find_task(self.linked))
+        self.assertIsNone(taskview.resolve_task(self.linked).folder)
 
     def test_resume_in_linked_worktree_shows_store_task_and_linked_branch(self):
         write_task(self.tasks, "feature-x")
@@ -485,6 +485,12 @@ class HookTest(SessionTaskTest):
         output = self.run_hook("session-start", source="resume", session_title="my review")
         self.assertNotIn("sessionTitle", output)
         self.assertEqual(self.own_pin()["title_set"], None)
+
+    def test_resume_of_session_named_after_task_records_title(self):
+        self.act_as(self.session)
+        output = self.run_hook("session-start", source="resume", session_title="feature-x")
+        self.assertEqual(output["sessionTitle"], "feature-x")
+        self.assertEqual(self.own_pin()["title_set"], "feature-x")
 
     def test_clear_neither_pins_nor_sets_title(self):
         self.act_as(self.session)
@@ -907,7 +913,7 @@ class StateTest(TaskFolderTest):
     def test_session_edit_after_status_is_stale(self):
         folder = self.write_sample()
         saved = time.time() - 600
-        for tool in ("Edit", "Write", "NotebookEdit", "Bash"):
+        for tool in ("Edit", "Write", "NotebookEdit", "Bash", "Agent", "Task"):
             with self.subTest(tool):
                 self.set_times(folder, saved, saved - 60)
                 self.use_transcript([self.tool_call(saved + 60, tool, "git status" if tool == "Bash" else "")])
@@ -1010,6 +1016,15 @@ class WorktreeListTest(WorktreeTest):
             "- plain | free | worktree - | updated 2026-12-04 10:00 | phase 3 of 5",
         ])
 
+    def test_list_names_worktree_status_records_over_pin_and_branch(self):
+        folder = write_task(self.tasks, "feature-x")
+        status = (folder / "STATUS.md").read_text().replace("Phase:", f"Worktree: {self.main}\nPhase:")
+        (folder / "STATUS.md").write_text(status)
+        session = start_process(self)
+        taskview.write_pin(self.tasks, "feature-x", session.pid, "session-1", self.root / "elsewhere", None)
+        self.assertEqual(self.list_lines()[1],
+                         f"- feature-x | held by pid {session.pid} | worktree {self.main} | updated 2026-12-04 10:00 | phase 3 of 5")
+
     def test_list_prints_move_hint_for_task_in_linked_worktree(self):
         write_task(self.tasks, "plain")
         stray = write_task(self.linked / ".claude" / "tasks", "feature-x")
@@ -1020,6 +1035,18 @@ class WorktreeListTest(WorktreeTest):
         kept = write_task(self.tasks, "feature-x")
         stray = write_task(self.linked / ".claude" / "tasks", "feature-x")
         self.assertEqual(self.list_lines()[-1], f"! duplicate: {stray} and {kept} both hold `feature-x`; keep one")
+
+    def test_list_in_worktree_of_bare_repository_prints_no_hint_for_its_own_tasks(self):
+        bare = self.root / "bare.git"
+        git(self.root, "clone", "-q", "--bare", str(self.main), str(bare))
+        checkout = self.root / "bare-linked"
+        git(bare, "worktree", "add", "-q", str(checkout), "dev")
+        tasks = checkout / ".claude" / "tasks"
+        write_task(tasks, "plain")
+        self.assertEqual(taskview.build_list(taskview.find_store_root(checkout), datetime.date(2026, 12, 5)), [
+            f"Tasks in {tasks}",
+            "- plain | free | worktree - | updated 2026-12-04 10:00 | phase 3 of 5",
+        ])
 
     def test_list_without_store_folder_still_prints_move_hint(self):
         stray = write_task(self.linked / ".claude" / "tasks", "feature-x")

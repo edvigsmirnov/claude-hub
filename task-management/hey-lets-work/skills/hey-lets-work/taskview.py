@@ -51,7 +51,7 @@ PINS = ".pins"
 PROC = Path("/proc")
 PROC_START_FIELD = 22
 PICK_TASKS = 4
-EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash")
+EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash", "Agent", "Task")
 
 
 def run_git(directory, *args, strip=True):
@@ -165,10 +165,6 @@ def resolve_task(directory, requested=None):
     own_pid = get_session_pid()
     holders = [pin for pid, pin in pins.items() if pid != own_pid and pin["slug"] == folder.name]
     return Resolution(folder, source, holders)
-
-
-def find_task(directory):
-    return resolve_task(directory).folder
 
 
 def describe_holder(pin):
@@ -753,6 +749,12 @@ def describe_status_line(status_path, prefix):
     return "?"
 
 
+def read_status_worktree(folder):
+    """Return the checkout path the `Worktree:` line of the task's STATUS.md names, or None without one."""
+    worktree = describe_status_line(folder / "STATUS.md", "Worktree:").split(" (", 1)[0].strip()
+    return None if worktree in ("", "?") else worktree
+
+
 def list_task_folders(tasks):
     return sorted(
         path for path in tasks.iterdir()
@@ -794,8 +796,13 @@ def build_pick(tasks):
     return out or ["no open tasks"]
 
 
-def describe_worktree_column(slug, pins, worktrees):
-    """Name the checkout a session pinned to the task works in, else the worktree on the task's branch."""
+def describe_worktree_column(folder, pins, worktrees):
+    """Name the checkout the task's STATUS.md records, else the checkout of a session pinned to the task, else the
+    worktree on the task's branch."""
+    recorded = read_status_worktree(folder)
+    if recorded:
+        return recorded
+    slug = folder.name
     checkouts = [pin.get("checkout") for _, pin in sorted(pins.items()) if pin["slug"] == slug]
     if checkouts and checkouts[0]:
         return checkouts[0]
@@ -840,7 +847,7 @@ def build_list(root, today):
         status = folder / "STATUS.md"
         marker = " (active)" if folder.name == active else ""
         out.append(f"- {folder.name}{marker} | {describe_holder_column(folder.name, pins, own_pid)}"
-                   f" | worktree {describe_worktree_column(folder.name, pins, worktrees)}"
+                   f" | worktree {describe_worktree_column(folder, pins, worktrees)}"
                    f" | updated {describe_status_line(status, 'Updated:')}"
                    f" | phase {describe_status_line(status, 'Phase:')}")
         out += [f"  ! {flag}" for flag in find_task_flags(folder, today)]
@@ -1072,10 +1079,9 @@ def get_hook_directory(hook_input):
 
 
 def describe_checkout(folder, directory):
-    worktree_text = describe_status_line(folder / "STATUS.md", "Worktree:")
-    worktree = worktree_text.split(" (", 1)[0].strip()
+    worktree = read_status_worktree(folder)
     root = find_root(directory).resolve()
-    if worktree in ("", "?") or Path(worktree) == root:
+    if worktree is None or Path(worktree) == root:
         return []
     return [f"Checkout: this session runs in {root}; task `{folder.name}` works in {worktree}. Edit files there."]
 

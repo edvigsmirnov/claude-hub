@@ -54,7 +54,7 @@ Templates: `templates/`, with `STEP.md` for a step notes file. Template headings
 - `resume [--status]`: plan header, Verify, Decide by, Decisions (first lines only when over 3k characters), the current phase in full with the other phases as one line each, inbox, last log lines, and the notes index of the current phase.
 - `section <file> <heading text>`: each section of a task file whose heading contains the text, to the section end. `section <file> --outline` lists headings with line and size.
 - `status`: the `STATUS.md` block the SessionStart hook injects.
-- `state`: `state: none | halted | awaiting-approval | mid-step | all-done` and `stale: yes | no` (a task file changed after the last save, or this session edited or ran a command after it; without the session transcript, any repository file changed after it).
+- `state`: `state: none | halted | awaiting-approval | mid-step | all-done` and `stale: yes | no` (a task file changed after the last save, or this session edited, ran a command or started a subagent after it; without the session transcript, any repository file changed after it).
 - `switch <slug>`: pins this Claude Code process to the task, prints a `Held by:` line per other live session on it, then its `STATUS.md` block. Needs `CLAUDE_PID`, so it runs only through the Bash tool.
 - `list [--pick]`: every task of the repository with its holder, worktree, updated time and phase, and a `! move:` line for a task folder left in a linked worktree; `--pick` prints the 4 most recently saved open tasks as `- <slug> | phase <phase> | <holder>`.
 - `hook session-start | prompt`: the plugin's hooks; they read the hook input on stdin.
