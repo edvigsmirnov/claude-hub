@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Print the parts of a task folder that a step needs.
 
-Commands: resume, section, status, state, list, split, minutes, check. The task folder resolves like the
-SessionStart hook: the branch slug folder under the git root, else the slug
-named in .claude/tasks/ACTIVE.
+Commands: resume, section, status, state, list, switch, split, minutes, check, hook. Tasks live in the main
+worktree's .claude/tasks, which every worktree of the repository shares. The task folder is the first that exists of:
+the --task slug, the slug this Claude Code process was pinned to by `switch` or the SessionStart hook, the
+folder named after the branch, then the slug named in .claude/tasks/ACTIVE.
 """
 import argparse
 import datetime
@@ -17,6 +18,7 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
 
 TASKS = Path(".claude") / "tasks"
 HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
@@ -45,6 +47,11 @@ LOG_LINES = 5
 CHECKS_FILE = "checks.jsonl"
 CHECK_FIELDS = ("time", "check", "result", "head", "scope", "files")
 CHANGED_FILES_SHOWN = 8
+PINS = ".pins"
+PROC = Path("/proc")
+PROC_START_FIELD = 22
+PICK_TASKS = 4
+EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash")
 
 
 def run_git(directory, *args, strip=True):
@@ -71,24 +78,172 @@ def find_root(directory):
     return directory
 
 
-def find_task(directory):
-    tasks = find_root(directory) / TASKS
+def find_store_root(directory):
+    """Return the folder whose .claude/tasks holds the tasks of every worktree of the repository.
+
+    That is the main worktree. A repository without one (bare, submodule, separate git dir) uses find_root.
+    """
+    worktrees = list_worktrees(directory)
+    if worktrees:
+        main = worktrees[0]
+        if not main.is_bare and (main.path / ".git").is_dir():
+            return main.path
+    return find_root(directory)
+
+
+class Worktree(NamedTuple):
+    path: Path
+    branch: str | None
+    is_bare: bool
+
+
+def list_worktrees(directory):
+    """Return the worktrees of the repository, the main worktree first; empty outside git."""
+    listing = run_git(directory, "worktree", "list", "--porcelain")
+    worktrees = []
+    for entry in (listing or "").split("\n\n"):
+        lines = entry.splitlines()
+        if not lines or not lines[0].startswith("worktree "):
+            continue
+        branch = next((line.removeprefix("branch refs/heads/") for line in lines
+                       if line.startswith("branch refs/heads/")), None)
+        worktrees.append(Worktree(Path(lines[0].removeprefix("worktree ")), branch, "bare" in lines))
+    return worktrees
+
+
+class Resolution(NamedTuple):
+    """The task a command works on: its folder (None when no rule matched), the rule that matched, and the live
+    pins of other sessions on the same task."""
+    folder: Path | None
+    source: str | None
+    holders: list
+
+
+def get_session_pid():
+    """Return CLAUDE_PID, the Claude Code process that runs this command, or None outside Claude Code."""
+    text = os.environ.get("CLAUDE_PID", "")
+    return int(text) if text.isdigit() else None
+
+
+def find_slug_folder(tasks, slug):
+    if not slug or slug != Path(slug).name or slug.startswith("."):
+        return None
+    folder = tasks / slug
+    return folder if folder.is_dir() else None
+
+
+def find_matching_rule(directory, tasks, pins, requested):
+    if requested is not None:
+        return find_slug_folder(tasks, requested), "argument"
+    own_pin = pins.get(get_session_pid())
+    if own_pin:
+        folder = find_slug_folder(tasks, own_pin["slug"])
+        if folder:
+            return folder, "pin"
     branch = run_git(directory, "symbolic-ref", "--short", "HEAD")
     if branch:
-        folder = tasks / branch.replace("/", "-")
-        if folder.is_dir():
-            return folder
+        folder = find_slug_folder(tasks, branch.replace("/", "-"))
+        if folder:
+            return folder, "branch"
     active = tasks / "ACTIVE"
     if active.is_file():
-        slug = read_active(active)
-        if slug and (tasks / slug).is_dir():
-            return tasks / slug
-    return None
+        folder = find_slug_folder(tasks, read_active(active))
+        if folder:
+            return folder, "active"
+    return None, None
+
+
+def resolve_task(directory, requested=None):
+    """Resolve the task by the first rule that matches: the requested slug, the live pin of this Claude Code
+    process, the folder named after the branch of `directory`, then ACTIVE. A requested slug that has no folder
+    resolves to no task."""
+    tasks = find_store_root(directory) / TASKS
+    pins = read_live_pins(tasks)
+    folder, source = find_matching_rule(directory, tasks, pins, requested)
+    if folder is None:
+        return Resolution(None, None, [])
+    own_pid = get_session_pid()
+    holders = [pin for pid, pin in pins.items() if pid != own_pid and pin["slug"] == folder.name]
+    return Resolution(folder, source, holders)
+
+
+def find_task(directory):
+    return resolve_task(directory).folder
+
+
+def describe_holder(pin):
+    who = pin.get("title_set") or f"session {pin.get('session_id') or '?'}"
+    return f"Held by: pid {pin['pid']}, {who}, checkout {pin.get('checkout') or '?'}, since {pin.get('time')} UTC"
 
 
 def read_active(path):
     lines = path.read_text(encoding="utf-8").splitlines()
     return lines[0].strip() if lines else ""
+
+
+def read_process_start(pid):
+    """Return the start time of a running process as text, or None when it does not run.
+
+    The text is only compared with an earlier read on the same machine: clock ticks from /proc, else `ps` output.
+    """
+    stat_path = PROC / str(pid) / "stat"
+    if PROC.is_dir():
+        try:
+            stat = stat_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        fields_after_name = stat.rsplit(")", 1)[-1].split()
+        return fields_after_name[PROC_START_FIELD - 3]
+    try:
+        result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() or None
+
+
+def is_pin_live(pin):
+    return read_process_start(pin["pid"]) == pin["start"]
+
+
+def write_pin(tasks, slug, pid, session_id, checkout, title_set):
+    """Pin the Claude Code process `pid` to the task `slug`; return the pin, or None when the process does not run.
+
+    Each process writes only its own file, through a rename, so concurrent sessions need no lock.
+    """
+    start = read_process_start(pid)
+    if start is None:
+        return None
+    pin = {
+        "slug": slug,
+        "pid": pid,
+        "start": start,
+        "session_id": session_id,
+        "checkout": str(checkout),
+        "title_set": title_set,
+        "time": f"{get_utc_now():%Y-%m-%dT%H:%M}",
+    }
+    folder = tasks / PINS
+    folder.mkdir(parents=True, exist_ok=True)
+    partial = folder / f"{pid}.json.tmp"
+    partial.write_text(json.dumps(pin) + "\n", encoding="utf-8")
+    os.replace(partial, folder / f"{pid}.json")
+    return pin
+
+
+def read_live_pins(tasks):
+    """Return the pins of running processes by pid; delete the files of pins whose process ended."""
+    pins = {}
+    for path in sorted((tasks / PINS).glob("*.json")):
+        try:
+            pin = json.loads(path.read_text(encoding="utf-8"))
+            live = is_pin_live(pin)
+        except (OSError, ValueError, TypeError, KeyError):
+            live = False
+        if live:
+            pins[pin["pid"]] = pin
+        else:
+            path.unlink(missing_ok=True)
+    return pins
 
 
 def read_lines(path):
@@ -278,8 +433,8 @@ def describe_notes_file(path):
     return f"  notes/{path.name}  {format_size(measure(lines))}  {title}"
 
 
-def build_resume(folder, directory, with_status):
-    out = [f"Task: {folder}", describe_git(directory)]
+def build_resume(folder, holders, directory, with_status):
+    out = [f"Task: {folder}", *(describe_holder(pin) for pin in holders), describe_git(directory)]
     if with_status:
         out += ["", "# STATUS.md", *read_lines(folder / "STATUS.md")[:STATUS_LINES]]
 
@@ -407,9 +562,48 @@ def parse_changed_paths(porcelain):
     return paths
 
 
-def find_newest_change(folder, directory):
-    """Return the newest time of the task files, the changed repository files and the HEAD commit."""
-    paths = [folder / "PLAN.md", folder / "LOG.md", folder / "NOTES.md", *(folder / "notes").glob("*")]
+def list_task_files(folder):
+    return [folder / "PLAN.md", folder / "LOG.md", folder / "NOTES.md", *(folder / "notes").glob("*")]
+
+
+def find_newest_task_file_change(folder):
+    return max((path.stat().st_mtime for path in list_task_files(folder) if path.is_file()), default=0)
+
+
+def is_session_edit(part):
+    """Return whether a tool call can change repository files; taskview.py calls write task files only."""
+    if part.get("type") != "tool_use" or part.get("name") not in EDIT_TOOLS:
+        return False
+    tool_input = part.get("input")
+    command = tool_input.get("command", "") if isinstance(tool_input, dict) else ""
+    return not (part.get("name") == "Bash" and "taskview.py" in str(command))
+
+
+def find_last_session_edit(lines):
+    """Return the epoch time of the last tool call in a session transcript that can change files, or 0."""
+    newest = 0
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(record, dict) or record.get("type") != "assistant" or "timestamp" not in record:
+            continue
+        if any(is_session_edit(part) for part in list_parts(record)):
+            newest = max(newest, parse_time(record["timestamp"]).timestamp())
+    return newest
+
+
+def find_newest_change(folder, directory, transcript=None):
+    """Return the newest time of the task files and of the work they must describe.
+
+    With this session's transcript, the work is this session's file-changing tool calls, so other sessions on the
+    same checkout do not count. Without it, the work is the changed repository files and the HEAD commit.
+    """
+    if transcript is not None and transcript.is_file():
+        lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
+        return max(find_newest_task_file_change(folder), find_last_session_edit(lines))
+    paths = list_task_files(folder)
     times = []
     top = run_git(directory, "rev-parse", "--show-toplevel")
     if top:
@@ -423,21 +617,30 @@ def find_newest_change(folder, directory):
     return max(times, default=0)
 
 
-def build_state(folder, directory):
-    if folder is None:
-        return ["state: none", "stale: no"]
+def read_phases(folder):
     plan = read_lines(folder / "PLAN.md")
     _, sections = split_plan(plan)
-    phases = []
-    if "Phases" in sections:
-        start, end = sections["Phases"]
-        phases = parse_phases(plan[start + 1:end])
+    if "Phases" not in sections:
+        return []
+    start, end = sections["Phases"]
+    return parse_phases(plan[start + 1:end])
+
+
+def are_all_phases_closed(folder):
+    phases = read_phases(folder)
+    return bool(phases) and find_current_phase(phases) is None
+
+
+def build_state(folder, directory, transcript=None):
+    if folder is None:
+        return ["state: none", "stale: no"]
     status_path = folder / "STATUS.md"
-    if phases and find_current_phase(phases) is None:
+    if are_all_phases_closed(folder):
         state = "all-done"
     else:
         state = read_saved_state(status_path)
-    stale = not status_path.is_file() or status_path.stat().st_mtime < find_newest_change(folder, directory)
+    newest_change = find_newest_change(folder, directory, transcript)
+    stale = not status_path.is_file() or status_path.stat().st_mtime < newest_change
     return [f"state: {state}", f"stale: {'yes' if stale else 'no'}"]
 
 
@@ -525,13 +728,8 @@ def find_task_flags(folder, today):
     plan_path = folder / "PLAN.md"
     status_path = folder / "STATUS.md"
     if plan_path.is_file():
-        plan = read_lines(plan_path)
-        _, sections = split_plan(plan)
-        if "Phases" in sections:
-            start, end = sections["Phases"]
-            phases = parse_phases(plan[start + 1:end])
-            if phases and all(is_closed(mark) for _, mark, _ in phases):
-                flags.append("all phases ticked, task not closed")
+        if are_all_phases_closed(folder):
+            flags.append("all phases ticked, task not closed")
         if plan_path.stat().st_size > PLAN_LIMIT_KB * 1024:
             flags.append(f"PLAN.md {format_kilobytes(plan_path)}, over {PLAN_LIMIT_KB} KB")
     if status_path.is_file():
@@ -555,10 +753,80 @@ def describe_status_line(status_path, prefix):
     return "?"
 
 
+def list_task_folders(tasks):
+    return sorted(
+        path for path in tasks.iterdir()
+        if path.is_dir() and path.name != "_done"
+        and ((path / "PLAN.md").is_file() or (path / "STATUS.md").is_file())
+    )
+
+
+def describe_holder_column(slug, pins, own_pid):
+    """Name another session that holds the task first, since that is what a user picking a task must see."""
+    pids = sorted(pid for pid, pin in pins.items() if pin["slug"] == slug)
+    other_pids = [pid for pid in pids if pid != own_pid]
+    if other_pids:
+        return "held by " + ", ".join(f"pid {pid}" for pid in other_pids)
+    return "this session" if pids else "free"
+
+
+def get_save_time(folder):
+    for name in ("STATUS.md", "PLAN.md"):
+        path = folder / name
+        if path.is_file():
+            return path.stat().st_mtime
+    return 0
+
+
+def build_pick(tasks):
+    """Return the open tasks the picker offers: the most recently saved first, at most PICK_TASKS of them."""
+    if not tasks.is_dir():
+        return ["no open tasks"]
+    open_folders = [folder for folder in list_task_folders(tasks) if not are_all_phases_closed(folder)]
+    newest = sorted(open_folders, key=get_save_time, reverse=True)[:PICK_TASKS]
+    pins = read_live_pins(tasks)
+    own_pid = get_session_pid()
+    out = [
+        f"- {folder.name} | phase {describe_status_line(folder / 'STATUS.md', 'Phase:')}"
+        f" | {describe_holder_column(folder.name, pins, own_pid)}"
+        for folder in newest
+    ]
+    return out or ["no open tasks"]
+
+
+def describe_worktree_column(slug, pins, worktrees):
+    """Name the checkout a session pinned to the task works in, else the worktree on the task's branch."""
+    checkouts = [pin.get("checkout") for _, pin in sorted(pins.items()) if pin["slug"] == slug]
+    if checkouts and checkouts[0]:
+        return checkouts[0]
+    for worktree in worktrees:
+        if worktree.branch and worktree.branch.replace("/", "-") == slug:
+            return str(worktree.path)
+    return "-"
+
+
+def list_move_hints(tasks, worktrees):
+    """Return a hint per task folder kept in a linked worktree's own .claude/tasks instead of the shared store."""
+    hints = []
+    for worktree in worktrees[1:]:
+        own_tasks = worktree.path / TASKS
+        if worktree.path.resolve() == tasks.parent.parent.resolve() or not own_tasks.is_dir():
+            continue
+        for folder in list_task_folders(own_tasks):
+            target = tasks / folder.name
+            if target.exists():
+                hints.append(f"! duplicate: {folder} and {target} both hold `{folder.name}`; keep one")
+            else:
+                hints.append(f"! move: mv {folder} {target}")
+    return hints
+
+
 def build_list(root, today):
     tasks = root / TASKS
+    worktrees = list_worktrees(root)
+    hints = list_move_hints(tasks, worktrees)
     if not tasks.is_dir():
-        return [f"No task folder: {tasks}"]
+        return [f"No task folder: {tasks}", *hints]
     active_path = tasks / "ACTIVE"
     active = read_active(active_path) if active_path.is_file() else None
     out = [f"Tasks in {tasks}"]
@@ -566,18 +834,17 @@ def build_list(root, today):
         out.append("! ACTIVE is empty")
     elif active and not (tasks / active).is_dir():
         out.append(f"! ACTIVE names missing folder `{active}`")
-    folders = sorted(
-        path for path in tasks.iterdir()
-        if path.is_dir() and path.name != "_done"
-        and ((path / "PLAN.md").is_file() or (path / "STATUS.md").is_file())
-    )
-    for folder in folders:
+    pins = read_live_pins(tasks)
+    own_pid = get_session_pid()
+    for folder in list_task_folders(tasks):
         status = folder / "STATUS.md"
         marker = " (active)" if folder.name == active else ""
-        out.append(f"- {folder.name}{marker} | updated {describe_status_line(status, 'Updated:')}"
+        out.append(f"- {folder.name}{marker} | {describe_holder_column(folder.name, pins, own_pid)}"
+                   f" | worktree {describe_worktree_column(folder.name, pins, worktrees)}"
+                   f" | updated {describe_status_line(status, 'Updated:')}"
                    f" | phase {describe_status_line(status, 'Phase:')}")
         out += [f"  ! {flag}" for flag in find_task_flags(folder, today)]
-    return out
+    return out + hints
 
 
 def get_claude_dir():
@@ -773,17 +1040,108 @@ def build_check_list(folder, root, name):
     return out
 
 
-def resolve_or_exit(directory):
-    folder = find_task(directory)
-    if folder is None:
-        root = find_root(directory)
-        sys.exit(f"No task: no branch folder and no ACTIVE under {root / TASKS}")
-    return folder
+def build_switch(directory, slug):
+    pid = get_session_pid()
+    if pid is None:
+        sys.exit("switch needs CLAUDE_PID: run it through the Bash tool of a Claude Code session")
+    resolution = resolve_or_exit(directory, slug)
+    tasks = resolution.folder.parent
+    own_pin = read_live_pins(tasks).get(pid)
+    title_set = own_pin.get("title_set") if own_pin else None
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if write_pin(tasks, slug, pid, session_id, find_root(directory), title_set) is None:
+        sys.exit(f"CLAUDE_PID {pid} names no running process")
+    return [
+        f"Session pid {pid} now works on `{slug}`.",
+        *(describe_holder(pin) for pin in resolution.holders),
+        *build_status(resolution.folder),
+    ]
+
+
+def read_hook_input(stream):
+    try:
+        hook_input = json.load(stream)
+    except ValueError:
+        return {}
+    return hook_input if isinstance(hook_input, dict) else {}
+
+
+def get_hook_directory(hook_input):
+    """Hooks resolve from the session's cwd, which follows a worktree move; CLAUDE_PROJECT_DIR does not."""
+    return Path(hook_input.get("cwd") or os.getcwd()).resolve()
+
+
+def describe_checkout(folder, directory):
+    worktree_text = describe_status_line(folder / "STATUS.md", "Worktree:")
+    worktree = worktree_text.split(" (", 1)[0].strip()
+    root = find_root(directory).resolve()
+    if worktree in ("", "?") or Path(worktree) == root:
+        return []
+    return [f"Checkout: this session runs in {root}; task `{folder.name}` works in {worktree}. Edit files there."]
+
+
+def may_set_title(session_title, title_set, slug):
+    """A session name that this hook did not set is the user's choice and is kept."""
+    return not session_title or session_title in (title_set, slug)
+
+
+def build_session_start_hook(hook_input):
+    directory = get_hook_directory(hook_input)
+    resolution = resolve_task(directory)
+    if resolution.folder is None:
+        return []
+    slug = resolution.folder.name
+    output = {"hookEventName": "SessionStart"}
+    if hook_input.get("source") in ("startup", "resume"):
+        tasks = resolution.folder.parent
+        pid = get_session_pid()
+        own_pin = read_live_pins(tasks).get(pid)
+        title_set = own_pin.get("title_set") if own_pin else None
+        if may_set_title(hook_input.get("session_title"), title_set, slug):
+            output["sessionTitle"] = slug
+            title_set = slug
+        if pid is not None:
+            write_pin(tasks, slug, pid, hook_input.get("session_id"), find_root(directory), title_set)
+    context = [
+        *(describe_holder(pin) for pin in resolution.holders),
+        *describe_checkout(resolution.folder, directory),
+        *build_status(resolution.folder),
+    ]
+    if context:
+        output["additionalContext"] = "\n".join(context)
+    return [json.dumps({"hookSpecificOutput": output})]
+
+
+def build_prompt_hook(hook_input):
+    """Set the session title to the task slug once after `switch` pinned this session to another task."""
+    pid = get_session_pid()
+    if pid is None:
+        return []
+    tasks = find_store_root(get_hook_directory(hook_input)) / TASKS
+    own_pin = read_live_pins(tasks).get(pid)
+    if not own_pin or own_pin["slug"] == own_pin.get("title_set"):
+        return []
+    slug = own_pin["slug"]
+    if not may_set_title(hook_input.get("session_title"), own_pin.get("title_set"), slug):
+        return []
+    write_pin(tasks, slug, pid, own_pin.get("session_id"), own_pin.get("checkout"), slug)
+    return [json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": slug}})]
+
+
+def resolve_or_exit(directory, requested):
+    resolution = resolve_task(directory, requested)
+    if resolution.folder is None:
+        tasks = find_store_root(directory) / TASKS
+        if requested is not None:
+            sys.exit(f"No task `{requested}` under {tasks}")
+        sys.exit(f"No task: no pin, no branch folder and no ACTIVE under {tasks}")
+    return resolution
 
 
 def main(argv=None):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--dir", type=Path, default=Path.cwd(), help="directory to resolve the task from")
+    common.add_argument("--task", help="task slug; default: this session's pin, the branch folder, then ACTIVE")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     resume = commands.add_parser("resume", parents=[common], help="plan header, current phase, log tail, notes index")
@@ -796,6 +1154,12 @@ def main(argv=None):
     commands.add_parser("state", parents=[common], help="state class and staleness for the menu")
     listing = commands.add_parser("list", parents=[common], help="tasks of the repo with their flags")
     listing.add_argument("--root", type=Path, help="repo root holding .claude/tasks")
+    listing.add_argument("--pick", action="store_true",
+                         help=f"only the {PICK_TASKS} most recently saved open tasks, for the task picker")
+    switch = commands.add_parser("switch", parents=[common], help="pin this Claude Code session to a task")
+    switch.add_argument("slug", help="task folder name under .claude/tasks")
+    hook = commands.add_parser("hook", help="Claude Code hook: reads the hook input JSON on stdin")
+    hook.add_argument("event", choices=("session-start", "prompt"), help="SessionStart or UserPromptSubmit")
     split = commands.add_parser("split", parents=[common], help="split a notes file into notes/<id>.md by line ranges")
     split.add_argument("map", type=Path, help="JSON list of [first line, last line, target], 1-based and inclusive")
     split.add_argument("--source", default="NOTES.md", help="file to split, relative to the task folder")
@@ -812,25 +1176,38 @@ def main(argv=None):
     check_list = check_commands.add_parser("list", parents=[common], help="newest run per check and the files changed since")
     check_list.add_argument("name", nargs="?", help="only this check")
     args = parser.parse_args(argv)
+    if args.command == "hook":
+        hook_input = read_hook_input(sys.stdin)
+        builders = {"session-start": build_session_start_hook, "prompt": build_prompt_hook}
+        out = builders[args.event](hook_input)
+        if out:
+            print("\n".join(out))
+        return 0
     directory = args.dir.resolve()
 
     if args.command == "status":
-        folder = find_task(directory)
+        folder = resolve_task(directory, args.task).folder
         out = build_status(folder) if folder else []
     elif args.command == "state":
-        out = build_state(find_task(directory), directory)
+        transcript = find_transcript(os.environ.get("CLAUDE_CODE_SESSION_ID"), get_claude_dir())
+        out = build_state(resolve_task(directory, args.task).folder, directory, transcript)
     elif args.command == "list":
-        out = build_list(args.root or find_root(directory), datetime.date.today())
+        root = args.root or find_store_root(directory)
+        out = build_pick(root / TASKS) if args.pick else build_list(root, datetime.date.today())
+    elif args.command == "switch":
+        out = build_switch(directory, args.slug)
     elif args.command == "resume":
-        out = build_resume(resolve_or_exit(directory), directory, args.status)
+        resolution = resolve_or_exit(directory, args.task)
+        out = build_resume(resolution.folder, resolution.holders, directory, args.status)
     elif args.command == "split":
-        out = build_split(resolve_or_exit(directory), args.source, args.map.resolve(), args.write)
+        folder = resolve_or_exit(directory, args.task).folder
+        out = build_split(folder, args.source, args.map.resolve(), args.write)
     elif args.command == "minutes":
-        since = args.since or read_log_time(resolve_or_exit(directory))
+        since = args.since or read_log_time(resolve_or_exit(directory, args.task).folder)
         transcript = args.transcript or find_transcript(os.environ.get("CLAUDE_CODE_SESSION_ID"), get_claude_dir())
         out = build_minutes(transcript, since)
     elif args.command == "check":
-        folder = resolve_or_exit(directory)
+        folder = resolve_or_exit(directory, args.task).folder
         root = find_root(directory).resolve()
         if args.check_command == "record":
             scope = normalize_scope(root, directory, args.paths)
@@ -840,7 +1217,7 @@ def main(argv=None):
     else:
         if not args.outline and not args.text:
             parser.error("section needs heading text or --outline")
-        path = resolve_or_exit(directory) / args.file
+        path = resolve_or_exit(directory, args.task).folder / args.file
         lines = read_lines(path)
         if not lines:
             sys.exit(f"No such file or empty: {path}")

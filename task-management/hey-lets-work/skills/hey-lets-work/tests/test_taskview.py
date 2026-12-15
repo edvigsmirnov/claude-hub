@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -91,6 +92,15 @@ def write_task(tasks, slug, plan=PLAN, status="# Status\n\nUpdated: 2026-12-04 1
     return folder
 
 
+GIT_IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+
+
+def git(directory, *args):
+    result = subprocess.run(["git", "-C", str(directory), *GIT_IDENTITY, *args],
+                            check=True, capture_output=True, text=True)
+    return result.stdout.strip()
+
+
 def run_main(*args):
     stdout = io.StringIO()
     stderr = io.StringIO()
@@ -107,6 +117,11 @@ class TaskFolderTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name).resolve()
         self.tasks = self.root / ".claude" / "tasks"
+        environment = unittest.mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"):
+            os.environ.pop(name, None)
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -143,6 +158,399 @@ class FindTaskTest(TaskFolderTest):
         self.tasks.mkdir(parents=True)
         (self.tasks / "ACTIVE").write_text("missing\n")
         self.assertIsNone(taskview.find_task(self.root))
+
+
+class WorktreeTest(TaskFolderTest):
+    """A main checkout on `dev` with one linked worktree on `feature/x`, both under the temporary root."""
+
+    def setUp(self):
+        super().setUp()
+        self.main = self.root / "main"
+        self.linked = self.root / "linked"
+        self.tasks = self.main / ".claude" / "tasks"
+        git(self.root, "init", "-q", "-b", "dev", str(self.main))
+        (self.main / ".gitignore").write_text(".claude/\n")
+        git(self.main, "add", ".gitignore")
+        git(self.main, "commit", "-q", "-m", "first")
+        git(self.main, "worktree", "add", "-q", "-b", "feature/x", str(self.linked))
+        self.assertTrue((self.linked / ".git").is_file(), "git worktree add made no linked worktree")
+
+
+class StoreRootTest(WorktreeTest):
+    def test_linked_worktree_resolves_branch_folder_in_main_worktree(self):
+        folder = write_task(self.tasks, "feature-x")
+        self.assertEqual(taskview.find_task(self.linked), folder)
+
+    def test_linked_worktree_ignores_task_folder_in_its_own_checkout(self):
+        write_task(self.linked / ".claude" / "tasks", "feature-x")
+        self.assertIsNone(taskview.find_task(self.linked))
+
+    def test_resume_in_linked_worktree_shows_store_task_and_linked_branch(self):
+        write_task(self.tasks, "feature-x")
+        sha = git(self.linked, "rev-parse", "--short", "HEAD")
+        code, out, _ = run_main("resume", "--dir", str(self.linked))
+        self.assertEqual(code, 0)
+        self.assertIn(f"Task: {self.tasks / 'feature-x'}\nGit: feature/x @ {sha}, 0 changed files\n", out)
+
+    def test_check_in_linked_worktree_reads_scope_from_linked_checkout(self):
+        write_task(self.tasks, "feature-x")
+        (self.linked / "src").mkdir()
+        (self.linked / "src" / "app.py").write_text("print(1)\n")
+        recorded = run_main("check", "record", "suite", "1 passed", "src", "--dir", str(self.linked))
+        self.assertEqual(recorded, (0, "recorded suite: 1 passed; 1 files under src\n", ""))
+        (self.linked / "src" / "app.py").write_text("print(2)\n")
+        code, out, _ = run_main("check", "list", "--dir", str(self.linked))
+        self.assertEqual(code, 0)
+        self.assertTrue(out.endswith("scope src; changed: src/app.py\n"), out)
+
+    def test_repositories_without_main_worktree_keep_checkout_root(self):
+        bare = self.root / "bare.git"
+        git(self.root, "clone", "-q", "--bare", str(self.main), str(bare))
+        bare_linked = self.root / "bare-linked"
+        git(bare, "worktree", "add", "-q", str(bare_linked), "dev")
+        separate = self.root / "separate"
+        git(self.root, "init", "-q", "-b", "dev", "--separate-git-dir", str(self.root / "separate.git"), str(separate))
+        for checkout in (bare_linked, separate):
+            with self.subTest(checkout.name):
+                self.assertEqual(taskview.find_store_root(checkout), checkout)
+
+
+def start_process(test):
+    """Start a child process that runs until the test ends, standing in for a Claude Code process."""
+    child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    test.addCleanup(stop_process, child)
+    return child
+
+
+def stop_process(child):
+    if child.poll() is None:
+        child.stdin.close()
+        child.wait(timeout=10)
+
+
+PIN_TIME = datetime.datetime(2026, 12, 15, 18, 30, tzinfo=datetime.timezone.utc)
+
+
+class PinTest(TaskFolderTest):
+    def write_pin(self, pid, slug="sample"):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
+            return taskview.write_pin(self.tasks, slug, pid, "session-1", self.root, None)
+
+    def test_pin_of_running_process_reads_back(self):
+        child = start_process(self)
+        pin = self.write_pin(child.pid)
+        self.assertEqual(taskview.read_live_pins(self.tasks), {child.pid: {
+            "slug": "sample", "pid": child.pid, "start": pin["start"], "session_id": "session-1",
+            "checkout": str(self.root), "title_set": None, "time": "2026-12-15T18:30",
+        }})
+
+    def test_pin_of_ended_process_is_deleted_on_read(self):
+        child = start_process(self)
+        self.write_pin(child.pid)
+        stop_process(child)
+        self.assertEqual(taskview.read_live_pins(self.tasks), {})
+        self.assertEqual(list((self.tasks / taskview.PINS).iterdir()), [])
+
+    def test_pin_with_other_start_time_counts_as_reused_pid(self):
+        child = start_process(self)
+        pin = self.write_pin(child.pid)
+        path = self.tasks / taskview.PINS / f"{child.pid}.json"
+        path.write_text(json.dumps({**pin, "start": "1"}))
+        self.assertEqual(taskview.read_live_pins(self.tasks), {})
+        self.assertFalse(path.exists())
+
+    def test_unreadable_pin_file_is_deleted_on_read(self):
+        child = start_process(self)
+        self.write_pin(child.pid)
+        broken = self.tasks / taskview.PINS / "1.json"
+        broken.write_text("{not json")
+        self.assertEqual(list(taskview.read_live_pins(self.tasks)), [child.pid])
+        self.assertFalse(broken.exists())
+
+    def test_pin_for_ended_process_is_not_written(self):
+        child = start_process(self)
+        stop_process(child)
+        self.assertIsNone(self.write_pin(child.pid))
+        self.assertFalse((self.tasks / taskview.PINS / f"{child.pid}.json").exists())
+
+    def test_liveness_without_proc_uses_ps(self):
+        child = start_process(self)
+        with unittest.mock.patch.object(taskview, "PROC", self.root / "no-proc"):
+            self.write_pin(child.pid)
+            self.assertEqual(list(taskview.read_live_pins(self.tasks)), [child.pid])
+            stop_process(child)
+            self.assertEqual(taskview.read_live_pins(self.tasks), {})
+
+
+class SessionTaskTest(TaskFolderTest):
+    """Branch `feature/x` with folders for the branch, ACTIVE, a pinned task and a requested task, and a running
+    process that stands in for this Claude Code session."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_git("feature/x")
+        self.branch_folder = write_task(self.tasks, "feature-x")
+        self.active_folder = write_task(self.tasks, "active-task")
+        (self.tasks / "ACTIVE").write_text("active-task\n")
+        self.pinned_folder = write_task(self.tasks, "pinned")
+        self.requested_folder = write_task(self.tasks, "requested")
+        self.session = start_process(self)
+
+    def pin(self, process, slug):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
+            return taskview.write_pin(self.tasks, slug, process.pid, "session-1", self.root, None)
+
+    def act_as(self, process):
+        os.environ["CLAUDE_PID"] = str(process.pid)
+
+
+class ResolveTest(SessionTaskTest):
+    def test_requested_slug_wins_over_pin_branch_and_active(self):
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+        resolution = taskview.resolve_task(self.root, "requested")
+        self.assertEqual(resolution, (self.requested_folder, "argument", []))
+
+    def test_requested_slug_without_task_folder_resolves_to_no_task(self):
+        (self.tasks / taskview.PINS).mkdir()
+        for slug in ("missing", "../tasks", ".pins", "", "feature-x/notes"):
+            with self.subTest(slug):
+                self.assertEqual(taskview.resolve_task(self.root, slug), (None, None, []))
+
+    def test_pin_of_this_process_wins_over_branch_and_active(self):
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+        self.assertEqual(taskview.resolve_task(self.root), (self.pinned_folder, "pin", []))
+
+    def test_pin_naming_missing_task_falls_through_to_branch(self):
+        self.pin(self.session, "deleted-task")
+        self.act_as(self.session)
+        self.assertEqual(taskview.resolve_task(self.root), (self.branch_folder, "branch", []))
+
+    def test_branch_folder_wins_over_active_and_active_comes_last(self):
+        self.assertEqual(taskview.resolve_task(self.root), (self.branch_folder, "branch", []))
+        git(self.root, "checkout", "-q", "-b", "dev")
+        self.assertEqual(taskview.resolve_task(self.root), (self.active_folder, "active", []))
+
+    def test_pin_of_other_process_on_same_task_is_listed_as_holder(self):
+        other = start_process(self)
+        other_pin = self.pin(other, "feature-x")
+        self.act_as(self.session)
+        self.assertEqual(taskview.resolve_task(self.root), (self.branch_folder, "branch", [other_pin]))
+
+    def test_without_claude_pid_pins_are_skipped_and_listed_as_holders(self):
+        session_pin = self.pin(self.session, "feature-x")
+        self.assertEqual(taskview.resolve_task(self.root), (self.branch_folder, "branch", [session_pin]))
+
+    def test_resume_with_task_argument_prints_that_task(self):
+        code, out, _ = run_main("resume", "--dir", str(self.root), "--task", "requested")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith(f"Task: {self.requested_folder}\nGit: "), out)
+
+    def test_resume_with_unknown_task_argument_exits_with_message(self):
+        code, out, _ = run_main("resume", "--dir", str(self.root), "--task", "missing")
+        self.assertEqual((code, out), (f"No task `missing` under {self.tasks}", ""))
+
+    def test_resume_of_held_task_prints_holder_line(self):
+        other = start_process(self)
+        self.pin(other, "feature-x")
+        self.act_as(self.session)
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+        self.assertTrue(out.startswith(
+            f"Task: {self.branch_folder}\n"
+            f"Held by: pid {other.pid}, session session-1, checkout {self.root}, since 2026-12-15T18:30 UTC\n"
+        ), out)
+
+
+STATUS_BLOCK = "Status from .claude/tasks/{0}/STATUS.md:\n# Status\n\nUpdated: 2026-12-04 10:00\nPhase: 3 of 5\n"
+
+
+class SwitchTest(SessionTaskTest):
+    def switch(self, slug):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
+            return run_main("switch", "--dir", str(self.root), slug)
+
+    def test_switch_pins_session_and_later_commands_resolve_that_task(self):
+        self.act_as(self.session)
+        code, out, _ = self.switch("requested")
+        self.assertEqual((code, out), (0, f"Session pid {self.session.pid} now works on `requested`.\n"
+                                          "Active task `requested`. " + STATUS_BLOCK.format("requested")))
+        _, status, _ = run_main("status", "--dir", str(self.root))
+        self.assertEqual(status, "Active task `requested`. " + STATUS_BLOCK.format("requested"))
+
+    def test_switch_to_held_task_prints_holder_line(self):
+        other = start_process(self)
+        self.pin(other, "requested")
+        self.act_as(self.session)
+        _, out, _ = self.switch("requested")
+        self.assertEqual(out.splitlines()[1],
+                         f"Held by: pid {other.pid}, session session-1, checkout {self.root}, since 2026-12-15T18:30 UTC")
+
+    def test_switch_keeps_title_set_of_earlier_pin(self):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
+            taskview.write_pin(self.tasks, "pinned", self.session.pid, "session-1", self.root, "pinned")
+        self.act_as(self.session)
+        self.switch("requested")
+        pin = taskview.read_live_pins(self.tasks)[self.session.pid]
+        self.assertEqual((pin["slug"], pin["title_set"]), ("requested", "pinned"))
+
+    def test_switch_records_session_id_and_checkout(self):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "session-2"
+        self.act_as(self.session)
+        (self.root / "src").mkdir()
+        run_main("switch", "--dir", str(self.root / "src"), "requested")
+        pin = taskview.read_live_pins(self.tasks)[self.session.pid]
+        self.assertEqual((pin["session_id"], pin["checkout"]), ("session-2", str(self.root)))
+
+    def test_switch_without_claude_pid_exits_and_writes_no_pin(self):
+        code, out, _ = self.switch("requested")
+        self.assertEqual((code, out), ("switch needs CLAUDE_PID: run it through the Bash tool of a Claude Code session", ""))
+        self.assertEqual(taskview.read_live_pins(self.tasks), {})
+
+    def test_switch_to_unknown_task_exits_and_writes_no_pin(self):
+        self.act_as(self.session)
+        code, _, _ = self.switch("missing")
+        self.assertEqual(code, f"No task `missing` under {self.tasks}")
+        self.assertEqual(taskview.read_live_pins(self.tasks), {})
+
+    def test_switch_with_ended_claude_pid_exits(self):
+        ended = start_process(self)
+        stop_process(ended)
+        self.act_as(ended)
+        code, _, _ = self.switch("requested")
+        self.assertEqual(code, f"CLAUDE_PID {ended.pid} names no running process")
+
+
+class PickTest(SessionTaskTest):
+    def save_at(self, folder, minutes_ago):
+        saved = time.time() - minutes_ago * 60
+        os.utime(folder / "STATUS.md", (saved, saved))
+
+    def test_pick_lists_four_newest_open_tasks_with_holders(self):
+        closed = write_task(self.tasks, "closed", plan=PLAN.replace("[ ]", "[x]"))
+        for minutes_ago, folder in enumerate([closed, self.requested_folder, self.pinned_folder,
+                                              self.branch_folder, self.active_folder]):
+            self.save_at(folder, minutes_ago)
+        older = write_task(self.tasks, "older")
+        self.save_at(older, 60)
+        other = start_process(self)
+        self.pin(other, "pinned")
+        self.pin(self.session, "feature-x")
+        self.act_as(self.session)
+        code, out, _ = run_main("list", "--pick", "--dir", str(self.root))
+        self.assertEqual((code, out), (0,
+            "- requested | phase 3 of 5 | free\n"
+            f"- pinned | phase 3 of 5 | held by pid {other.pid}\n"
+            "- feature-x | phase 3 of 5 | this session\n"
+            "- active-task | phase 3 of 5 | free\n"))
+
+    def test_pick_names_other_holder_before_this_session(self):
+        other = start_process(self)
+        self.pin(other, "pinned")
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+        _, out, _ = run_main("list", "--pick", "--dir", str(self.root))
+        self.assertIn(f"- pinned | phase 3 of 5 | held by pid {other.pid}\n", out)
+
+    def test_pick_without_tasks_says_so(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        code, out, _ = run_main("list", "--pick", "--root", str(empty))
+        self.assertEqual((code, out), (0, "no open tasks\n"))
+
+
+class HookTest(SessionTaskTest):
+    def run_hook(self, event, **fields):
+        hook_input = {"session_id": "session-9", "cwd": str(self.root), **fields}
+        with unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(hook_input))), \
+                unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
+            code, out, err = run_main("hook", event)
+        self.assertEqual((code, err), (0, ""))
+        return json.loads(out)["hookSpecificOutput"] if out else None
+
+    def own_pin(self):
+        return taskview.read_live_pins(self.tasks).get(self.session.pid)
+
+    def test_startup_pins_branch_task_sets_title_and_injects_status(self):
+        self.act_as(self.session)
+        output = self.run_hook("session-start", source="startup")
+        self.assertEqual(output, {"hookEventName": "SessionStart", "sessionTitle": "feature-x",
+                                  "additionalContext": "Active task `feature-x`. " + STATUS_BLOCK.format("feature-x").rstrip("\n")})
+        pin = self.own_pin()
+        self.assertEqual((pin["slug"], pin["title_set"], pin["session_id"], pin["checkout"]),
+                         ("feature-x", "feature-x", "session-9", str(self.root)))
+
+    def test_resume_keeps_name_user_chose_and_pins_without_title(self):
+        self.act_as(self.session)
+        output = self.run_hook("session-start", source="resume", session_title="my review")
+        self.assertNotIn("sessionTitle", output)
+        self.assertEqual(self.own_pin()["title_set"], None)
+
+    def test_clear_neither_pins_nor_sets_title(self):
+        self.act_as(self.session)
+        output = self.run_hook("session-start", source="clear", session_title="feature-x")
+        self.assertEqual(output, {"hookEventName": "SessionStart",
+                                  "additionalContext": "Active task `feature-x`. " + STATUS_BLOCK.format("feature-x").rstrip("\n")})
+        self.assertIsNone(self.own_pin())
+
+    def test_clear_after_switch_resolves_pinned_task(self):
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+        output = self.run_hook("session-start", source="clear")
+        self.assertTrue(output["additionalContext"].startswith("Active task `pinned`."))
+
+    def test_context_names_holder_and_other_checkout_first(self):
+        other = start_process(self)
+        self.pin(other, "feature-x")
+        worktree = self.root.parent / "elsewhere"
+        status = "# Status\n\nUpdated: 2026-12-04 10:00\nWorktree: " + str(worktree) + " (on feature/x)\n"
+        (self.branch_folder / "STATUS.md").write_text(status)
+        self.act_as(self.session)
+        output = self.run_hook("session-start", source="clear")
+        self.assertEqual(output["additionalContext"].splitlines()[:3], [
+            f"Held by: pid {other.pid}, session session-1, checkout {self.root}, since 2026-12-15T18:30 UTC",
+            f"Checkout: this session runs in {self.root}; task `feature-x` works in {worktree}. Edit files there.",
+            "Active task `feature-x`. Status from .claude/tasks/feature-x/STATUS.md:",
+        ])
+
+    def test_context_has_no_checkout_line_when_session_runs_in_task_worktree(self):
+        status = "# Status\n\nWorktree: " + str(self.root) + "\n"
+        (self.branch_folder / "STATUS.md").write_text(status)
+        output = self.run_hook("session-start", source="clear")
+        self.assertNotIn("Checkout:", output["additionalContext"])
+
+    def test_session_start_without_task_prints_nothing(self):
+        git(self.root, "checkout", "-q", "-b", "dev")
+        (self.tasks / "ACTIVE").unlink()
+        self.assertIsNone(self.run_hook("session-start", source="startup"))
+
+    def test_prompt_after_switch_sets_title_once(self):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
+            taskview.write_pin(self.tasks, "pinned", self.session.pid, "session-1", self.root, "feature-x")
+        self.act_as(self.session)
+        output = self.run_hook("prompt", session_title="feature-x")
+        self.assertEqual(output, {"hookEventName": "UserPromptSubmit", "sessionTitle": "pinned"})
+        self.assertEqual(self.own_pin()["title_set"], "pinned")
+        self.assertIsNone(self.run_hook("prompt", session_title="pinned"))
+
+    def test_prompt_after_switch_keeps_name_user_chose(self):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
+            taskview.write_pin(self.tasks, "pinned", self.session.pid, "session-1", self.root, "feature-x")
+        self.act_as(self.session)
+        self.assertIsNone(self.run_hook("prompt", session_title="my review"))
+        self.assertEqual(self.own_pin()["title_set"], "feature-x")
+
+    def test_prompt_without_pin_or_claude_pid_prints_nothing(self):
+        self.assertIsNone(self.run_hook("prompt"))
+        self.act_as(self.session)
+        self.assertIsNone(self.run_hook("prompt"))
+
+    def test_hook_with_unreadable_input_uses_process_directory(self):
+        with unittest.mock.patch.object(sys, "stdin", io.StringIO("not json")), \
+                unittest.mock.patch.object(os, "getcwd", return_value=str(self.root)):
+            code, out, _ = run_main("hook", "session-start")
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["hookSpecificOutput"]["additionalContext"].startswith("Active task `feature-x`."))
 
 
 class PhaseTest(unittest.TestCase):
@@ -468,6 +876,59 @@ class StateTest(TaskFolderTest):
         self.set_times(folder, now + 60, now - 7200)
         self.assertEqual(self.state()[1], "stale: no")
 
+    def use_transcript(self, records):
+        claude_dir = self.root / "claude"
+        path = claude_dir / "projects" / "-other-checkout" / "session-1.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "session-1"
+
+    def tool_call(self, epoch, tool, command=""):
+        record = reply(datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).isoformat(), tool, "t1")
+        record["message"]["content"][0]["input"] = {"command": command} if command else {}
+        return record
+
+    def write_changed_repository_file(self, epoch):
+        self.init_git("dev")
+        source = self.root / "src" / "main.py"
+        source.parent.mkdir()
+        source.write_text("print()\n")
+        os.utime(source, (epoch, epoch))
+
+    def test_other_session_repository_change_is_not_stale_with_transcript(self):
+        folder = self.write_sample()
+        saved = time.time() - 600
+        self.set_times(folder, saved, saved - 60)
+        self.write_changed_repository_file(saved + 300)
+        self.use_transcript([self.tool_call(saved - 30, "Edit"), self.tool_call(saved + 60, "Read")])
+        self.assertEqual(self.state()[1], "stale: no")
+
+    def test_session_edit_after_status_is_stale(self):
+        folder = self.write_sample()
+        saved = time.time() - 600
+        for tool in ("Edit", "Write", "NotebookEdit", "Bash"):
+            with self.subTest(tool):
+                self.set_times(folder, saved, saved - 60)
+                self.use_transcript([self.tool_call(saved + 60, tool, "git status" if tool == "Bash" else "")])
+                self.assertEqual(self.state()[1], "stale: yes")
+
+    def test_taskview_bash_call_after_status_is_not_stale(self):
+        folder = self.write_sample()
+        saved = time.time() - 600
+        self.set_times(folder, saved, saved - 60)
+        command = "python3 ~/.claude/skills/hey-lets-work/taskview.py state"
+        self.use_transcript([self.tool_call(saved + 60, "Bash", command)])
+        self.assertEqual(self.state()[1], "stale: no")
+
+    def test_task_file_newer_than_status_is_stale_with_transcript(self):
+        folder = self.write_sample()
+        saved = time.time() - 600
+        self.set_times(folder, saved, saved - 60)
+        os.utime(folder / "PLAN.md", (saved + 60, saved + 60))
+        self.use_transcript([self.tool_call(saved - 30, "Edit")])
+        self.assertEqual(self.state()[1], "stale: yes")
+
     def test_changed_paths_of_renames(self):
         porcelain = " M a.py\0R  new.py\0old.py\0?? dir/b c.py\0"
         self.assertEqual(taskview.parse_changed_paths(porcelain), ["a.py", "new.py", "dir/b c.py"])
@@ -528,6 +989,44 @@ class ListTest(TaskFolderTest):
         (self.tasks / "ACTIVE").write_text("")
         out = "\n".join(taskview.build_list(self.root, datetime.date(2026, 12, 4)))
         self.assertIn("! ACTIVE is empty", out)
+
+
+class WorktreeListTest(WorktreeTest):
+    def list_lines(self):
+        store_root = taskview.find_store_root(self.linked)
+        return taskview.build_list(store_root, datetime.date(2026, 12, 5))
+
+    def test_list_names_holder_and_worktree_per_task(self):
+        write_task(self.tasks, "feature-x")
+        write_task(self.tasks, "pinned")
+        write_task(self.tasks, "plain")
+        other = start_process(self)
+        elsewhere = self.root / "elsewhere"
+        taskview.write_pin(self.tasks, "pinned", other.pid, "session-1", elsewhere, None)
+        self.assertEqual(self.list_lines(), [
+            f"Tasks in {self.tasks}",
+            f"- feature-x | free | worktree {self.linked} | updated 2026-12-04 10:00 | phase 3 of 5",
+            f"- pinned | held by pid {other.pid} | worktree {elsewhere} | updated 2026-12-04 10:00 | phase 3 of 5",
+            "- plain | free | worktree - | updated 2026-12-04 10:00 | phase 3 of 5",
+        ])
+
+    def test_list_prints_move_hint_for_task_in_linked_worktree(self):
+        write_task(self.tasks, "plain")
+        stray = write_task(self.linked / ".claude" / "tasks", "feature-x")
+        self.assertEqual(self.list_lines()[-1], f"! move: mv {stray} {self.tasks / 'feature-x'}")
+        self.assertTrue(stray.is_dir())
+
+    def test_list_names_task_in_both_store_and_linked_worktree_as_duplicate(self):
+        kept = write_task(self.tasks, "feature-x")
+        stray = write_task(self.linked / ".claude" / "tasks", "feature-x")
+        self.assertEqual(self.list_lines()[-1], f"! duplicate: {stray} and {kept} both hold `feature-x`; keep one")
+
+    def test_list_without_store_folder_still_prints_move_hint(self):
+        stray = write_task(self.linked / ".claude" / "tasks", "feature-x")
+        self.assertEqual(self.list_lines(), [
+            f"No task folder: {self.tasks}",
+            f"! move: mv {stray} {self.tasks / 'feature-x'}",
+        ])
 
 
 class SplitTest(TaskFolderTest):
