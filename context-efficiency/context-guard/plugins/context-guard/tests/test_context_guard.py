@@ -46,7 +46,10 @@ class ContextGuardTest(unittest.TestCase):
         self.assertIsNone(self.get_note(240_000))
         self.assertEqual(self.get_note(260_000),
                          "Context guard: context is about 260k tokens. Finish the current edit and save the work "
-                         "state before the context grows further.")
+                         "state before the context grows further. If a check, script, server or other run you "
+                         "started is still going, first ask the user through AskUserQuestion, once per run, "
+                         "whether it finishes in this session or stops now; until the answer, do not stop it, "
+                         "save or clear the context, and when it is to finish, save after its result.")
 
     def test_note_repeats_only_at_next_step(self):
         self.assertIsNotNone(self.get_note(260_000, "same"))

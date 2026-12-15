@@ -59,7 +59,10 @@ def main():
     with open(state_path, "w") as state:
         state.write(str(band))
     note = (f"Context guard: context is about {tokens // 1000}k tokens. Finish the current edit and save "
-            "the work state before the context grows further.")
+            "the work state before the context grows further. If a check, script, server or other run you "
+            "started is still going, first ask the user through AskUserQuestion, once per run, whether it "
+            "finishes in this session or stops now; until the answer, do not stop it, save or clear the "
+            "context, and when it is to finish, save after its result.")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
 
 
