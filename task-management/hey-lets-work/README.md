@@ -17,8 +17,9 @@ practice from official docs and known implementations, or papers and primary sou
 runs on and when it stops for your approval. Ideas and remarks that come up during the work go to the
 plan's inbox; Claude sorts them in at each step end without breaking off the current step.
 
-The plugin `hey-lets-work-plugin` adds the active task's `STATUS.md` to the context at every session start, clear
-and compaction, and the command `/hey-lets-work-fresh-session`.
+The plugin `hey-lets-work-plugin` adds the session's task `STATUS.md` to the context at every session start, clear
+and compaction, names the terminal tab after the task unless you named the session, and adds the command
+`/hey-lets-work-fresh-session`.
 
 ## How to use
 

@@ -7,8 +7,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" status --dir \"${CLAUDE_PROJECT_DIR:-$PWD}\"",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" hook session-start",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" hook prompt",
+            "timeout": 5
           }
         ]
       }

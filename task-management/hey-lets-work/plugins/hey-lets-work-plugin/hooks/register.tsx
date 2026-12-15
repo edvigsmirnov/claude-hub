@@ -45,10 +45,12 @@ export const register: Register = on => {
 
 async function readTaskState($: EngineInterface): Promise<TaskState | undefined> {
   try {
-    const { CLAUDE_PLUGIN_ROOT: pluginRoot } = await $.process.hookEnv()
-    const script = `${pluginRoot}/../hey-lets-work/taskview.py`
+    const hookEnv = await $.process.hookEnv()
+    const script = `${hookEnv.CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py`
     const projectRoot = await $.session.root()
-    const { exitCode, stdout } = await $.process.run(['python3', '-I', script, 'state', '--dir', projectRoot])
+    const { exitCode, stdout } = await $.process.run(['python3', '-I', script, 'state', '--dir', projectRoot], {
+      env: hookEnv,
+    })
     if (exitCode !== 0) {
       return undefined
     }
