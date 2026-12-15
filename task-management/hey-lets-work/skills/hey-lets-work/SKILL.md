@@ -1,8 +1,8 @@
 ---
 name: hey-lets-work
 description: Plan a large task and work through it across sessions.
-when_to_use: Use for /hey-lets-work, "start a task", "save progress", "hand off", "where were we", "add to plan", "finish the task", or before /clear on long work. Keeps the task in .claude/tasks/ (PLAN, STATUS, LOG, NOTES).
-argument-hint: "[continue | list | help | note]"
+when_to_use: Use for /hey-lets-work, "start a task", "save progress", "hand off", "where were we", "add to plan", "switch to task <name>", "finish the task", or before /clear on long work. Keeps the task in .claude/tasks/ (PLAN, STATUS, LOG, NOTES).
+argument-hint: "[continue | switch | list | help | note]"
 ---
 
 # Task tracking
@@ -16,7 +16,8 @@ The entry skills invoke this skill with an action as the first word of the argum
 |---|---|---|
 | `start <text>` | `/hey-lets-work-start` | `actions/start.md`, read first |
 | none, or a free text | `/hey-lets-work` | `actions/menu.md`, read first |
-| `continue` | `/hey-lets-work-pickup`, `/hey-lets-work-fresh-session`, the menu | § Continue |
+| `continue [slug]` | `/hey-lets-work-pickup [slug]`, `/hey-lets-work-fresh-session`, the menu | § Continue |
+| `switch [slug]` | `/hey-lets-work switch`, the menu | `actions/switch.md`, read first |
 | `save` | `/hey-lets-work-save` | § Save |
 | `finish` | `/hey-lets-work-finish` | `actions/finish.md`, read first |
 | `list` | `/hey-lets-work list`, the menu | `actions/list.md`, read first |
@@ -30,7 +31,8 @@ reorder, translate or reformat it, and do not apply any reply style to it.
 
 ## Task files
 
-State for a task lives in `<repository>/.claude/tasks/<slug>/`, git-ignored:
+State for a task lives in `<repository>/.claude/tasks/<slug>/`, git-ignored. `<repository>` is the main worktree:
+every linked worktree of the repository reads and writes the same store, whatever checkout the session runs in.
 
 | File | Content | Rule |
 |---|---|---|
@@ -41,14 +43,21 @@ State for a task lives in `<repository>/.claude/tasks/<slug>/`, git-ignored:
 | `notes/<id>.md` | one file per step (`notes/4.13.md`) and per phase (`notes/4.md`): step findings and research, step-level decisions, plan text of a closed phase | read by section; at most 60 KB a file |
 | `checks.jsonl` | one line per run of a slow check: time, result, commit, scope and a content key per scope file | written and read only through `taskview.py check` |
 
-Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `State:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
+Beside the task folders, `.claude/tasks/.pins/<pid>.json` pins a running Claude Code process to its task: the task,
+the checkout it works in and the tab title the hook set. The hook, `switch` and `start` write it; a pin whose process
+has ended is deleted by the next read. Never edit pins by hand.
 
-**Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repository (or with `--dir`); it resolves the task folder like the hook.
+Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `Worktree:`, `State:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
+
+**Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repository (or with `--dir`); it resolves the task folder like the hook (§ Slug), or takes it from `--task <slug>`.
 
 - `resume [--status]`: plan header, Verify, Decide by, Decisions (first lines only when over 3k characters), the current phase in full with the other phases as one line each, inbox, last log lines, and the notes index of the current phase.
 - `section <file> <heading text>`: each section of a task file whose heading contains the text, to the section end. `section <file> --outline` lists headings with line and size.
 - `status`: the `STATUS.md` block the SessionStart hook injects.
-- `state`: `state: none | halted | awaiting-approval | mid-step | all-done` and `stale: yes | no` (task or repository files changed after the last save).
+- `state`: `state: none | halted | awaiting-approval | mid-step | all-done` and `stale: yes | no` (a task file changed after the last save, or this session edited or ran a command after it; without the session transcript, any repository file changed after it).
+- `switch <slug>`: pins this Claude Code process to the task, prints a `Held by:` line per other live session on it, then its `STATUS.md` block. Needs `CLAUDE_PID`, so it runs only through the Bash tool.
+- `list [--pick]`: every task of the repository with its holder, worktree, updated time and phase, and a `! move:` line for a task folder left in a linked worktree; `--pick` prints the 4 most recently saved open tasks as `- <slug> | phase <phase> | <holder>`.
+- `hook session-start | prompt`: the plugin's hooks; they read the hook input on stdin.
 - `split <map.json> [--source <file>] [--write]`: moves line ranges of `NOTES.md` (or the source) into `notes/<id>.md` files, losing no line; the original stays in `scratch/`.
 - `minutes`: Claude's working time in this session since the last `LOG.md` change, read from the session transcript: tool runs count, waits for the user and background runs do not. Prints `? min` when the transcript is not found.
 - `check record "<check>" "<result>" <scope paths>`: appends a run to `checks.jsonl`. `check list [<check>]`: the newest run of each check and either `unchanged` or `changed: <files>` since it; task folders and git-ignored files are never in a scope.
@@ -56,9 +65,9 @@ Templates: `templates/`, with `STEP.md` for a step notes file. Template headings
 Read task files through the helper, not with `cat` or wide `sed` ranges. Before an Edit, Read only the lines it
 changes, with offset and limit from the `section` header.
 
-**Slug:** the git branch with `/` replaced by `-` when the task has its own branch. Otherwise (outside git, or several tasks on one long-lived branch such as `dev` or `main`) a short name, and `.claude/tasks/ACTIVE` holds it. The branch folder wins; `ACTIVE` is the fallback.
+**Slug:** the git branch with `/` replaced by `-` when the task has its own branch. Otherwise (outside git, or several tasks on one long-lived branch such as `dev` or `main`) a short name, and `.claude/tasks/ACTIVE` holds it. A session's task is the first match of: the slug argument (`switch`, `continue <slug>`, `--task`), the session's pin, the folder named after the branch of the checkout, then `ACTIVE`. The pin keeps a session on its task when another session in the folder changes `ACTIVE` or the branch; `ACTIVE` stays the default for sessions without a pin, and `switch` never writes it.
 
-**Project overrides:** read `.claude/workflow.md` first when it exists. It wins over this file for verify commands, halt rules, test policy and commit format. A repository with its own pipeline skill does not use this skill for that pipeline.
+**Project overrides:** read `.claude/workflow.md` first when it exists. It wins over this file for verify commands, halt rules, test policy and commit format. Its `§ Worktree` sets where new tasks are worked: `New task: in a worktree | in this checkout | ask` and `Path: <pattern>` with `{repository}` and `{slug}`, for example `../{repository}-{slug}`. A repository with its own pipeline skill does not use this skill for that pipeline.
 
 **Task folder content:** task state and throwaway scratch only. Tools that outlive the task (probes, harnesses, check scripts) live in the repository: `tools/`, or `.claude/tools/` when untracked. Large captures go to `~/.cache/<repository>/` or are deleted at finish.
 
@@ -143,8 +152,8 @@ A request for a new phase, or for work in an area outside the current task's sco
 
 ## Continue
 
-1. Run `taskview.py resume` (`--status` when the hook did not inject `STATUS.md`). Read more only with `taskview.py section`, and only what the next step needs: first the notes section `STATUS.md` names for it.
-2. Check git branch, sha and working tree against `STATUS.md`. Name any difference.
+1. With a slug (`continue <slug>`), run `actions/switch.md` for it first. Then run `taskview.py resume` (`--status` when the hook did not inject `STATUS.md`). Read more only with `taskview.py section`, and only what the next step needs: first the notes section `STATUS.md` names for it. A `Held by:` line is named in one line; it does not stop the work. When `resume` exits with `No task:` and `taskview.py list --pick` prints open tasks, run `actions/switch.md` without a slug.
+2. Check git branch, sha and working tree against `STATUS.md`. Name any difference. When the `Worktree:` line of `STATUS.md` names another checkout than the session's (the hook then adds a `Checkout:` line), read and edit files and run commands in that checkout, by absolute path, and name it in every report.
 3. If the current phase has no steps, apply the planning gate. Otherwise state the next step in one line and run it within the autonomy in `PLAN.md`.
 
 ## Step end
@@ -159,7 +168,7 @@ Run at the end of a step or phase, when a context-size note appears, or before `
 2. Run `taskview.py minutes`, then append one `LOG.md` line: `date | phase.step | <minutes> min | what | result | commit or uncommitted`, at most 160 characters. Details go to the notes files.
 3. Move the step's findings to `notes/<step>.md`, task-wide findings and measurements to `NOTES.md`; tick finished steps and phases in `PLAN.md`; record any decision change with its date. A decision that only one step depends on goes to that step's notes file when the step closes; `PLAN.md § Decisions` keeps goal, scope, approach and decisions later steps rely on. Move the plan text of a finished phase from `PLAN.md` to `notes/<phase>.md`, keeping its one-line entry, so the plan stays under about 30 KB.
 4. When the user's instructions say where learned preferences go at a save, move them there; otherwise leave memory files alone.
-5. Overwrite `STATUS.md` last, so `taskview.py state` reads the save as fresh: updated time, branch and sha, phase and step, `State:`, what got done, the one next step with the notes section it needs (`notes/<step>.md § <heading>`), and under "Blocked by" only questions already asked and still unanswered. `State:` is `awaiting-approval` when the report waits for the user's approval (planning gate, research approach), `mid-step` when the step's check has not passed yet, otherwise `halted`. No phase list and no text copied from the plan.
+5. Overwrite `STATUS.md` last, so `taskview.py state` reads the save as fresh: updated time, branch and sha, `Worktree:` (the absolute path of the checkout the task edits), phase and step, `State:`, what got done, the one next step with the notes section it needs (`notes/<step>.md § <heading>`), and under "Blocked by" only questions already asked and still unanswered. `State:` is `awaiting-approval` when the report waits for the user's approval (planning gate, research approach), `mid-step` when the step's check has not passed yet, otherwise `halted`. No phase list and no text copied from the plan.
 6. Give the commit message when one is due and `Commit: on request`. Tell the user to run `/hey-lets-work-fresh-session`.
 
 ## New session

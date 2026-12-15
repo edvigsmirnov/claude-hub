@@ -2,6 +2,7 @@
 
 Updated: <YYYY-MM-DD HH:MM>
 Branch: <branch> @ <short sha>, working tree <clean | N files changed>
+Worktree: <absolute path of the checkout the task edits>
 Phase: <n> of <m> — <name>
 State: <halted | awaiting-approval | mid-step>
 

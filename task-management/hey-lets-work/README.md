@@ -17,6 +17,10 @@ practice from official docs and known implementations, or papers and primary sou
 runs on and when it stops for your approval. Ideas and remarks that come up during the work go to the
 plan's inbox; Claude sorts them in at each step end without breaking off the current step.
 
+Several tasks can run at once in one repository. Every worktree of the repository shares the task folders of the
+main checkout, each Claude Code session keeps the task it was given whatever other sessions do, and
+`/hey-lets-work list` shows which session holds which task in which worktree.
+
 The plugin `hey-lets-work-plugin` adds the session's task `STATUS.md` to the context at every session start, clear
 and compaction, names the terminal tab after the task unless you named the session, and adds the command
 `/hey-lets-work-fresh-session`.
@@ -32,13 +36,15 @@ Once per repository, add `.claude/tasks/` to its `.gitignore` or `.git/info/excl
 | `/hey-lets-work continue` | Run the next step of the task. |
 | `/hey-lets-work-save` | Save where the task stands. |
 | `/hey-lets-work-fresh-session` | Save, clear the context, continue the task. |
-| `/hey-lets-work-pickup` | Continue the task after Claude Code starts. |
+| `/hey-lets-work-pickup [task]` | Continue the task after Claude Code starts. |
+| `/hey-lets-work switch [task]` | Work on another task in this session. |
 | `/hey-lets-work-finish` | Check the task is done and archive it. |
 | `/hey-lets-work list` | List the tasks of this repository. |
 | `/hey-lets-work help [topic]` | Show the help page, or one topic. |
 
-`[task]` is a task text, a ticket key such as `PROJ-101`, or a task name. Plain requests such as "save progress",
-"where were we" or "add to plan: ..." work too; `/hey-lets-work help phrases` lists them.
+`[task]` is a task name; `/hey-lets-work-start` also takes a task text or a ticket key such as `PROJ-101`. Plain
+requests such as "save progress", "where were we" or "add to plan: ..." work too; `/hey-lets-work help phrases`
+lists them.
 
 ## Install notes
 

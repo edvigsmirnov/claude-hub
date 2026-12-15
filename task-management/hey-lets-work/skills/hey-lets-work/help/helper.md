@@ -1,9 +1,7 @@
 hey-lets-work helper: taskview.py, the script that reads task files.
 
-Run it from the repository as `python3 [skill dir]/taskview.py`.
-[skill dir] is ~/.claude/skills/hey-lets-work, under
-$CLAUDE_CONFIG_DIR/skills/ when that is set, or under .claude/skills/
-of the project for a project install.
+Run it from the repository as `python3 [skill dir]/taskview.py`, where
+[skill dir] is the folder of the installed hey-lets-work skill.
 
 ## Commands
 ```
@@ -12,11 +10,13 @@ section NOTES.md Findings  sections whose heading has the text
 section FILE --outline     headings with line and size
 status                     STATUS block of the session start hook
 state                      task state and staleness for the menu
-list                       /hey-lets-work list
+list [--pick]              /hey-lets-work list; --pick: the picker's 4
+switch TASK                this Claude Code session works on TASK
+hook session-start|prompt  the plugin's hooks; hook input on stdin
 split MAP [--write]        move line ranges into notes files
 minutes                    Claude working time since the last LOG.md line
 ```
-All take --dir PATH to find the task from another folder.
+All but hook take --dir PATH (start folder) and --task TASK.
 
 ## split
 MAP is a JSON list of [first line, last line, target], 1-based and

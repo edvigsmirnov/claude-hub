@@ -1,6 +1,7 @@
 hey-lets-work files: what a task keeps in .claude/tasks/[task name]/.
 
-The folder is git-ignored. `taskview.py` next to the skill prints what
+The folder is git-ignored. Every worktree of the repository uses the
+one in the main checkout. `taskview.py` next to the skill prints what
 a step needs, so a session does not read whole files. Tools that
 outlive the task go to `tools/` or `.claude/tools/` of the repository.
 A project can override rules in `.claude/workflow.md`.
@@ -8,9 +9,9 @@ A project can override rules in `.claude/workflow.md`.
 ## Files
 - PLAN.md, about 30 KB: goal, scope, done-when, verify, decide-by,
   decisions, phases and steps, inbox.
-- STATUS.md, 40 lines, overwritten: branch and sha, phase and step,
-  State (halted, awaiting-approval, mid-step), what got done, the next
-  step, questions still unanswered.
+- STATUS.md, 40 lines, overwritten: branch and sha, worktree, phase
+  and step, State (halted, awaiting-approval, mid-step), what got done,
+  the next step, questions still unanswered.
 - LOG.md, 160 characters a line, with Claude's working minutes:
   date | phase.step | [minutes] min | what | result | commit
 - NOTES.md, 60 KB, read by section: task-wide findings, measurements
@@ -19,6 +20,8 @@ A project can override rules in `.claude/workflow.md`.
   findings, research with sources, step decisions, closed plan text.
 - ACTIVE, one line: the task name when the branch does not name the
   task (outside git, or several tasks on dev or main).
+- .pins/, one file per running Claude Code: the task it works on, so
+  /clear and other sessions in the folder never change it.
 
 ## Words
 - task name: the short name of the task folder, usually the branch
