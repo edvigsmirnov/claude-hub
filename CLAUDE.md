@@ -70,6 +70,15 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
   answer is "No, exit".
 - A plugin's `bin/` folder goes after the system folders on the Bash tool `PATH` (Claude Code 2.1.339), so it
   cannot replace a system tool such as `pkill`.
+- Hook facts probed on Claude Code 2.1.347:
+  - `CLAUDE_PID` in a hook is the `claude` process, the same value the Bash tool sees, and it holds through `/clear`
+    and `/compact`; `/clear` starts a new `session_id`, `/compact` keeps it.
+  - After `EnterWorktree`, hook input `cwd` is the worktree; `CLAUDE_PROJECT_DIR` stays the start folder.
+  - `sessionTitle` from SessionStart or UserPromptSubmit sets the session name (tab title and prompt bar), which
+    survives `/clear` and comes back as `session_title` in later hook input. An OSC 2 `terminalSequence` from
+    UserPromptSubmit never shows in the tab.
+  - Tests run from inside a Claude Code session inherit `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID`; tests that read
+    them unset them in setup.
 - Commit messages: one line, `<type>: <subject>`, types `dev`, `feat`, `fix`, `misc`.
 - One commit per plugin (`<item>/plugins/<name>/` and its README lines), one per item's skill changes, one for
   hub-level files (`CLAUDE.md`, `.gitignore`, `tools/`); a README with hunks of several kinds is split by hunk.
