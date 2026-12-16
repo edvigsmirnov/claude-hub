@@ -232,17 +232,30 @@ PIN_TIME = datetime.datetime(2026, 12, 15, 18, 30, tzinfo=datetime.timezone.utc)
 
 
 class PinTest(TaskFolderTest):
-    def write_pin(self, pid, slug="sample"):
-        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
-            return taskview.write_pin(self.tasks, slug, pid, "session-1", self.root, None)
+    def write_pin(self, pid, slug="sample", at=PIN_TIME):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=at):
+            return taskview.take_task(self.tasks, slug, pid, "session-1", self.root, None)
 
     def test_pin_of_running_process_reads_back(self):
         child = start_process(self)
         pin = self.write_pin(child.pid)
         self.assertEqual(taskview.read_live_pins(self.tasks), {child.pid: {
             "slug": "sample", "pid": child.pid, "start": pin["start"], "session_id": "session-1",
-            "checkout": str(self.root), "title_set": None, "time": "2026-12-15T18:30",
+            "checkout": str(self.root), "title_set": None, "time": "2026-12-15T18:30:00",
+            "busy": True, "turn_start": "2026-12-15T18:30:00", "turn_end": None, "transcript": None,
         }})
+
+    def test_take_of_same_task_again_keeps_take_time(self):
+        child = start_process(self)
+        self.write_pin(child.pid)
+        pin = self.write_pin(child.pid, "sample", at=PIN_TIME + datetime.timedelta(minutes=5))
+        self.assertEqual((pin["time"], pin["turn_start"]), ("2026-12-15T18:30:00", "2026-12-15T18:35:00"))
+
+    def test_take_of_other_task_sets_new_take_time(self):
+        child = start_process(self)
+        self.write_pin(child.pid)
+        pin = self.write_pin(child.pid, "other", at=PIN_TIME + datetime.timedelta(minutes=5))
+        self.assertEqual((pin["slug"], pin["time"]), ("other", "2026-12-15T18:35:00"))
 
     def test_pin_of_ended_process_is_deleted_on_read(self):
         child = start_process(self)
@@ -295,10 +308,19 @@ class SessionTaskTest(TaskFolderTest):
         self.pinned_folder = write_task(self.tasks, "pinned")
         self.requested_folder = write_task(self.tasks, "requested")
         self.session = start_process(self)
+        self.now = PIN_TIME
+        clock = unittest.mock.patch.object(taskview, "get_utc_now", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
 
-    def pin(self, process, slug):
-        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
-            return taskview.write_pin(self.tasks, slug, process.pid, "session-1", self.root, None)
+    def pin(self, process, slug, **changes):
+        """Pin `process` to `slug` as a take at the current test time does, then apply `changes` to the pin."""
+        pin = taskview.take_task(self.tasks, slug, process.pid, "session-1", self.root, None)
+        self.assertIsNotNone(pin, f"process {process.pid} does not run")
+        return taskview.write_pin(self.tasks, {**pin, **changes}) if changes else pin
+
+    def advance(self, **delta):
+        self.now += datetime.timedelta(**delta)
 
     def act_as(self, process):
         os.environ["CLAUDE_PID"] = str(process.pid)
@@ -342,6 +364,40 @@ class ResolveTest(SessionTaskTest):
         session_pin = self.pin(self.session, "feature-x")
         self.assertEqual(taskview.resolve_task(self.root), (self.branch_folder, "branch", [session_pin]))
 
+    def test_other_session_waiting_for_prompt_is_no_holder(self):
+        other = start_process(self)
+        self.pin(other, "feature-x", busy=False, turn_end="2026-12-15T18:30:00")
+        self.act_as(self.session)
+        self.assertEqual(taskview.resolve_task(self.root), (self.branch_folder, "branch", []))
+
+    def test_pin_without_busy_mark_is_no_holder(self):
+        other = start_process(self)
+        taskview.write_pin(self.tasks, {"slug": "feature-x", "pid": other.pid, "session_id": "session-1",
+                                        "checkout": str(self.root), "title_set": None, "time": "2026-12-15T18:30"})
+        self.act_as(self.session)
+        self.assertEqual(taskview.resolve_task(self.root), (self.branch_folder, "branch", []))
+
+    def test_busy_pin_without_activity_holds_until_idle_limit(self):
+        other = start_process(self)
+        other_pin = self.pin(other, "feature-x")
+        self.act_as(self.session)
+        cases = ((datetime.timedelta(minutes=14, seconds=59), [other_pin]), (datetime.timedelta(minutes=15), []))
+        for elapsed, expected_holders in cases:
+            with self.subTest(elapsed):
+                self.now = PIN_TIME + elapsed
+                self.assertEqual(taskview.resolve_task(self.root).holders, expected_holders)
+
+    def test_transcript_written_during_turn_keeps_busy_pin_holding(self):
+        transcript = self.root / "transcript.jsonl"
+        transcript.write_text("{}\n")
+        written = (PIN_TIME + datetime.timedelta(minutes=10)).timestamp()
+        os.utime(transcript, (written, written))
+        other = start_process(self)
+        other_pin = self.pin(other, "feature-x", transcript=str(transcript))
+        self.act_as(self.session)
+        self.now = PIN_TIME + datetime.timedelta(minutes=20)
+        self.assertEqual(taskview.resolve_task(self.root).holders, [other_pin])
+
     def test_resume_with_task_argument_prints_that_task(self):
         code, out, _ = run_main("resume", "--dir", str(self.root), "--task", "requested")
         self.assertEqual(code, 0)
@@ -350,6 +406,23 @@ class ResolveTest(SessionTaskTest):
     def test_resume_with_unknown_task_argument_exits_with_message(self):
         code, out, _ = run_main("resume", "--dir", str(self.root), "--task", "missing")
         self.assertEqual((code, out), (f"No task `missing` under {self.tasks}", ""))
+
+    def test_resume_pins_session_to_resolved_task_as_busy_with_its_transcript(self):
+        claude_dir = self.root / "claude-config"
+        transcript = claude_dir / "projects" / "-project" / "session-5.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text("{}\n")
+        os.environ.update(CLAUDE_CONFIG_DIR=str(claude_dir), CLAUDE_CODE_SESSION_ID="session-5")
+        self.act_as(self.session)
+        run_main("resume", "--dir", str(self.root))
+        pin = taskview.read_live_pins(self.tasks)[self.session.pid]
+        self.assertEqual((pin["slug"], pin["busy"], pin["session_id"], pin["transcript"]),
+                         ("feature-x", True, "session-5", str(transcript)))
+        self.assertEqual(taskview.resolve_task(self.root).source, "pin")
+
+    def test_resume_without_claude_pid_writes_no_pin(self):
+        code, _, _ = run_main("resume", "--dir", str(self.root))
+        self.assertEqual((code, taskview.read_live_pins(self.tasks)), (0, {}))
 
     def test_resume_of_held_task_prints_holder_line(self):
         other = start_process(self)
@@ -367,8 +440,7 @@ STATUS_BLOCK = "Status from .claude/tasks/{0}/STATUS.md:\n# Status\n\nUpdated: 2
 
 class SwitchTest(SessionTaskTest):
     def switch(self, slug):
-        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
-            return run_main("switch", "--dir", str(self.root), slug)
+        return run_main("switch", "--dir", str(self.root), slug)
 
     def test_switch_pins_session_and_later_commands_resolve_that_task(self):
         self.act_as(self.session)
@@ -387,8 +459,7 @@ class SwitchTest(SessionTaskTest):
                          f"Held by: pid {other.pid}, session session-1, checkout {self.root}, since 2026-12-15T18:30 UTC")
 
     def test_switch_keeps_title_set_of_earlier_pin(self):
-        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
-            taskview.write_pin(self.tasks, "pinned", self.session.pid, "session-1", self.root, "pinned")
+        self.pin(self.session, "pinned", title_set="pinned")
         self.act_as(self.session)
         self.switch("requested")
         pin = taskview.read_live_pins(self.tasks)[self.session.pid]
@@ -452,6 +523,21 @@ class PickTest(SessionTaskTest):
         _, out, _ = run_main("list", "--pick", "--dir", str(self.root))
         self.assertIn(f"- pinned | phase 3 of 5 | held by pid {other.pid}\n", out)
 
+    def test_pick_names_this_session_before_other_session_waiting_for_prompt(self):
+        other = start_process(self)
+        self.pin(other, "pinned", busy=False, turn_end="2026-12-15T18:40:00")
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+        _, out, _ = run_main("list", "--pick", "--dir", str(self.root))
+        self.assertIn("- pinned | phase 3 of 5 | this session\n", out)
+
+    def test_pick_names_other_session_waiting_for_prompt_as_idle_since_its_turn_end(self):
+        other = start_process(self)
+        self.pin(other, "pinned", busy=False, turn_end="2026-12-15T18:40:00")
+        self.act_as(self.session)
+        _, out, _ = run_main("list", "--pick", "--dir", str(self.root))
+        self.assertIn(f"- pinned | phase 3 of 5 | idle: pid {other.pid} since 2026-12-15T18:40\n", out)
+
     def test_pick_without_tasks_says_so(self):
         empty = self.root / "empty"
         empty.mkdir()
@@ -462,8 +548,7 @@ class PickTest(SessionTaskTest):
 class HookTest(SessionTaskTest):
     def run_hook(self, event, **fields):
         hook_input = {"session_id": "session-9", "cwd": str(self.root), **fields}
-        with unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(hook_input))), \
-                unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
+        with unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(hook_input))):
             code, out, err = run_main("hook", event)
         self.assertEqual((code, err), (0, ""))
         return json.loads(out)["hookSpecificOutput"] if out else None
@@ -471,26 +556,30 @@ class HookTest(SessionTaskTest):
     def own_pin(self):
         return taskview.read_live_pins(self.tasks).get(self.session.pid)
 
-    def test_startup_pins_branch_task_sets_title_and_injects_status(self):
+    def test_start_of_unpinned_session_injects_status_without_pin_or_title(self):
         self.act_as(self.session)
-        output = self.run_hook("session-start", source="startup")
-        self.assertEqual(output, {"hookEventName": "SessionStart", "sessionTitle": "feature-x",
-                                  "additionalContext": "Active task `feature-x`. " + STATUS_BLOCK.format("feature-x").rstrip("\n")})
-        pin = self.own_pin()
-        self.assertEqual((pin["slug"], pin["title_set"], pin["session_id"], pin["checkout"]),
-                         ("feature-x", "feature-x", "session-9", str(self.root)))
+        for source in ("startup", "resume"):
+            with self.subTest(source):
+                output = self.run_hook("session-start", source=source)
+                self.assertEqual(output, {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": "Active task `feature-x`. " + STATUS_BLOCK.format("feature-x").rstrip("\n"),
+                })
+                self.assertIsNone(self.own_pin())
 
-    def test_resume_keeps_name_user_chose_and_pins_without_title(self):
+    def test_resume_of_pinned_session_keeps_name_user_chose(self):
+        self.pin(self.session, "pinned")
         self.act_as(self.session)
         output = self.run_hook("session-start", source="resume", session_title="my review")
         self.assertNotIn("sessionTitle", output)
-        self.assertEqual(self.own_pin()["title_set"], None)
+        self.assertEqual((self.own_pin()["title_set"], self.own_pin()["session_id"]), (None, "session-9"))
 
-    def test_resume_of_session_named_after_task_records_title(self):
+    def test_resume_of_pinned_session_named_after_task_records_title(self):
+        self.pin(self.session, "pinned")
         self.act_as(self.session)
-        output = self.run_hook("session-start", source="resume", session_title="feature-x")
-        self.assertEqual(output["sessionTitle"], "feature-x")
-        self.assertEqual(self.own_pin()["title_set"], "feature-x")
+        output = self.run_hook("session-start", source="resume", session_title="pinned")
+        self.assertEqual(output["sessionTitle"], "pinned")
+        self.assertEqual(self.own_pin()["title_set"], "pinned")
 
     def test_clear_neither_pins_nor_sets_title(self):
         self.act_as(self.session)
@@ -531,8 +620,7 @@ class HookTest(SessionTaskTest):
         self.assertIsNone(self.run_hook("session-start", source="startup"))
 
     def test_prompt_after_switch_sets_title_once(self):
-        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
-            taskview.write_pin(self.tasks, "pinned", self.session.pid, "session-1", self.root, "feature-x")
+        self.pin(self.session, "pinned", title_set="feature-x")
         self.act_as(self.session)
         output = self.run_hook("prompt", session_title="feature-x")
         self.assertEqual(output, {"hookEventName": "UserPromptSubmit", "sessionTitle": "pinned"})
@@ -540,11 +628,53 @@ class HookTest(SessionTaskTest):
         self.assertIsNone(self.run_hook("prompt", session_title="pinned"))
 
     def test_prompt_after_switch_keeps_name_user_chose(self):
-        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME):
-            taskview.write_pin(self.tasks, "pinned", self.session.pid, "session-1", self.root, "feature-x")
+        self.pin(self.session, "pinned", title_set="feature-x")
         self.act_as(self.session)
         self.assertIsNone(self.run_hook("prompt", session_title="my review"))
         self.assertEqual(self.own_pin()["title_set"], "feature-x")
+
+    def test_stop_marks_own_pin_idle_at_turn_end(self):
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+        self.advance(minutes=3)
+        self.assertIsNone(self.run_hook("stop"))
+        pin = self.own_pin()
+        self.assertEqual((pin["busy"], pin["turn_end"]), (False, "2026-12-15T18:33:00"))
+
+    def test_stop_of_unpinned_session_writes_no_pin(self):
+        self.act_as(self.session)
+        self.assertIsNone(self.run_hook("stop"))
+        self.assertEqual(taskview.read_live_pins(self.tasks), {})
+
+    def test_prompt_marks_own_pin_busy_with_hook_session_and_transcript(self):
+        self.pin(self.session, "pinned", title_set="pinned", busy=False, turn_end="2026-12-15T18:30:00")
+        self.act_as(self.session)
+        self.advance(minutes=4)
+        self.assertIsNone(self.run_hook("prompt", session_title="pinned", transcript_path="/t/session-9.jsonl"))
+        pin = self.own_pin()
+        self.assertEqual((pin["busy"], pin["turn_start"], pin["session_id"], pin["transcript"]),
+                         (True, "2026-12-15T18:34:00", "session-9", "/t/session-9.jsonl"))
+
+    def test_prompt_names_session_that_took_task_after_last_turn_once(self):
+        self.pin(self.session, "pinned", title_set="pinned", busy=False, turn_end="2026-12-15T18:30:00")
+        self.advance(minutes=2)
+        other = start_process(self)
+        self.pin(other, "pinned")
+        self.act_as(self.session)
+        self.advance(minutes=1)
+        output = self.run_hook("prompt", session_title="pinned")
+        self.assertEqual(output, {"hookEventName": "UserPromptSubmit", "additionalContext":
+            f"Taken over: pid {other.pid} took task `pinned` at 2026-12-15T18:32 UTC, after this session's last turn."
+            " Run `taskview.py resume --status` before editing."})
+        self.run_hook("stop")
+        self.assertIsNone(self.run_hook("prompt", session_title="pinned"))
+
+    def test_prompt_is_silent_when_other_session_took_task_before_last_turn_ended(self):
+        other = start_process(self)
+        self.pin(other, "pinned")
+        self.pin(self.session, "pinned", title_set="pinned", busy=False, turn_end="2026-12-15T18:31:00")
+        self.act_as(self.session)
+        self.assertIsNone(self.run_hook("prompt", session_title="pinned"))
 
     def test_prompt_without_pin_or_claude_pid_prints_nothing(self):
         self.assertIsNone(self.run_hook("prompt"))
@@ -998,6 +1128,12 @@ class ListTest(TaskFolderTest):
 
 
 class WorktreeListTest(WorktreeTest):
+    def setUp(self):
+        super().setUp()
+        clock = unittest.mock.patch.object(taskview, "get_utc_now", return_value=PIN_TIME)
+        clock.start()
+        self.addCleanup(clock.stop)
+
     def list_lines(self):
         store_root = taskview.find_store_root(self.linked)
         return taskview.build_list(store_root, datetime.date(2026, 12, 5))
@@ -1008,7 +1144,7 @@ class WorktreeListTest(WorktreeTest):
         write_task(self.tasks, "plain")
         other = start_process(self)
         elsewhere = self.root / "elsewhere"
-        taskview.write_pin(self.tasks, "pinned", other.pid, "session-1", elsewhere, None)
+        taskview.take_task(self.tasks, "pinned", other.pid, "session-1", elsewhere, None)
         self.assertEqual(self.list_lines(), [
             f"Tasks in {self.tasks}",
             f"- feature-x | free | worktree {self.linked} | updated 2026-12-04 10:00 | phase 3 of 5",
@@ -1021,7 +1157,7 @@ class WorktreeListTest(WorktreeTest):
         status = (folder / "STATUS.md").read_text().replace("Phase:", f"Worktree: {self.main}\nPhase:")
         (folder / "STATUS.md").write_text(status)
         session = start_process(self)
-        taskview.write_pin(self.tasks, "feature-x", session.pid, "session-1", self.root / "elsewhere", None)
+        taskview.take_task(self.tasks, "feature-x", session.pid, "session-1", self.root / "elsewhere", None)
         self.assertEqual(self.list_lines()[1],
                          f"- feature-x | held by pid {session.pid} | worktree {self.main} | updated 2026-12-04 10:00 | phase 3 of 5")
 

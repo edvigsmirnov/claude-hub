@@ -20,8 +20,9 @@ A project can override rules in `.claude/workflow.md`.
   findings, research with sources, step decisions, closed plan text.
 - ACTIVE, one line: the task name when the branch does not name the
   task (outside git, or several tasks on dev or main).
-- .pins/, one file per running Claude Code: the task it works on, so
-  /clear and other sessions in the folder never change it.
+- .pins/, one file per Claude Code that took a task: the task it works
+  on, so /clear and other sessions in the folder never change it, and
+  whether it runs a turn; a session waiting for a prompt holds nothing.
 
 ## Words
 - task name: the short name of the task folder, usually the branch

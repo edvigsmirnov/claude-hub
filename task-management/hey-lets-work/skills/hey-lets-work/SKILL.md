@@ -44,20 +44,26 @@ every linked worktree of the repository reads and writes the same store, whateve
 | `checks.jsonl` | one line per run of a slow check: time, result, commit, scope and a content key per scope file | written and read only through `taskview.py check` |
 
 Beside the task folders, `.claude/tasks/.pins/<pid>.json` pins a running Claude Code process to its task: the task,
-the checkout it works in and the tab title the hook set. The hook, `switch` and `start` write it; a pin whose process
-has ended is deleted by the next read. Never edit pins by hand.
+the checkout it works in, the tab title the hook set and whether the session runs a turn. A session is pinned when it
+takes a task (`switch`, `start`, and `resume` in § Continue), never by starting in a folder. The prompt hook marks the
+pin busy and the Stop hook idle; a busy pin whose turn start and transcript have not changed for 15 minutes counts as
+idle. Only another session's busy pin holds the task (`Held by:`); a session that waits for a prompt holds nothing,
+which matters in the desktop app, where every chat keeps its process running. When a session gets a prompt after
+another took its task, the prompt hook adds a `Taken over:` line: name it in one line and run
+`taskview.py resume --status` before editing. A pin whose process has ended is deleted by the next read. Never edit
+pins by hand.
 
 Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `Worktree:`, `State:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
 
 **Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repository (or with `--dir`); it resolves the task folder like the hook (§ Slug), or takes it from `--task <slug>`.
 
-- `resume [--status]`: plan header, Verify, Decide by, Decisions (first lines only when over 3k characters), the current phase in full with the other phases as one line each, inbox, last log lines, and the notes index of the current phase.
+- `resume [--status]`: pins this Claude Code process to the task, then prints the plan header, Verify, Decide by, Decisions (first lines only when over 3k characters), the current phase in full with the other phases as one line each, inbox, last log lines, and the notes index of the current phase.
 - `section <file> <heading text>`: each section of a task file whose heading contains the text, to the section end. `section <file> --outline` lists headings with line and size.
 - `status`: the `STATUS.md` block the SessionStart hook injects.
 - `state`: `state: none | halted | awaiting-approval | mid-step | all-done` and `stale: yes | no` (a task file changed after the last save, or this session edited, ran a command or started a subagent after it; without the session transcript, any repository file changed after it).
-- `switch <slug>`: pins this Claude Code process to the task, prints a `Held by:` line per other live session on it, then its `STATUS.md` block. Needs `CLAUDE_PID`, so it runs only through the Bash tool.
-- `list [--pick]`: every task of the repository with its holder, worktree, updated time and phase, and a `! move:` line for a task folder left in a linked worktree; `--pick` prints the 4 most recently saved open tasks as `- <slug> | phase <phase> | <holder>`.
-- `hook session-start | prompt`: the plugin's hooks; they read the hook input on stdin.
+- `switch <slug>`: pins this Claude Code process to the task, prints a `Held by:` line per other session that runs a turn on it, then its `STATUS.md` block. Needs `CLAUDE_PID`, so it runs only through the Bash tool.
+- `list [--pick]`: every task of the repository with its holder, worktree, updated time and phase, and a `! move:` line for a task folder left in a linked worktree; `--pick` prints the 4 most recently saved open tasks as `- <slug> | phase <phase> | <holder>`. The holder is `held by pid <pid>` (another session runs a turn on it), `this session`, `idle: pid <pid> since <time>` (another session pinned to it waits for a prompt) or `free`.
+- `hook session-start | prompt | stop`: the plugin's hooks (`stop` serves Stop and StopFailure); they read the hook input on stdin.
 - `split <map.json> [--source <file>] [--write]`: moves line ranges of `NOTES.md` (or the source) into `notes/<id>.md` files, losing no line; the original stays in `scratch/`.
 - `minutes`: Claude's working time in this session since the last `LOG.md` change, read from the session transcript: tool runs count, waits for the user and background runs do not. Prints `? min` when the transcript is not found.
 - `check record "<check>" "<result>" <scope paths>`: appends a run to `checks.jsonl`. `check list [<check>]`: the newest run of each check and either `unchanged` or `changed: <files>` since it; task folders and git-ignored files are never in a scope.

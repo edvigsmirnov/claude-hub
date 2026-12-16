@@ -12,7 +12,7 @@ status                     STATUS block of the session start hook
 state                      task state and staleness for the menu
 list [--pick]              /hey-lets-work list; --pick: the picker's 4
 switch TASK                this Claude Code session works on TASK
-hook session-start|prompt  the plugin's hooks; hook input on stdin
+hook EVENT                 session-start, prompt or stop: plugin hooks
 split MAP [--write]        move line ranges into notes files
 minutes                    Claude working time since the last LOG.md line
 ```

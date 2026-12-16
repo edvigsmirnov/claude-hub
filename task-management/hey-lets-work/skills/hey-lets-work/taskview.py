@@ -3,8 +3,8 @@
 
 Commands: resume, section, status, state, list, switch, split, minutes, check, hook. Tasks live in the main
 worktree's .claude/tasks, which every worktree of the repository shares. The task folder is the first that exists of:
-the --task slug, the slug this Claude Code process was pinned to by `switch` or the SessionStart hook, the
-folder named after the branch, then the slug named in .claude/tasks/ACTIVE.
+the --task slug, the slug this Claude Code process was pinned to by `switch` or `resume`, the folder named after
+the branch, then the slug named in .claude/tasks/ACTIVE.
 """
 import argparse
 import datetime
@@ -48,6 +48,7 @@ CHECKS_FILE = "checks.jsonl"
 CHECK_FIELDS = ("time", "check", "result", "head", "scope", "files")
 CHANGED_FILES_SHOWN = 8
 PINS = ".pins"
+IDLE_AFTER_MINUTES = 15
 PROC = Path("/proc")
 PROC_START_FIELD = 22
 PICK_TASKS = 4
@@ -112,8 +113,8 @@ def list_worktrees(directory):
 
 
 class Resolution(NamedTuple):
-    """The task a command works on: its folder (None when no rule matched), the rule that matched, and the live
-    pins of other sessions on the same task."""
+    """The task a command works on: its folder (None when no rule matched), the rule that matched, and the pins of
+    other sessions that run a turn on the same task."""
     folder: Path | None
     source: str | None
     holders: list
@@ -163,13 +164,52 @@ def resolve_task(directory, requested=None):
     if folder is None:
         return Resolution(None, None, [])
     own_pid = get_session_pid()
-    holders = [pin for pid, pin in pins.items() if pid != own_pid and pin["slug"] == folder.name]
+    now = get_utc_now()
+    holders = [pin for pid, pin in pins.items()
+               if pid != own_pid and pin["slug"] == folder.name and is_pin_busy(pin, now)]
     return Resolution(folder, source, holders)
 
 
 def describe_holder(pin):
     who = pin.get("title_set") or f"session {pin.get('session_id') or '?'}"
-    return f"Held by: pid {pin['pid']}, {who}, checkout {pin.get('checkout') or '?'}, since {pin.get('time')} UTC"
+    return (f"Held by: pid {pin['pid']}, {who}, checkout {pin.get('checkout') or '?'},"
+            f" since {format_pin_minute(pin.get('time'))} UTC")
+
+
+def format_utc(moment):
+    return f"{moment:%Y-%m-%dT%H:%M:%S}"
+
+
+def parse_pin_time(text):
+    """Return a pin time field as an aware UTC datetime, or None when it is missing or unreadable."""
+    try:
+        return datetime.datetime.fromisoformat(text).replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def format_pin_minute(text):
+    return text[:16] if text else "?"
+
+
+def read_transcript_time(pin):
+    try:
+        modified = Path(pin["transcript"]).stat().st_mtime
+    except (KeyError, TypeError, OSError):
+        return None
+    return datetime.datetime.fromtimestamp(modified, datetime.timezone.utc)
+
+
+def is_pin_busy(pin, now):
+    """Return whether the pinned session runs a turn: a prompt or a take marked it busy and no Stop hook ended the
+    turn since. A Stop hook that never came (an interrupted turn, a session started before the hook existed) ends
+    the turn once neither the turn start nor the transcript changed for IDLE_AFTER_MINUTES."""
+    if not pin.get("busy"):
+        return False
+    times = [moment for moment in (parse_pin_time(pin.get("turn_start")), read_transcript_time(pin)) if moment]
+    if not times:
+        return False
+    return now - max(times) < datetime.timedelta(minutes=IDLE_AFTER_MINUTES)
 
 
 def read_active(path):
@@ -201,29 +241,56 @@ def is_pin_live(pin):
     return read_process_start(pin["pid"]) == pin["start"]
 
 
-def write_pin(tasks, slug, pid, session_id, checkout, title_set):
-    """Pin the Claude Code process `pid` to the task `slug`; return the pin, or None when the process does not run.
+def write_pin(tasks, pin):
+    """Write the pin of the Claude Code process `pin["pid"]` with that process's start time; return the written pin,
+    or None when the process does not run.
 
     Each process writes only its own file, through a rename, so concurrent sessions need no lock.
     """
+    pid = pin["pid"]
     start = read_process_start(pid)
     if start is None:
         return None
-    pin = {
-        "slug": slug,
-        "pid": pid,
-        "start": start,
-        "session_id": session_id,
-        "checkout": str(checkout),
-        "title_set": title_set,
-        "time": f"{get_utc_now():%Y-%m-%dT%H:%M}",
-    }
+    pin = {**pin, "start": start}
     folder = tasks / PINS
     folder.mkdir(parents=True, exist_ok=True)
     partial = folder / f"{pid}.json.tmp"
     partial.write_text(json.dumps(pin) + "\n", encoding="utf-8")
     os.replace(partial, folder / f"{pid}.json")
     return pin
+
+
+def take_task(tasks, slug, pid, session_id, checkout, transcript):
+    """Pin the Claude Code process `pid` to the task `slug` as busy, since taking a task happens inside a turn.
+
+    Return the pin, or None when the process does not run. The session title the hooks set is kept; a pin already
+    on `slug` also keeps its take time.
+    """
+    own_pin = read_live_pins(tasks).get(pid) or {}
+    now = format_utc(get_utc_now())
+    taken = own_pin.get("time") if own_pin.get("slug") == slug else None
+    return write_pin(tasks, {
+        "slug": slug,
+        "pid": pid,
+        "session_id": session_id,
+        "checkout": str(checkout),
+        "title_set": own_pin.get("title_set"),
+        "time": taken or now,
+        "busy": True,
+        "turn_start": now,
+        "turn_end": own_pin.get("turn_end"),
+        "transcript": str(transcript) if transcript else None,
+    })
+
+
+def take_resolved_task(directory, folder):
+    """Pin this Claude Code session to the task in `folder`; return the pin, or None outside Claude Code."""
+    pid = get_session_pid()
+    if pid is None:
+        return None
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    transcript = find_transcript(session_id, get_claude_dir())
+    return take_task(folder.parent, folder.name, pid, session_id, find_root(directory), transcript)
 
 
 def read_live_pins(tasks):
@@ -764,12 +831,24 @@ def list_task_folders(tasks):
 
 
 def describe_holder_column(slug, pins, own_pid):
-    """Name another session that holds the task first, since that is what a user picking a task must see."""
-    pids = sorted(pid for pid, pin in pins.items() if pin["slug"] == slug)
-    other_pids = [pid for pid in pids if pid != own_pid]
-    if other_pids:
-        return "held by " + ", ".join(f"pid {pid}" for pid in other_pids)
-    return "this session" if pids else "free"
+    """Name another session that runs a turn on the task first, since that is what a user picking a task must see;
+    then this session; then sessions pinned to the task that wait for a prompt."""
+    now = get_utc_now()
+    pins_on_task = sorted((pid, pin) for pid, pin in pins.items() if pin["slug"] == slug)
+    other_pins = [(pid, pin) for pid, pin in pins_on_task if pid != own_pid]
+    busy_pids = [pid for pid, pin in other_pins if is_pin_busy(pin, now)]
+    if busy_pids:
+        return "held by " + ", ".join(f"pid {pid}" for pid in busy_pids)
+    if len(other_pins) < len(pins_on_task):
+        return "this session"
+    if other_pins:
+        return "idle: " + ", ".join(f"pid {pid} since {format_pin_minute(describe_idle_time(pin))}"
+                                    for pid, pin in other_pins)
+    return "free"
+
+
+def describe_idle_time(pin):
+    return pin.get("turn_end") or pin.get("turn_start") or pin.get("time")
 
 
 def get_save_time(folder):
@@ -1052,11 +1131,7 @@ def build_switch(directory, slug):
     if pid is None:
         sys.exit("switch needs CLAUDE_PID: run it through the Bash tool of a Claude Code session")
     resolution = resolve_or_exit(directory, slug)
-    tasks = resolution.folder.parent
-    own_pin = read_live_pins(tasks).get(pid)
-    title_set = own_pin.get("title_set") if own_pin else None
-    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if write_pin(tasks, slug, pid, session_id, find_root(directory), title_set) is None:
+    if take_resolved_task(directory, resolution.folder) is None:
         sys.exit(f"CLAUDE_PID {pid} names no running process")
     return [
         f"Session pid {pid} now works on `{slug}`.",
@@ -1092,22 +1167,24 @@ def may_set_title(session_title, title_set, slug):
 
 
 def build_session_start_hook(hook_input):
+    """Inject the status of the task the session resolves. Only a session already pinned to a task (by `switch` or
+    `resume`, before a `/resume` in the same process) gets the slug as its title: starting a session in a folder
+    does not take its task."""
     directory = get_hook_directory(hook_input)
     resolution = resolve_task(directory)
     if resolution.folder is None:
         return []
     slug = resolution.folder.name
     output = {"hookEventName": "SessionStart"}
-    if hook_input.get("source") in ("startup", "resume"):
-        tasks = resolution.folder.parent
-        pid = get_session_pid()
-        own_pin = read_live_pins(tasks).get(pid)
-        title_set = own_pin.get("title_set") if own_pin else None
+    tasks = resolution.folder.parent
+    own_pin = read_live_pins(tasks).get(get_session_pid())
+    if own_pin and hook_input.get("source") in ("startup", "resume"):
+        title_set = own_pin.get("title_set")
         if may_set_title(hook_input.get("session_title"), title_set, slug):
             output["sessionTitle"] = slug
             title_set = slug
-        if pid is not None:
-            write_pin(tasks, slug, pid, hook_input.get("session_id"), find_root(directory), title_set)
+        write_pin(tasks, {**own_pin, "title_set": title_set,
+                          "session_id": hook_input.get("session_id") or own_pin.get("session_id")})
     context = [
         *(describe_holder(pin) for pin in resolution.holders),
         *describe_checkout(resolution.folder, directory),
@@ -1118,20 +1195,66 @@ def build_session_start_hook(hook_input):
     return [json.dumps({"hookSpecificOutput": output})]
 
 
-def build_prompt_hook(hook_input):
-    """Set the session title to the task slug once after `switch` pinned this session to another task."""
+def read_own_pin(hook_input):
+    """Return the store's task folder and this session's live pin, or (None, None) outside Claude Code or unpinned."""
     pid = get_session_pid()
     if pid is None:
-        return []
+        return None, None
     tasks = find_store_root(get_hook_directory(hook_input)) / TASKS
     own_pin = read_live_pins(tasks).get(pid)
-    if not own_pin or own_pin["slug"] == own_pin.get("title_set"):
+    return (tasks, own_pin) if own_pin else (None, None)
+
+
+def describe_takeovers(own_pin, pins):
+    """Name the sessions that took this session's task after its last turn ended: this session's view of the task
+    files may be out of date."""
+    turn_end = parse_pin_time(own_pin.get("turn_end"))
+    if own_pin.get("busy") or turn_end is None:
         return []
     slug = own_pin["slug"]
-    if not may_set_title(hook_input.get("session_title"), own_pin.get("title_set"), slug):
+    lines = []
+    for pid, pin in sorted(pins.items()):
+        taken = parse_pin_time(pin.get("time"))
+        if pid != own_pin["pid"] and pin["slug"] == slug and taken and taken > turn_end:
+            lines.append(f"Taken over: pid {pid} took task `{slug}` at {format_pin_minute(pin['time'])} UTC, after"
+                         " this session's last turn. Run `taskview.py resume --status` before editing.")
+    return lines
+
+
+def build_prompt_hook(hook_input):
+    """Mark this session's pin busy for the turn the prompt starts. Name sessions that took the task while this one
+    waited, and set the session title to the task slug once after the session was pinned to it."""
+    tasks, own_pin = read_own_pin(hook_input)
+    if own_pin is None:
         return []
-    write_pin(tasks, slug, pid, own_pin.get("session_id"), own_pin.get("checkout"), slug)
-    return [json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": slug}})]
+    slug = own_pin["slug"]
+    output = {"hookEventName": "UserPromptSubmit"}
+    title_set = own_pin.get("title_set")
+    if slug != title_set and may_set_title(hook_input.get("session_title"), title_set, slug):
+        output["sessionTitle"] = slug
+        title_set = slug
+    takeovers = describe_takeovers(own_pin, read_live_pins(tasks))
+    if takeovers:
+        output["additionalContext"] = "\n".join(takeovers)
+    write_pin(tasks, {
+        **own_pin,
+        "title_set": title_set,
+        "busy": True,
+        "turn_start": format_utc(get_utc_now()),
+        "session_id": hook_input.get("session_id") or own_pin.get("session_id"),
+        "transcript": hook_input.get("transcript_path") or own_pin.get("transcript"),
+    })
+    if len(output) == 1:
+        return []
+    return [json.dumps({"hookSpecificOutput": output})]
+
+
+def build_stop_hook(hook_input):
+    """Mark this session's pin idle: its turn ended and it waits for a prompt, so it holds the task for no one."""
+    tasks, own_pin = read_own_pin(hook_input)
+    if own_pin is not None:
+        write_pin(tasks, {**own_pin, "busy": False, "turn_end": format_utc(get_utc_now())})
+    return []
 
 
 def resolve_or_exit(directory, requested):
@@ -1165,7 +1288,8 @@ def main(argv=None):
     switch = commands.add_parser("switch", parents=[common], help="pin this Claude Code session to a task")
     switch.add_argument("slug", help="task folder name under .claude/tasks")
     hook = commands.add_parser("hook", help="Claude Code hook: reads the hook input JSON on stdin")
-    hook.add_argument("event", choices=("session-start", "prompt"), help="SessionStart or UserPromptSubmit")
+    hook.add_argument("event", choices=("session-start", "prompt", "stop"),
+                      help="SessionStart, UserPromptSubmit, or Stop and StopFailure")
     split = commands.add_parser("split", parents=[common], help="split a notes file into notes/<id>.md by line ranges")
     split.add_argument("map", type=Path, help="JSON list of [first line, last line, target], 1-based and inclusive")
     split.add_argument("--source", default="NOTES.md", help="file to split, relative to the task folder")
@@ -1184,7 +1308,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "hook":
         hook_input = read_hook_input(sys.stdin)
-        builders = {"session-start": build_session_start_hook, "prompt": build_prompt_hook}
+        builders = {"session-start": build_session_start_hook, "prompt": build_prompt_hook, "stop": build_stop_hook}
         out = builders[args.event](hook_input)
         if out:
             print("\n".join(out))
@@ -1204,6 +1328,7 @@ def main(argv=None):
         out = build_switch(directory, args.slug)
     elif args.command == "resume":
         resolution = resolve_or_exit(directory, args.task)
+        take_resolved_task(directory, resolution.folder)
         out = build_resume(resolution.folder, resolution.holders, directory, args.status)
     elif args.command == "split":
         folder = resolve_or_exit(directory, args.task).folder
