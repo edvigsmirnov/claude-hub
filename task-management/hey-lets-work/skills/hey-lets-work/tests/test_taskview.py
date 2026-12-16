@@ -120,7 +120,7 @@ class TaskFolderTest(unittest.TestCase):
         environment = unittest.mock.patch.dict(os.environ)
         environment.start()
         self.addCleanup(environment.stop)
-        for name in ("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"):
+        for name in ("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"):
             os.environ.pop(name, None)
 
     def tearDown(self):
@@ -402,6 +402,19 @@ class ResolveTest(SessionTaskTest):
         code, out, _ = run_main("resume", "--dir", str(self.root), "--task", "requested")
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith(f"Task: {self.requested_folder}\nGit: "), out)
+
+    def test_resume_in_desktop_app_asks_to_name_session_after_task(self):
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "claude-desktop"
+        _, out, _ = run_main("resume", "--dir", str(self.root), "--task", "requested")
+        self.assertEqual(out.splitlines()[2], (
+            "Session name: do this first. Run mcp__ccd_session_mgmt__get_session with `self`; when its label marks"
+            " the title as auto-generated and the title is not `requested`, run"
+            " mcp__ccd_session_mgmt__set_session_title with `self` and `requested`."))
+
+    def test_resume_outside_desktop_app_prints_no_session_name_line(self):
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+        _, out, _ = run_main("resume", "--dir", str(self.root), "--task", "requested")
+        self.assertEqual([line for line in out.splitlines() if line.startswith("Session name:")], [])
 
     def test_resume_with_unknown_task_argument_exits_with_message(self):
         code, out, _ = run_main("resume", "--dir", str(self.root), "--task", "missing")

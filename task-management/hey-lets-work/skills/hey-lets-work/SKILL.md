@@ -159,8 +159,9 @@ A request for a new phase, or for work in an area outside the current task's sco
 ## Continue
 
 1. With a slug (`continue <slug>`), run `actions/switch.md` for it first. Then run `taskview.py resume` (`--status` when the hook did not inject `STATUS.md`). Read more only with `taskview.py section`, and only what the next step needs: first the notes section `STATUS.md` names for it. A `Held by:` line is named in one line; it does not stop the work. When `resume` exits with `No task:` and `taskview.py list --pick` prints open tasks, run `actions/switch.md` without a slug.
-2. Check git branch, sha and working tree against `STATUS.md`. Name any difference. When the `Worktree:` line of `STATUS.md` names another checkout than the session's (the hook then adds a `Checkout:` line), read and edit files and run commands in that checkout, by absolute path, and name it in every report.
-3. If the current phase has no steps, apply the planning gate. Otherwise state the next step in one line and run it within the autonomy in `PLAN.md`.
+2. When `resume` prints a `Session name:` line (in the Claude desktop app), do what it says before anything else, loading the two tools through ToolSearch when they are deferred. It names the session after the task; a title the user set stays. The desktop app sends its generated title as the session name, so the hook's title never replaces it there.
+3. Check git branch, sha and working tree against `STATUS.md`. Name any difference. When the `Worktree:` line of `STATUS.md` names another checkout than the session's (the hook then adds a `Checkout:` line), read and edit files and run commands in that checkout, by absolute path, and name it in every report.
+4. If the current phase has no steps, apply the planning gate. Otherwise state the next step in one line and run it within the autonomy in `PLAN.md`.
 
 ## Step end
 

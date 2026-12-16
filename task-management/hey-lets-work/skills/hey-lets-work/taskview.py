@@ -53,6 +53,7 @@ PROC = Path("/proc")
 PROC_START_FIELD = 22
 PICK_TASKS = 4
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash", "Agent", "Task")
+DESKTOP_ENTRYPOINT = "claude-desktop"
 
 
 def run_git(directory, *args, strip=True):
@@ -174,6 +175,18 @@ def describe_holder(pin):
     who = pin.get("title_set") or f"session {pin.get('session_id') or '?'}"
     return (f"Held by: pid {pin['pid']}, {who}, checkout {pin.get('checkout') or '?'},"
             f" since {format_pin_minute(pin.get('time'))} UTC")
+
+
+def is_desktop_session():
+    return os.environ.get("CLAUDE_CODE_ENTRYPOINT") == DESKTOP_ENTRYPOINT
+
+
+def describe_session_name(slug):
+    """The desktop app sends its generated title to the hooks as the session name, so only the model can replace it,
+    through the app's session tools, which tell a generated title from one the user set."""
+    return (f"Session name: do this first. Run mcp__ccd_session_mgmt__get_session with `self`; when its label marks"
+            f" the title as auto-generated and the title is not `{slug}`, run"
+            f" mcp__ccd_session_mgmt__set_session_title with `self` and `{slug}`.")
 
 
 def format_utc(moment):
@@ -496,8 +509,10 @@ def describe_notes_file(path):
     return f"  notes/{path.name}  {format_size(measure(lines))}  {title}"
 
 
-def build_resume(folder, holders, directory, with_status):
+def build_resume(folder, holders, directory, with_status, in_desktop_app=False):
     out = [f"Task: {folder}", *(describe_holder(pin) for pin in holders), describe_git(directory)]
+    if in_desktop_app:
+        out.append(describe_session_name(folder.name))
     if with_status:
         out += ["", "# STATUS.md", *read_lines(folder / "STATUS.md")[:STATUS_LINES]]
 
@@ -1329,7 +1344,7 @@ def main(argv=None):
     elif args.command == "resume":
         resolution = resolve_or_exit(directory, args.task)
         take_resolved_task(directory, resolution.folder)
-        out = build_resume(resolution.folder, resolution.holders, directory, args.status)
+        out = build_resume(resolution.folder, resolution.holders, directory, args.status, is_desktop_session())
     elif args.command == "split":
         folder = resolve_or_exit(directory, args.task).folder
         out = build_split(folder, args.source, args.map.resolve(), args.write)

@@ -20,7 +20,8 @@ plan's inbox; Claude sorts them in at each step end without breaking off the cur
 Several tasks can run at once in one repository. Every worktree of the repository shares the task folders of the
 main checkout, each Claude Code session keeps the task it was given whatever other sessions do, and
 `/hey-lets-work list` shows which session holds which task in which worktree. A session holds its task only while
-it runs a turn; one that waits for your prompt, such as an older chat in the desktop app, holds nothing.
+it runs a turn; one that waits for your prompt, such as an older chat in the desktop app, holds nothing. In the
+desktop app, Claude names the session after its task when it continues the task, unless you named the session.
 
 The plugin `hey-lets-work-plugin` adds the session's task `STATUS.md` to the context at every session start, clear
 and compaction, names the terminal tab after the task once the session takes it unless you named the session,

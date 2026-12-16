@@ -11,4 +11,4 @@ sessions in the same folder keep their own tasks.
    "Work on it here too" (recommended only when the user named this task) or "Pick another task" (back to step 1).
    Only the user knows whether the other session is still in use.
 4. Run § Continue of `SKILL.md` without a slug: the pin now resolves the task. The hook renames the tab title to the
-   slug at the next prompt, unless the user named the session.
+   slug at the next prompt, and § Continue renames a desktop app session, unless the user named the session.
