@@ -144,6 +144,14 @@ class ColourTest(StatusLineCase):
         line = self.render(self.session(124500, 25), columns=300, colours=True)
         self.assertIn(f"\x1b[{GREEN}m▓▓\x1b[0m\x1b[{GREY}m░░░░\x1b[0m", line)
 
+    def test_bar_fills_nearest_block_and_one_block_for_any_use(self):
+        for percent, bar in ((0, "░░░░░░"), (1, "▓░░░░░"), (8, "▓░░░░░"), (9, "▓░░░░░"), (25, "▓▓░░░░"),
+                             (69, "▓▓▓▓░░"), (91, "▓▓▓▓▓░"), (92, "▓▓▓▓▓▓"), (100, "▓▓▓▓▓▓")):
+            with self.subTest(percent=percent):
+                session = self.session()
+                session["rate_limits"]["seven_day"]["used_percentage"] = percent
+                self.assertIn(f"Week: {bar} {percent}% ", self.render(session, columns=300))
+
     def test_no_color_prints_no_escape_codes(self):
         self.assertNotIn("\x1b", self.render(self.session(), columns=300))
 
@@ -159,14 +167,14 @@ class WidthTest(StatusLineCase):
         line = self.render(self.session(), columns=300)
         self.assertEqual(
             line,
-            f"🌿 {BRANCH} │ Opus 5.5 / high │ Context: 124k / 500k ▓▓░░░░ 25% │ 5h: ▓▓▓░░░ 35% ↻ 2h 30m │ "
-            "Week: ▓▓░░░░ 20% ↻ Fri 12:00 AM │ Session: 3h 4m",
+            f"🌿 {BRANCH} │ Opus 5.5 / high │ Context: 124k / 500k ▓▓░░░░ 25% │ 5h: ▓▓░░░░ 35% ↻ 2h 30m │ "
+            "Week: ▓░░░░░ 20% ↻ Fri 12:00 AM │ Session: 3h 4m",
         )
 
     def test_narrower_terminal_uses_short_labels(self):
         line = self.render(self.session(), columns=180)
         self.assertIn("CTX: 124k / 500k", line)
-        self.assertIn("WK: ▓▓░░░░ 20%", line)
+        self.assertIn("WK: ▓░░░░░ 20%", line)
 
     def test_narrow_terminal_shortens_branch_with_ellipsis(self):
         line = self.render(self.session(), columns=100)

@@ -12,7 +12,7 @@ requires: bash, jq, git
 Claude Code runs `statusline.sh` below the prompt and shows its line:
 
 ```
-🌿 main★ │ Opus 5.5 / high │ Context: 124k / 500k ▓▓░░░░ 25% │ 5h: ▓▓▓░░░ 35% ↻ 2h 15m │ Week: ▓▓▓▓░░ 66% ↻ Sun 03:00 AM │ Session: 1h 4m
+🌿 main★ │ Opus 5.5 / high │ Context: 124k / 500k ▓▓░░░░ 25% │ 5h: ▓▓░░░░ 35% ↻ 2h 15m │ Week: ▓▓▓▓░░ 66% ↻ Sun 03:00 AM │ Session: 1h 4m
 ```
 
 - Branch of the working folder, with `★` for uncommitted or untracked files.

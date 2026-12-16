@@ -4,7 +4,7 @@
 #
 # Dependencies: bash, jq, git
 #
-# Default: 🌿 main★ │ Opus 5.5 / high │ Context: 124k / 500k ▓▓░░░░ 25% │ 5h: ▓▓▓░░░ 35% ↻ 2h 15m │ Week: ▓▓▓▓░░ 66% ↻ Sun 03:00 AM │ Session: 1h 4m
+# Default: 🌿 main★ │ Opus 5.5 / high │ Context: 124k / 500k ▓▓░░░░ 25% │ 5h: ▓▓░░░░ 35% ↻ 2h 15m │ Week: ▓▓▓▓░░ 66% ↻ Sun 03:00 AM │ Session: 1h 4m
 #
 # Bars and percentages are green below 60%, yellow below 90%, red from 90%. The line fits the
 # terminal width that Claude Code passes in COLUMNS. When it is too wide, the labels shorten to CTX
@@ -146,7 +146,9 @@ compact_window_candidates() {
 make_bar() {
     local pct; pct="$(num "$1")"
     [ "$pct" -gt 100 ] && pct=100
-    local filled=$(( (pct + 16) / 17 )); [ $filled -gt 6 ] && filled=6   # 17 = ceil(100/6): round onto 6 blocks
+    # The nearest of 6 blocks, so the bar matches the percentage; any use above 0% shows one block.
+    local filled=$(( (pct * 6 + 50) / 100 ))
+    [ "$pct" -gt 0 ] && [ $filled -eq 0 ] && filled=1
     local empty=$(( 6 - filled ))
     BAR_STR=""
     local i
