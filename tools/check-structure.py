@@ -26,7 +26,8 @@ REQUIRED_HEADINGS = ("## What it does", "## How to use")
 SCOPES = {"user", "project"}
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 FRONTMATTER_KEY = re.compile(r"^([A-Za-z][\w-]*):\s*(.*)$")
-PERSONAL_PATH = re.compile(r"/home/[a-z_][\w.-]*/|/Users/[A-Za-z][\w.-]*/|C:\\Users\\", re.IGNORECASE)
+# A folder right after a host name ("example.edu/home/name/") is part of a web address, not a personal path.
+PERSONAL_PATH = re.compile(r"(?<![\w.-])(?:/home/[a-z_][\w.-]*/|/Users/[A-Za-z][\w.-]*/)|C:\\Users\\", re.IGNORECASE)
 PLUGIN_ROOT_PATH = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\s\"']+)")
 DUPLICATE_MIN_BYTES = 200
 

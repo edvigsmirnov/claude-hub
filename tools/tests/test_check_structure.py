@@ -101,6 +101,10 @@ class CheckStructureTest(unittest.TestCase):
                 replace(self.root, RULE, RULE_PATHS, form)
                 self.assertEqual(check_structure.check(self.root), [])
 
+    def test_home_folder_inside_web_address_passes(self):
+        write(self.root, f"{SKILL}/notes.md", "See <https://www.example.edu/home/someone/page.html>.")
+        self.assertEqual(check_structure.check(self.root), [])
+
     def test_hub_passes(self):
         findings = check_structure.check(TOOLS.parent)
         self.assertEqual(findings, [], [str(finding) for finding in findings])
