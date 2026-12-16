@@ -13,19 +13,11 @@ import re
 import sys
 from pathlib import Path
 
-from review import get_area_coverage, get_coverage, list_group_files, list_problem_paths
+from review import (
+    SECOND_PASS, SECTION_BY_ID, SECTIONS, ReviewError, get_area_coverage, get_coverage, has_legacy_ids,
+    list_group_files, list_problem_paths, load_state,
+)
 
-SECTIONS = [
-    {"id": "task", "letter": "T", "title": "Task fit and edge cases"},
-    {"id": "bugs", "letter": "B", "title": "Bugs and oversights"},
-    {"id": "security", "letter": "X", "title": "Security", "optional": True},
-    {"id": "tests", "letter": "Q", "title": "Tests", "optional": True},
-    {"id": "design", "letter": "D", "title": "Design and architecture"},
-    {"id": "integration", "letter": "I", "title": "Integration and conventions"},
-    {"id": "simplicity", "letter": "S", "title": "Duplication and simplicity"},
-    {"id": "comments", "letter": "C", "title": "Comments"},
-    {"id": "naming", "letter": "N", "title": "Naming"},
-]
 SEVERITIES = {"blocker": "Blocker", "should-fix": "Should fix", "nit": "Minor"}
 VERDICTS = {"ship": "Ready to merge", "fix-first": "Fix before merge", "rework": "Needs rework"}
 PROOF_METHODS = {
@@ -37,8 +29,37 @@ PROOF_METHODS = {
     "mutation": "mutation run",
     "exploit": "exploit run",
 }
+PROOF_EXCEPTIONS = {
+    "missing-requirement": "missing requirement",
+    "shown-text": "shown text",
+    "missing-release": "missing release",
+    "persisted-rename": "persisted rename",
+}
+EXCEPTION_MAX_SEVERITY = {"missing-release": "should-fix", "persisted-rename": "should-fix"}
 ORIGINS = {"change": "From this change", "pre-existing": "Pre-existing"}
 STATUSES = {"open": "Open", "fixed": "Fixed", "skipped": "Skipped"}
+SKIP_KINDS = ("wrong", "declined")
+PROFILE_KINDS = ("feature", "fix", "refactor", "dependency", "configuration")
+PROFILE_STAGES = ("released", "unreleased")
+PROFILE_FIELDS = ("brownfield", "greenfield")
+REVIEW_MODES = ("diff", "mr", "whole")
+# Words of the profile line: the kinds, "emergency", stage, field and the review mode from state.json.
+PROFILE_TEXTS = {
+    "feature": "feature",
+    "fix": "bug fix",
+    "refactor": "refactoring",
+    "dependency": "dependency update",
+    "configuration": "configuration change",
+    "emergency": "emergency",
+    "released": "released code",
+    "unreleased": "unreleased code",
+    "brownfield": "brownfield",
+    "greenfield": "greenfield",
+    "greenfieldPaths": "greenfield in {paths}",
+    "diff": "diff review",
+    "mr": "merge request review",
+    "whole": "whole-project review",
+}
 PAGE_TEXTS = {
     "eyebrow": "Code review",
     "coverage": "read {read} of {total} source and test files",
@@ -80,6 +101,14 @@ PAGE_TEXTS = {
     "nextFix": "Fix: {command} all or {command} {ids}",
     "nextQuestions": "Questions: {count} open, listed above",
     "nothingOpen": "Nothing open",
+    "profile": "Review profile",
+    "followUp": "Follow-up review",
+    "highRisk": "High-risk groups and their second pass",
+    "depthRun": "Ran: {text}",
+    "depthRead": "Only read, not run: {text}",
+    "qualifiedReviewer": "A qualified reviewer is advised.",
+    "skippedWrong": "Skipped as wrong: {reason}",
+    "skippedDeclined": "Skipped: {reason}",
 }
 DEFAULT_LABELS = {
     "page": PAGE_TEXTS,
@@ -87,8 +116,10 @@ DEFAULT_LABELS = {
     "severities": SEVERITIES,
     "verdicts": VERDICTS,
     "proofLabels": PROOF_METHODS,
+    "proofExceptions": PROOF_EXCEPTIONS,
     "origins": ORIGINS,
     "statuses": STATUSES,
+    "profile": PROFILE_TEXTS,
 }
 PLACEHOLDER = re.compile(r"\{([A-Za-z]+)\}")
 LANGUAGE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]+)*$")
@@ -101,8 +132,12 @@ SENTENCE_MAX_WORDS = 25
 SUMMARY_MAX_SENTENCES = 2
 MUTATION_RESULTS = ("caught", "survived")
 TEST_MAP_STATUSES = ("tested", "untested", "no-test-kind")
-SECTION_BY_ID = {section["id"]: section for section in SECTIONS}
 SEVERITY_ORDER = list(SEVERITIES)
+OPTIONAL_IDS = ", ".join(section["id"] for section in SECTIONS if section["optional"])
+# Correctness records depth only when its concurrency model applies, so it may but need not.
+DEPTH_OPTIONAL_IDS = {"correctness"}
+DEPTH_IDS = [section["id"] for section in SECTIONS if section["depth"] or section["id"] in DEPTH_OPTIONAL_IDS]
+LEGACY_HINT = "recorded with old area ids; run `review.py status` to upgrade"
 FIX_COMMAND = "/hey-review-my-code-fix"
 
 
@@ -144,6 +179,11 @@ def check_location(problems, value, where):
         problems.append(f"{where}: '{value}' must be path:line or path:line-line")
 
 
+def is_inside_fixes(patch):
+    parts = Path(patch).parts
+    return not Path(patch).is_absolute() and len(parts) > 1 and parts[0] == "fixes" and ".." not in parts
+
+
 def check_solution(problems, solution, where, base_folder):
     if not isinstance(solution, dict):
         problems.append(f"{where}: must be an object")
@@ -160,11 +200,70 @@ def check_solution(problems, solution, where, base_folder):
     if patch is not None:
         if not has_text(patch):
             problems.append(f"{where}.patch: missing text")
+        elif not is_inside_fixes(patch):
+            problems.append(f"{where}.patch: give a path inside fixes/, relative to the review data")
         elif base_folder is not None and not (base_folder / patch).is_file():
             problems.append(f"{where}.patch: no file {patch} next to the review data")
 
 
-def check_finding(problems, finding, where, section, seen_ids, base_folder):
+def check_proof(problems, proof, where, section):
+    """Checks a finding's proof: groups A and B take a code reference only with their own exception."""
+    if not isinstance(proof, dict):
+        problems.append(f"{where}: must be an object with method, command and output")
+        return
+    method = proof.get("method")
+    exception = proof.get("exception")
+    exceptions = section["codeExceptions"]
+    if method not in PROOF_METHODS:
+        problems.append(f"{where}.method: must be one of {', '.join(PROOF_METHODS)}")
+    elif method == "code" and section["group"] in ("A", "B") and exception is None:
+        allowed = f", except with proof.exception {', '.join(exceptions)}" if exceptions else ""
+        problems.append(f"{where}.method: a {section['id']} finding needs a run proof, not code{allowed}")
+    if exception is not None:
+        if exception not in PROOF_EXCEPTIONS:
+            problems.append(f"{where}.exception: must be one of {', '.join(PROOF_EXCEPTIONS)}")
+        elif method != "code":
+            problems.append(f"{where}.exception: only with method code")
+        elif not exceptions:
+            problems.append(f"{where}.exception: {section['id']} takes no exception")
+        elif exception not in exceptions:
+            problems.append(f"{where}.exception: {section['id']} takes only {', '.join(exceptions)}")
+    require_text(problems, proof.get("command"), f"{where}.command")
+    require_text(problems, proof.get("output"), f"{where}.output")
+
+
+def check_severity_cap(problems, finding, where, section):
+    severity = finding.get("severity")
+    if severity not in SEVERITIES:
+        return
+    proof = finding.get("proof") if isinstance(finding.get("proof"), dict) else {}
+    exception_cap = EXCEPTION_MAX_SEVERITY.get(proof.get("exception"))
+    if SEVERITY_ORDER.index(severity) < SEVERITY_ORDER.index(section["maxSeverity"]):
+        problems.append(f"{where}: at most {section['maxSeverity']} in {section['id']}")
+    elif exception_cap and SEVERITY_ORDER.index(severity) < SEVERITY_ORDER.index(exception_cap):
+        problems.append(f"{where}: at most {exception_cap} with proof.exception {proof['exception']}")
+
+
+def check_skip(problems, finding, where, context):
+    """Requires kind and reason on a skipped finding, so declined and wrong findings can be counted apart."""
+    skip = finding.get("skip")
+    if finding.get("status", "open") != "skipped":
+        if skip is not None:
+            problems.append(f"{where}: only for a skipped finding")
+        return
+    if skip is None:
+        if not context["upgraded"]:
+            problems.append(f"{where}: give kind and reason for a skipped finding")
+        return
+    if not isinstance(skip, dict):
+        problems.append(f"{where}: must be an object of kind and reason")
+        return
+    if skip.get("kind") not in SKIP_KINDS:
+        problems.append(f"{where}.kind: must be {' or '.join(SKIP_KINDS)}")
+    require_text(problems, skip.get("reason"), f"{where}.reason")
+
+
+def check_finding(problems, finding, where, section, seen_ids, base_folder, context):
     if not isinstance(finding, dict):
         problems.append(f"{where}: must be an object")
         return
@@ -183,6 +282,7 @@ def check_finding(problems, finding, where, section, seen_ids, base_folder):
 
     if finding.get("severity") not in SEVERITIES:
         problems.append(f"{where}.severity: must be one of {', '.join(SEVERITIES)}")
+    check_severity_cap(problems, finding, f"{where}.severity", section)
     check_location(problems, finding.get("location"), f"{where}.location")
     also = finding.get("also")
     if also is not None:
@@ -191,22 +291,15 @@ def check_finding(problems, finding, where, section, seen_ids, base_folder):
         else:
             for index, location in enumerate(also):
                 check_location(problems, location, f"{where}.also[{index}]")
-    if finding.get("origin", "change") not in ORIGINS:
+    origin = finding.get("origin", "change")
+    if origin not in ORIGINS:
         problems.append(f"{where}.origin: must be one of {', '.join(sorted(ORIGINS))}")
+    elif origin == "pre-existing" and context["mode"] == "whole":
+        problems.append(f"{where}.origin: a whole review has no pre-existing findings")
     if finding.get("status", "open") not in STATUSES:
         problems.append(f"{where}.status: must be one of {', '.join(sorted(STATUSES))}")
-
-    proof = finding.get("proof")
-    if not isinstance(proof, dict):
-        problems.append(f"{where}.proof: must be an object with method, command and output")
-    else:
-        method = proof.get("method")
-        if method not in PROOF_METHODS:
-            problems.append(f"{where}.proof.method: must be one of {', '.join(PROOF_METHODS)}")
-        elif method == "code" and section["id"] == "bugs":
-            problems.append(f"{where}.proof.method: a bug needs a run proof, not code")
-        require_text(problems, proof.get("command"), f"{where}.proof.command")
-        require_text(problems, proof.get("output"), f"{where}.proof.output")
+    check_skip(problems, finding, f"{where}.skip", context)
+    check_proof(problems, finding.get("proof"), f"{where}.proof", section)
 
     solutions = finding.get("solutions")
     if not isinstance(solutions, list) or not solutions:
@@ -216,7 +309,25 @@ def check_finding(problems, finding, where, section, seen_ids, base_folder):
         check_solution(problems, solution, f"{where}.solutions[{index}]", base_folder)
 
 
-def check_section(problems, section, content, seen_ids, base_folder):
+def check_depth(problems, section, content, where, context):
+    """Checks the stated depth: "run" says what ran or tools proved, the optional "read" what was only read."""
+    depth = content.get("depth")
+    if depth is None:
+        if section["depth"] and not context["upgraded"]:
+            problems.append(f"{where}: record what ran in run and what was only read in read")
+        return
+    if section["id"] not in DEPTH_IDS:
+        problems.append(f"{where}: only {', '.join(DEPTH_IDS)} record depth")
+        return
+    if not isinstance(depth, dict):
+        problems.append(f"{where}: must be an object of run and read")
+        return
+    require_text(problems, depth.get("run"), f"{where}.run")
+    if "read" in depth:
+        require_text(problems, depth["read"], f"{where}.read")
+
+
+def check_section(problems, section, content, seen_ids, base_folder, context):
     where = f"sections.{section['id']}"
     if not isinstance(content, dict):
         problems.append(f"{where}: missing")
@@ -226,8 +337,8 @@ def check_section(problems, section, content, seen_ids, base_folder):
         problems.append(f"{where}.findings: must be a list")
         findings = []
     if content.get("applies", True) is False:
-        if not section.get("optional"):
-            problems.append(f"{where}.applies: only security and tests may be left out")
+        if not section["optional"]:
+            problems.append(f"{where}.applies: only {OPTIONAL_IDS} may be left out")
         require_text(problems, content.get("reason"), f"{where}.reason")
         if findings:
             problems.append(f"{where}.findings: a section that does not apply has no findings")
@@ -235,8 +346,9 @@ def check_section(problems, section, content, seen_ids, base_folder):
     checked = content.get("checked")
     if not isinstance(checked, list) or not any(has_text(item) for item in checked):
         problems.append(f"{where}.checked: list what was checked")
+    check_depth(problems, section, content, f"{where}.depth", context)
     for index, finding in enumerate(findings):
-        check_finding(problems, finding, f"{where}.findings[{index}]", section, seen_ids, base_folder)
+        check_finding(problems, finding, f"{where}.findings[{index}]", section, seen_ids, base_folder, context)
 
 
 def check_judged(problems, group, where):
@@ -258,6 +370,51 @@ def check_judged(problems, group, where):
                                sorted(set(paths) - group_files))
 
 
+def check_group_risk(problems, group, where):
+    """A high-risk group records its second pass: "Ran: ..." or "Not run: <reason>"."""
+    risk = group.get("risk")
+    second_pass = group.get("secondPass")
+    if risk is not None and risk != "high":
+        problems.append(f"{where}.risk: must be high or absent")
+    elif risk == "high" and not (isinstance(second_pass, str) and SECOND_PASS.match(second_pass)):
+        problems.append(f"{where}.secondPass: required for a high-risk group; write 'Ran: ...' or 'Not run: <reason>'")
+    elif risk is None and second_pass is not None:
+        problems.append(f"{where}.secondPass: only for a high-risk group")
+
+
+def check_profile(problems, data):
+    """Checks the review profile; it is required once triage has recorded the areas, except in upgraded reviews."""
+    profile = data.get("profile")
+    if profile is None:
+        if data.get("areas") is not None and not data.get("upgradedTriage"):
+            problems.append("profile: record the review profile once areas are recorded")
+        return
+    if not isinstance(profile, dict):
+        problems.append("profile: must be an object of kinds, emergency, stage and field")
+        return
+    kinds = profile.get("kinds")
+    if not isinstance(kinds, list) or not kinds or not all(kind in PROFILE_KINDS for kind in kinds):
+        problems.append(f"profile.kinds: must be a non-empty list of {', '.join(PROFILE_KINDS)}")
+        kinds = []
+    emergency = profile.get("emergency", False)
+    if not isinstance(emergency, bool):
+        problems.append("profile.emergency: must be true or false")
+    elif emergency and "fix" not in kinds:
+        problems.append("profile.emergency: only with kind fix")
+    if profile.get("stage") not in PROFILE_STAGES:
+        problems.append(f"profile.stage: must be {' or '.join(PROFILE_STAGES)}")
+    field = profile.get("field")
+    if field not in PROFILE_FIELDS:
+        problems.append(f"profile.field: must be {' or '.join(PROFILE_FIELDS)}")
+    paths = profile.get("greenfieldPaths")
+    if paths is None:
+        return
+    if not isinstance(paths, list) or not paths or not all(has_text(path) for path in paths):
+        problems.append("profile.greenfieldPaths: must be a non-empty list of paths")
+    elif field != "brownfield":
+        problems.append("profile.greenfieldPaths: only with field brownfield")
+
+
 def check_triage(problems, data):
     """Checks the optional triage record: groups, areas and areasSkipped."""
     groups = data.get("groups")
@@ -272,6 +429,7 @@ def check_triage(problems, data):
                 if not isinstance(files, list) or not files or not all(has_text(path) for path in files):
                     problems.append(f"groups[{index}].files: must be a non-empty list of paths")
                 check_judged(problems, group, f"groups[{index}].judged")
+                check_group_risk(problems, group, f"groups[{index}]")
 
     excluded = data.get("excluded")
     if excluded is not None and not isinstance(excluded, dict):
@@ -296,7 +454,7 @@ def check_triage(problems, data):
     for area, reason in skipped.items():
         where = f"areasSkipped.{area}"
         if not SECTION_BY_ID.get(area, {}).get("optional"):
-            problems.append(f"{where}: only security and tests may be skipped")
+            problems.append(f"{where}: only {OPTIONAL_IDS} may be skipped")
             continue
         require_text(problems, reason, where)
         if area in (areas or []):
@@ -338,7 +496,8 @@ def check_labels(problems, data):
                     problems.append(f"{where}: placeholders must be {names}")
 
 
-def is_ship_blocker(finding):
+def is_open_blocking_finding(finding):
+    """Returns whether a finding is an open blocker or should-fix that this change brought in."""
     return (
         isinstance(finding, dict)
         and finding.get("severity") in ("blocker", "should-fix")
@@ -347,12 +506,50 @@ def is_ship_blocker(finding):
     )
 
 
+def is_emergency(data):
+    profile = data.get("profile")
+    return isinstance(profile, dict) and profile.get("emergency") is True
+
+
+def is_ship_blocker(finding, section, emergency):
+    """An emergency fix ships with open group C findings; they go to the follow-up review."""
+    return is_open_blocking_finding(finding) and not (emergency and section["group"] == "C")
+
+
+def list_ship_blockers(data, sections):
+    emergency = is_emergency(data)
+    blocking = []
+    for section in SECTIONS:
+        content = sections.get(section["id"])
+        if not isinstance(content, dict):
+            continue
+        for finding in content.get("findings") or []:
+            if is_ship_blocker(finding, section, emergency):
+                blocking.append(finding.get("id", "?"))
+    return blocking
+
+
+def get_follow_up(data):
+    """Returns [{id, title}] of the group C findings an emergency fix leaves to a follow-up review."""
+    if not is_emergency(data):
+        return []
+    sections = data.get("sections") if isinstance(data.get("sections"), dict) else {}
+    follow_up = []
+    for section in SECTIONS:
+        content = sections.get(section["id"])
+        if section["group"] != "C" or not isinstance(content, dict):
+            continue
+        for finding in content.get("findings") or []:
+            if is_open_blocking_finding(finding):
+                follow_up.append({"id": finding.get("id"), "title": finding.get("title")})
+    return follow_up
+
+
 def read_state(base_folder):
-    """Returns the work folder's state.json, or an empty dict without one."""
-    state_path = base_folder / "state.json" if base_folder is not None else None
-    if state_path is None or not state_path.is_file():
+    """Returns the work folder's state.json, or an empty dict without one; raises ReviewError when it is damaged."""
+    if base_folder is None or not (base_folder / "state.json").is_file():
         return {}
-    return json.loads(state_path.read_text(encoding="utf-8"))
+    return load_state(base_folder)
 
 
 def check_mutation(problems, mutation, where):
@@ -459,8 +656,14 @@ def check_tests_section(problems, data, state):
 def validate(data, base_folder=None):
     if not isinstance(data, dict):
         return ["review data must be a JSON object"]
+    if has_legacy_ids(data):
+        return [LEGACY_HINT]
     problems = []
     state = read_state(base_folder)
+    upgraded = data.get("upgradedTriage")
+    if upgraded is not None and upgraded is not True:
+        problems.append("upgradedTriage: must be true or absent")
+    context = {"upgraded": upgraded is True, "mode": state.get("mode")}
     if "files" in state:
         problems.extend(f"triage: {problem}" for problem in get_coverage(state["files"], data)["problems"])
     for key in ("title", "range"):
@@ -485,6 +688,7 @@ def validate(data, base_folder=None):
         for index, question in enumerate(questions):
             check_sentences(problems, question, f"questions[{index}]")
     check_triage(problems, data)
+    check_profile(problems, data)
     check_labels(problems, data)
 
     sections = data.get("sections")
@@ -493,17 +697,13 @@ def validate(data, base_folder=None):
         return problems
     seen_ids = set()
     for section in SECTIONS:
-        check_section(problems, section, sections.get(section["id"]), seen_ids, base_folder)
+        check_section(problems, section, sections.get(section["id"]), seen_ids, base_folder, context)
     for extra in sorted(set(sections) - set(SECTION_BY_ID)):
         problems.append(f"sections.{extra}: unknown section; known: {', '.join(SECTION_BY_ID)}")
     check_tests_section(problems, data, state)
 
     if data.get("verdict") == "ship":
-        blocking = [
-            finding.get("id", "?")
-            for content in sections.values() if isinstance(content, dict)
-            for finding in content.get("findings") or [] if is_ship_blocker(finding)
-        ]
+        blocking = list_ship_blockers(data, sections)
         if blocking:
             problems.append(f"verdict: ship with open blocker or should-fix findings {', '.join(blocking)}")
     return problems
@@ -558,12 +758,15 @@ def get_next_line(open_findings, questions, page_texts=PAGE_TEXTS):
 def get_schema(labels):
     return {
         "sections": [
-            {"id": section["id"], "letter": section["letter"], "title": labels["sections"][section["id"]]}
+            {"id": section["id"], "letter": section["letter"], "title": labels["sections"][section["id"]],
+             "specialist": section["specialist"]}
             for section in SECTIONS
         ],
         "severities": labels["severities"],
         "verdicts": labels["verdicts"],
         "proofLabels": labels["proofLabels"],
+        "proofExceptions": labels["proofExceptions"],
+        "profile": labels["profile"],
         "origins": labels["origins"],
         "statuses": labels["statuses"],
         "page": labels["page"],
@@ -580,6 +783,7 @@ def render_page(data):
     ordered = sort_findings(data)
     ordered["openFindings"] = get_open_findings(ordered)
     ordered["next"] = get_next_line(ordered["openFindings"], ordered.get("questions"), labels["page"])
+    ordered["followUp"] = get_follow_up(ordered)
     values = {
         "LANG": html.escape(data.get("language") or "en"),
         "TITLE": html.escape(data["title"]),
@@ -590,7 +794,13 @@ def render_page(data):
 
 
 def load_data(path):
-    text = path.read_text(encoding="utf-8")
+    """Returns (data, problems); data is None when the file cannot be read as JSON."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None, [f"{path}: no such file"]
+    except UnicodeDecodeError as error:
+        return None, [f"{path}: not UTF-8 ({error})"]
     try:
         return json.loads(text), []
     except json.JSONDecodeError as error:
@@ -615,18 +825,23 @@ def main():
         parser.error("give an output path or --check")
 
     data, problems = load_data(arguments.data)
-    if data is not None:
-        problems = validate(data, arguments.data.resolve().parent)
+    try:
+        if not problems:
+            problems = validate(data, arguments.data.resolve().parent)
+        state = read_state(arguments.data.resolve().parent)
+    except ReviewError as error:
+        problems = [str(error)]
     if problems:
         print("Review data rejected:\n" + "\n".join(problems), file=sys.stderr)
         sys.exit(1)
     if arguments.check:
         print("review data valid")
         return
-    state = read_state(arguments.data.resolve().parent)
     if "files" in state:
         coverage = get_coverage(state["files"], data)
         data["coverage"] = {key: coverage[key] for key in ("read", "total", "excluded")}
+    if state.get("mode") in REVIEW_MODES:
+        data["reviewMode"] = state["mode"]
     if data.get("groups"):
         data["areaCoverage"] = [
             {"area": area, "judged": judged, "total": total} for area, judged, total in get_area_coverage(data)

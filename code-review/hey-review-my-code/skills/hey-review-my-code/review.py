@@ -15,44 +15,142 @@ Commands (run inside the reviewed repo or folder):
   apply ID ... | apply all
   mutate SPEC.json [--timeout SECONDS]
   test-map [--coverage FILE ...]   (lcov or Cobertura XML)
-  new-names [--group N]  (identifiers on added lines that the base tree does not contain; a whole review lists
-                      the names the files likely declare, found by a language-neutral pattern match)
-  comments [--group N]   (comment lines on added lines; a whole review lists every comment line)
+  new-names [--group N] [--nearby]  (declarations on added lines with their kind, marked new word or word in
+                      base, with head uses of functions, types, fields and constants, then renamed names and
+                      files; a whole review lists the declarations of the files. --nearby: the functions holding a
+                      changed line, with their parameters and the names declared inside)
+  comments [--group N] [--all | --nearby | --stale-names]  (comment units on added lines, every one in a whole
+                      review, by category: code, task, doc, inline; directive and license only counted unless
+                      --all. --nearby: unchanged units in and directly above changed functions. --stale-names:
+                      comments that still name removed or renamed names or removed string literals)
   new-imports        (dependency lines the change adds: source and target module, base edge counts both ways,
                       instability of both ends, new module cycles; a whole review lists all dependency lines)
-  removed-names      (identifiers on deleted lines that the head's source and test files no longer contain,
-                      with the docs and data files that still name them)
+  removed-names [--data]  (identifiers on deleted lines that the head's source and test files no longer contain,
+                      with the new name of a renamed one and the docs that still name them; --data: data files too)
+  new-warnings --head FILE [--base FILE] [--filter added|file]  (SARIF or "path:line[:col]: text" and
+                      "path(line,col): text" warnings of the head run that no base run entry matches by path, rule,
+                      message without numbers and line text; kept on added lines or in changed files)
+  copies [--group N] [--renamed]  (added runs of 5+ code lines equal to code elsewhere in the head source and
+                      test files, whitespace and comments ignored; a whole review compares each file of group N)
   co-change [--since DATE]  (history partners of each changed file: at least 5 shared commits and 30 % degree,
                       marked touched or untouched by the change; a whole review lists partners only)
 
 --work DIR before the command picks a work folder; the default is the newest one.
 """
 import argparse
+import base64
+import codecs
 import collections
 import contextlib
+import ctypes
 import datetime
+import difflib
+import functools
 import hashlib
 import json
+import keyword
 import os
 import posixpath
 import re
 import shutil
 import signal
+import string
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.parse
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
-SECTION_ORDER = "TBXQDISCN"
-FINDING_ID = re.compile(r"^([TBXQDISCN])([0-9]+)$")
+# Report sections in report order. group: A behaviour, B quality, C maintainability. optional: may be left out
+# with a reason. depth: an applied section records what ran and what was only read. specialist: a part that only
+# was read calls for a qualified reviewer. codeExceptions: the code-reference proofs a group A or B section accepts.
+# maxSeverity: the highest severity a finding of the section may take.
+SECTIONS = [
+    {"id": "task", "letter": "T", "title": "Task fit", "group": "A", "optional": False, "depth": False,
+     "specialist": False, "codeExceptions": ["missing-requirement"], "maxSeverity": "blocker"},
+    {"id": "correctness", "letter": "B", "title": "Correctness", "group": "A", "optional": False, "depth": False,
+     "specialist": True, "codeExceptions": [], "maxSeverity": "blocker"},
+    {"id": "security", "letter": "X", "title": "Security", "group": "B", "optional": True, "depth": True,
+     "specialist": True, "codeExceptions": [], "maxSeverity": "blocker"},
+    {"id": "performance", "letter": "P", "title": "Performance and resources", "group": "B", "optional": True,
+     "depth": True, "specialist": False, "codeExceptions": ["missing-release"], "maxSeverity": "blocker"},
+    {"id": "compatibility", "letter": "K", "title": "Compatibility", "group": "B", "optional": True, "depth": True,
+     "specialist": False, "codeExceptions": ["persisted-rename"], "maxSeverity": "blocker"},
+    {"id": "ux", "letter": "U", "title": "User experience", "group": "B", "optional": True, "depth": True,
+     "specialist": True, "codeExceptions": ["shown-text"], "maxSeverity": "blocker"},
+    {"id": "design", "letter": "D", "title": "Design and architecture", "group": "C", "optional": False,
+     "depth": True, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"},
+    {"id": "simplicity", "letter": "S", "title": "Reuse and simplicity", "group": "C", "optional": False,
+     "depth": True, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"},
+    {"id": "conventions", "letter": "V", "title": "Conventions and docs", "group": "C", "optional": False,
+     "depth": True, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"},
+    {"id": "tests", "letter": "Q", "title": "Tests", "group": "C", "optional": True, "depth": False,
+     "specialist": False, "codeExceptions": [], "maxSeverity": "should-fix"},
+    {"id": "comments", "letter": "C", "title": "Comments", "group": "C", "optional": False, "depth": False,
+     "specialist": False, "codeExceptions": [], "maxSeverity": "should-fix"},
+    {"id": "naming", "letter": "N", "title": "Naming", "group": "C", "optional": False, "depth": False,
+     "specialist": False, "codeExceptions": [], "maxSeverity": "should-fix"},
+]
+SECTION_BY_ID = {section["id"]: section for section in SECTIONS}
+SECTION_ORDER = "".join(section["letter"] for section in SECTIONS)
+FINDING_ID = re.compile(f"^([{SECTION_ORDER}])([0-9]+)$")
+# Area ids and finding letters of reviews recorded with the nine areas used before the twelve of SECTIONS.
+LEGACY_AREA_IDS = ["task", "bugs", "security", "tests", "design", "integration", "simplicity", "comments", "naming"]
+LEGACY_AREAS = {"bugs": "correctness", "integration": "conventions"}
+LEGACY_LETTERS = {"I": "V"}
+LEGACY_FINDING_ID = re.compile(f"^([{''.join(LEGACY_LETTERS)}])([0-9]+)$")
+ADDED_AREA_REASON = "added after this review's triage"
+SECOND_PASS = re.compile(r"^(Ran|Not run):\s*\S")
 BASE_CANDIDATES = [
     "origin/HEAD", "origin/main", "origin/master", "origin/develop", "origin/dev",
     "main", "master", "develop", "dev",
 ]
+MAINLINE_BRANCHES = {candidate.removeprefix("origin/") for candidate in BASE_CANDIDATES} - {"HEAD"}
+# Variables that choose transport, helpers and config files. Every other GIT_* variable, such as GIT_DIR or
+# GIT_INDEX_FILE set by a git hook, would point the commands at another repository or index.
+KEPT_GIT_VARIABLES = {
+    "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSL_CAINFO", "GIT_SSL_NO_VERIFY", "GIT_ASKPASS",
+    "GIT_TERMINAL_PROMPT", "GIT_HTTP_PROXY_AUTHMETHOD", "GIT_ALLOW_PROTOCOL", "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT", "GIT_CEILING_DIRECTORIES",
+}
+KEPT_GIT_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+# git grep has no plumbing form, so the settings that change its output format are pinned.
+GREP_PINNED = [
+    "-c", "grep.lineNumber=false", "-c", "grep.column=false", "-c", "grep.fullName=false", "-c", "color.grep=never",
+]
+# Control characters and the lone surrogates that stand for bytes that are not UTF-8.
+PATH_CHARACTERS_TO_ESCAPE = re.compile("[\x00-\x1f\x7f\udc80-\udcff]")
+C_ESCAPES = {"\a": "\\a", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\v": "\\v", "\f": "\\f", "\r": "\\r",
+             '"': '\\"', "\\": "\\\\"}
 REVIEW_IDENTITY = ["-c", "user.name=review", "-c", "user.email=review@localhost"]
 SKIPPED_FOLDERS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".idea", ".vs"}
 LARGEST_COUNTED_FILE = 2_000_000
+LARGE_FILE_NOTE = "over 2 MB, not read"
+OVER_SIZE_LABEL = "files over 2 MB"
+BINARY_SAMPLE_BYTES = 8000
+# Pack limits for a long git cat-file --batch run, so its memory stays bounded on large repositories.
+CAT_FILE_LIMITS = [
+    "-c", "core.packedGitWindowSize=64m", "-c", "core.packedGitLimit=512m", "-c", "core.deltaBaseCacheLimit=64m",
+]
+# The bytes of a word: git's word characters (ASCII letters, digits, "_") and every non-ASCII byte, so a UTF-8 name
+# such as "Größe" is one word. Translating with a table turns every other byte into a space.
+WORD_BYTES = (string.ascii_letters + string.digits + "_").encode() + bytes(range(0x80, 0x100))
+NON_WORD_TO_SPACE = bytes(byte if byte in WORD_BYTES else 0x20 for byte in range(256))
+# Names such as PHP "$total" and TypeScript "#count" also hold "$" or "#".
+NON_NAME_TO_SPACE = bytes(byte if byte in WORD_BYTES + b"$#" else 0x20 for byte in range(256))
+PR_SET_PDEATHSIG = 1
+LIBC = ctypes.CDLL(None) if sys.platform.startswith("linux") else None
+REVIEW_PID = os.getpid()
+UTF16_MARKS = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+FILE_KINDS = {"160000": "submodule", "120000": "link"}
+STATE_LOCK_WAIT_SECONDS = 30
+STATE_LOCK_STALE_SECONDS = 600
+# No command holds a snapshot index this long (the longest measured run took 36 s), so an older copy is left over.
+INDEX_COPY_MAX_AGE_SECONDS = 3600
+INDEX_COPY_NAME = re.compile(r"^review-index-([0-9]+)-")
+MUTATION_RECORD = "mutation-active.json"
 READ_CLASSES = {"source", "test", "docs"}
 GROUPED_CLASSES = {"source", "test"}
 PASS_AREAS = {"tests"}
@@ -60,7 +158,10 @@ GROUP_STEP = re.compile(r"^group-([0-9]+)$")
 BYTES_PER_TOKEN = 4
 SESSION_READ_TOKENS = 80_000
 MUTATION_KEYS = ("group", "path", "find", "replace", "command", "note")
+# code-maat's default of 5 shared commits finds almost no partners in a history under 200 commits.
 CO_CHANGE_MIN_SHARED = 5
+CO_CHANGE_MIN_SHARED_SHORT = 3
+CO_CHANGE_SHORT_HISTORY = 200
 CO_CHANGE_MIN_DEGREE = 30
 CO_CHANGE_MAX_FILES = 30
 
@@ -72,7 +173,13 @@ GENERATED_SUFFIXES = (
     ".meta", ".min.js", ".min.css", ".map", ".g.cs", ".designer.cs", ".pb.go", "_pb2.py", ".generated.cs",
 )
 GENERATED_FOLDERS = {"generated", "dist", "vendor", "node_modules", "third_party"}
-TEST_FOLDERS = {"test", "tests", "spec", "specs", "__tests__", "testing"}
+TEST_FOLDERS = {
+    "test", "tests", "spec", "specs", "__tests__", "testing", "functionaltests", "unittests", "integrationtests",
+    "acceptancetests", "e2e",
+}
+TEST_FOLDER_ENDINGS = ("_tests", "-tests", ".tests", "_test", "-test", ".test")
+# A folder such as EditorTests: "Tests" after a lower-case letter, so "Latests" stays a plain folder.
+COMPOUND_TEST_FOLDER = re.compile(r"[a-z]Tests$")
 FIXTURE_FOLDERS = {"fixture", "fixtures", "__fixtures__", "testdata", "snapshots", "__snapshots__"}
 TEST_STEM_ENDINGS = ("Test", "Tests", "Spec", "_test", "_spec")
 DOC_SUFFIXES = {".md", ".rst", ".adoc", ".txt"}
@@ -83,14 +190,64 @@ IMPORT_LINE = re.compile(
     r"^\s*(#\s*include|@?import|from|use|using|require\w*|include\w*|load|source)\b"
     r"|\b(require|import|import_module)\s*\("
 )
-IDENTIFIER = re.compile(r"(?<![\w\\])[^\W\d]\w*")
+IMPORT_WORD = re.compile(r"[\w-]+")
+MENTIONED_NAME = re.compile(r"[\w.-]+")
+NAME_KEY_SEPARATORS = re.compile(r"[-_.]")
+SHARED_STEM_LIMIT = 3
 HUNK_HEADER = re.compile(r"^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)")
+# Text warning lines: "path:line[:column]: text" (flake8, mypy, ESLint unix, PHPStan raw, go vet) and
+# "path(line,column): text" (MSBuild, Unity).
+WARNING_COLON_LINE = re.compile(
+    r"^(?P<path>(?:[A-Za-z]:)?[^:(]+?):(?P<line>[0-9]+)(?::(?P<column>[0-9]+))?:\s*(?P<text>.*)$"
+)
+WARNING_PARENTHESIS_LINE = re.compile(
+    r"^(?P<path>[^(]+?)\((?P<line>[0-9]+)(?:,(?P<column>[0-9]+))?(?:,[0-9]+,[0-9]+)?\)\s*:\s*(?P<text>.*)$"
+)
+# The rule of a text warning: "[rule]" (mypy, ESLint unix with its severity prefix), "(rule)" or a code (CS0168).
+WARNING_RULE = re.compile(
+    r"\[(?:(?:Error|Warning)/)?(?P<bracket>[^\]\s]+)\]|\((?P<parenthesis>[\w./@-]+)\)|\b(?P<code>[A-Z]+[0-9]+)\b"
+)
+# MSBuild ends a warning with its project file, whose absolute path differs between the base and head checkouts.
+MSBUILD_PROJECT_SUFFIX = re.compile(r"\s+\[[^\]]+\.\w*proj\]$")
+ToolWarning = collections.namedtuple("ToolWarning", "path line column rule message")
+CodeLine = collections.namedtuple("CodeLine", "number text is_distinctive words")
+FunctionExtent = collections.namedtuple("FunctionExtent", "start end name parameters inside")
+CommentUnit = collections.namedtuple("CommentUnit", "path first last category text")
+# Kinds that other code reaches, so a count of their uses tells whether anything calls them.
+UNIT_KINDS = {"function", "method", "type", "field", "constant"}
+STALE_LITERAL_MIN_LENGTH = 4
+# Listing order; directive and license comments are only counted unless --all (Pascarella and Bacchelli 2017 count
+# them "of limited meaning to human readers").
+COMMENT_CATEGORIES = ("code", "task", "doc", "inline", "directive", "license")
+COUNTED_ONLY_CATEGORIES = {"directive", "license"}
+DIRECTIVE_COMMENT = re.compile(
+    r"\bnoqa\b|\btype:\s*ignore\b|\bpragma\b|\bpylint:|eslint-|@ts-|phpcs:|#\s*(?:end)?region\b|ReSharper disable|"
+    r"^#!|coding[:=]"
+)
+LICENSE_COMMENT = re.compile(r"copyright|licen[cs]e|SPDX-|auto-?generated|@generated|do not edit", re.IGNORECASE)
+TASK_COMMENT = re.compile(r"\b(?:TODO|FIXME|HACK|XXX)\b")
+# A tag with at most one argument, such as "@dataProvider cases"; "@return int the count" is documentation.
+ANNOTATION_LINE = re.compile(r"@[\w\\-]+(?:\s+\S+)?")
+DOC_COMMENT_OPENINGS = ("///", "/**", '"""', "'''", "#'")
+COMMENT_MARKERS = re.compile(
+    r"\s*(?:/{2,3}|#'?|/\*+|\*+(?!/)|\"\"\"|''')?\s*(.*?)\s*(?:\*+/|\"\"\"|''')?\s*", re.DOTALL
+)
+PLAIN_WORD_RUN = re.compile(r"[A-Za-z]+(?:[ ,]+[A-Za-z]+){3}")
+CALL_OPENING = re.compile(r"\w\(")
+CODE_PUNCTUATION = re.compile(r"[=(){}\[\];<>+*/&|]")
+COPY_MIN_LINES = 5
+COPY_MIN_DISTINCTIVE_LINES = 3
+# Import and namespace lines repeat across files by necessity, so copies skips them (PMD CPD's --ignore-usings).
+COPY_SKIPPED_DEPENDENCY_KINDS = {"namespace", "python", "script", "go"}
+PACKAGE_LINE = re.compile(r"^\s*(?:namespace|package)\s+[\w.\\]+\s*[;{]?\s*$")
 SCRIPT_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
 DependencyRule = collections.namedtuple("DependencyRule", "suffixes pattern kind option")
 DeclarationRule = collections.namedtuple("DeclarationRule", "suffixes pattern separator")
+CSHARP_USING = re.compile(r"^\s*(?:global\s+)?using\s+(?:static\s+)?(?:\w+\s*=\s*)?([\w.]+)\s*;")
+CSHARP_USING_NAMESPACE = re.compile(r"^\s*(?:global\s+)?using\s+([\w.]+)\s*;")
+CSHARP_NAMESPACE = re.compile(r"^\s*namespace\s+([\w.]+)")
 DEPENDENCY_RULES = [
-    DependencyRule((".cs",), re.compile(
-        r"^\s*(?:global\s+)?using\s+(?:static\s+)?(?:\w+\s*=\s*)?([\w.]+)\s*;"), "namespace", "."),
+    DependencyRule((".cs",), CSHARP_USING, "namespace", "."),
     DependencyRule((".java", ".kt", ".kts"), re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+)"), "namespace", "."),
     DependencyRule((".php",), re.compile(r"^\s*use\s+(?:function\s+|const\s+)?\\?(\w+(?:\\\w+)+)"), "namespace", "\\"),
     DependencyRule((".php",), re.compile(
@@ -116,7 +273,7 @@ DEPENDENCY_RULES = [
         r"^\s*#\s*include\s*\"([^\"]+)\""), "path", ("", "")),
 ]
 DECLARATION_RULES = [
-    DeclarationRule((".cs",), re.compile(r"^\s*namespace\s+([\w.]+)"), "."),
+    DeclarationRule((".cs",), CSHARP_NAMESPACE, "."),
     DeclarationRule((".java", ".kt", ".kts"), re.compile(r"^\s*package\s+([\w.]+)"), "."),
     DeclarationRule((".php",), re.compile(r"^\s*namespace\s+\\?([\w\\]+)\s*[;{]"), "\\"),
     DeclarationRule(("go.mod",), re.compile(r"^\s*module\s+(\S+)"), None),
@@ -125,25 +282,58 @@ DEPENDENCY_LINE_FILTER = (
     r"import|using|use[[:space:]]|require|include|from|package|namespace|module|model\(|load->"
     r'|^[[:space:]]*([[:alnum:]_.]+[[:space:]]+)?"[^"]+"[[:space:]]*$'
 )
-RESOLVED_EXTENSIONS = ("", ".py", ".php", ".rs", ".go", ".h", ".hpp", *SCRIPT_SUFFIXES)
-SLASH_COMMENTS = (("//",), (("/*", "*/"),))
-MARKUP_SUFFIXES = (".html", ".htm", ".xml", ".xaml", ".vue", ".svelte")
-COMMENT_SYNTAX = {
-    **dict.fromkeys(
-        (".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".java", ".kt", ".kts", ".go", ".rs", ".swift", ".scala", ".dart",
-         ".css", ".scss", ".less", *SCRIPT_SUFFIXES),
-        SLASH_COMMENTS,
-    ),
-    **dict.fromkeys((".py", ".sh", ".bash", ".zsh", ".rb", ".pl", ".r", ".ps1", ".yaml", ".yml", ".toml"), (("#",), ())),
-    **dict.fromkeys((".lua", ".hs"), (("--",), ())),
-    **dict.fromkeys(MARKUP_SUFFIXES, ((), (("<!--", "-->"),))),
-    ".php": (("//", "#"), (("/*", "*/"),)),
-    ".sql": (("--",), (("/*", "*/"),)),
+# DEPENDENCY_LINE_FILTER for the code text of a scanned line, where string literals are empty.
+DEPENDENCY_CODE_FILTER = re.compile(
+    r"import|using|use\s|require|include|from|package|namespace|module|model\(|load->"
+    r'|^\s*([\w.]+\s+)?""\s*$'
+)
+RESOLVED_EXTENSIONS = ("", ".py", ".php", ".rs", ".go", ".h", ".hpp", *SCRIPT_SUFFIXES, ".mts", ".cts")
+# TypeScript resolves an import of a compiled `.js` name to its source file (module resolution "node16").
+SCRIPT_SOURCE_SUFFIXES = {
+    ".js": (".ts", ".tsx", ".d.ts"), ".jsx": (".tsx",), ".mjs": (".mts", ".d.mts"), ".cjs": (".cts", ".d.cts"),
 }
-UNKNOWN_COMMENTS = (("#", "//"), ())
-TRIPLE_QUOTES = ('"""', "'''")
-CODE_TOKEN = re.compile(r"\$?[^\W\d]\w*|::|=>|:=|==|\d\w*|\S")
-WORD_TOKEN = re.compile(r"\$?[^\W\d]\w*")
+MARKUP_SUFFIXES = (".html", ".htm", ".xml", ".xaml", ".vue", ".svelte")
+# How a language writes comments and strings, in the shape of tokei's languages.json. quotes close on their own
+# line; spanning_quotes may run over lines; raw_quotes run over lines and know no escapes. form names the string
+# forms a language adds: "python" (triple quotes, a docstring counts as a comment), "triple" ("""), "csharp"
+# (verbatim and raw strings), "script" (template and regex literals), "php" (heredoc, #[ attributes), "rust" (char
+# literals).
+SourceSyntax = collections.namedtuple(
+    "SourceSyntax", "line_markers blocks nested_blocks quotes spanning_quotes raw_quotes form",
+    defaults=((), (), False, "\"'", "", "", ""),
+)
+SLASH_SYNTAX = SourceSyntax(("//",), (("/*", "*/"),))
+HASH_SYNTAX = SourceSyntax(("#",))
+SOURCE_SYNTAX = {
+    **dict.fromkeys((".c", ".h", ".cc", ".cpp", ".hpp", ".java", ".scss", ".less"), SLASH_SYNTAX),
+    **dict.fromkeys((".kt", ".kts", ".swift", ".scala", ".dart"),
+                    SLASH_SYNTAX._replace(nested_blocks=True, form="triple")),
+    **dict.fromkeys(SCRIPT_SUFFIXES, SLASH_SYNTAX._replace(form="script")),
+    ".cs": SLASH_SYNTAX._replace(form="csharp"),
+    ".go": SLASH_SYNTAX._replace(raw_quotes="`"),
+    ".rs": SLASH_SYNTAX._replace(nested_blocks=True, quotes="", spanning_quotes='"', form="rust"),
+    ".css": SourceSyntax((), (("/*", "*/"),)),
+    ".php": SourceSyntax(("//", "#"), (("/*", "*/"),), quotes="", spanning_quotes="\"'", form="php"),
+    ".py": SourceSyntax(("#",), form="python"),
+    **dict.fromkeys((".sh", ".bash", ".zsh", ".rb", ".pl", ".r", ".ps1", ".yaml", ".yml", ".toml"), HASH_SYNTAX),
+    ".lua": SourceSyntax(("--",), (("--[[", "]]"),)),
+    ".hs": SourceSyntax(("--",), (("{-", "-}"),), nested_blocks=True, quotes='"'),
+    **dict.fromkeys(MARKUP_SUFFIXES, SourceSyntax((), (("<!--", "-->"),), quotes="")),
+    ".sql": SourceSyntax(("--",), (("/*", "*/"),)),
+}
+UNKNOWN_SYNTAX = SourceSyntax(("#", "//"))
+# A "/" after one of these code endings starts a regex literal, after anything else it divides (ctags' rule).
+REGEX_LITERAL_AFTER = re.compile(
+    r"(?:^|[(,=:\[!&|?{};+\-*%<>~^]|\b(?:return|typeof|case|of|in|delete|void|throw|new|yield|await|else|do))\s*$"
+)
+CSHARP_RAW_QUOTES = re.compile(r'\$*"{3,}')
+PHP_HEREDOC = re.compile(r"<<<[ \t]*(?P<heredoc_quote>[\"']?)(?P<heredoc_name>[A-Za-z_]\w*)(?P=heredoc_quote)")
+RUST_CHARACTER = re.compile(r"b?'(?:\\.[^']*|[^\\'])'")
+PHP_VERSION = re.compile(r"[0-9]+")
+CODE_TOKEN = re.compile(r"[#$]?[^\W\d][\w$]*|::|=>|:=|==|\.\.\.|\d\w*|\S")
+WORD_TOKEN = re.compile(r"[#$]?[^\W\d][\w$]*")
+ALL_CAPITALS = re.compile(r"\$?[A-Z][A-Z0-9_]+")
+# Words of languages without their own rules below: the word before a declared name, and all reserved words.
 DECLARING_WORDS = {
     "class", "struct", "interface", "enum", "record", "trait", "type", "typedef", "union", "delegate", "event",
     "namespace", "module", "def", "function", "fn", "func", "lambda", "var", "let", "const", "val", "mut", "auto",
@@ -161,15 +351,74 @@ LANGUAGE_WORDS = DECLARING_WORDS | {
     "undefined", "global", "nonlocal", "get", "set", "operator", "implicit", "explicit", "fixed", "lock",
     "checked", "unchecked", "stackalloc", "impl", "extends", "implements", "del", "$this", "_",
 }
+LANGUAGE_WORD_BYTES = frozenset(word.encode().translate(NON_WORD_TO_SPACE).strip() for word in LANGUAGE_WORDS)
+PYTHON_WORDS = set(keyword.kwlist) | {"self", "_"}
+SCRIPT_WORDS = {
+    "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum",
+    "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null",
+    "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield",
+    "let", "static", "implements", "interface", "package", "private", "protected", "public", "await", "undefined",
+    "string", "number", "boolean", "any", "unknown", "never", "object", "symbol", "bigint", "keyof", "as",
+}
+SCRIPT_MEMBER_MODIFIERS = {
+    "public", "private", "protected", "static", "readonly", "abstract", "override", "declare", "accessor", "async",
+    "get", "set", "*",
+}
+CSHARP_TYPE_WORDS = {
+    "bool", "byte", "char", "decimal", "double", "float", "int", "long", "object", "sbyte", "short", "string", "uint",
+    "ulong", "ushort", "void", "var", "dynamic", "nint", "nuint",
+}
+CSHARP_WORDS = CSHARP_TYPE_WORDS | {
+    "abstract", "as", "base", "break", "case", "catch", "checked", "class", "const", "continue", "default",
+    "delegate", "do", "else", "enum", "event", "explicit", "extern", "false", "finally", "fixed", "for", "foreach",
+    "goto", "if", "implicit", "in", "interface", "internal", "is", "lock", "namespace", "new", "null", "operator",
+    "out", "override", "params", "private", "protected", "public", "readonly", "ref", "return", "sealed", "sizeof",
+    "stackalloc", "static", "struct", "switch", "this", "throw", "true", "try", "typeof", "unchecked", "unsafe",
+    "using", "virtual", "volatile", "while", "get", "set", "init", "add", "remove", "partial", "async", "await",
+    "global", "nameof", "when", "where", "yield", "required", "from", "select", "orderby", "ascending",
+    "descending", "by", "on", "equals", "into", "_",
+}
+PHP_WORDS = {
+    "abstract", "and", "array", "as", "break", "callable", "case", "catch", "class", "clone", "const", "continue",
+    "declare", "default", "do", "echo", "else", "elseif", "empty", "enddeclare", "endfor", "endforeach", "endif",
+    "endswitch", "endwhile", "extends", "final", "finally", "fn", "for", "foreach", "function", "global", "goto",
+    "if", "implements", "include", "include_once", "instanceof", "insteadof", "interface", "isset", "list", "match",
+    "namespace", "new", "or", "print", "private", "protected", "public", "readonly", "require", "require_once",
+    "return", "static", "switch", "throw", "trait", "try", "unset", "use", "var", "while", "xor", "yield", "$this",
+    "true", "false", "null", "TRUE", "FALSE", "NULL", "self", "parent", "int", "float", "bool", "string", "void",
+    "mixed", "never", "iterable", "object",
+}
+PHP_MEMBER_MODIFIERS = {"public", "private", "protected", "static", "readonly", "var", "final", "abstract", "?"}
+LANGUAGE_BY_SUFFIX = {".py": "python", ".cs": "csharp", ".php": "php", **dict.fromkeys(SCRIPT_SUFFIXES, "script")}
+WORDS_BY_LANGUAGE = {
+    "python": PYTHON_WORDS, "script": SCRIPT_WORDS, "csharp": CSHARP_WORDS, "php": PHP_WORDS, "other": LANGUAGE_WORDS,
+}
+TYPE_WORDS = {"class", "struct", "interface", "enum", "record", "trait", "union", "typedef", "delegate"}
 DEFINING_WORDS = {"def", "function", "fn", "func"}
-PARAMETER_OPENERS = {"(", ",", "*", "&"}
-PARAMETER_ENDS = {",", ")", ":", "="}
-DECLARATION_ENDS = {"=", ";", ",", ")", "(", "{", ":", "=>", None}
+DECLARATORS = {"const", "let", "var"}
+DIRECTIVE_WORDS = {"using", "namespace", "package", "import", "use"}
+# A "{" after one of these opens an object literal, an array or an initializer, not a block of statements.
+LITERAL_OPENERS = {"=", "(", ",", "return", "[", "?", "|", "&", "yield", "await"}
+# In an import or export statement, a "{" after one of these opens a name list (`import type {a}`, `export {b}`)
+# or the default export object; any other "{" there opens a function body.
+MODULE_LIST_OPENERS = {"import", "export", "type", ",", "default"}
+SCRIPT_STATEMENT_PREFIXES = ([], ["export"], ["declare"], ["export", "declare"])
+AUGMENTING_OPERATORS = {"+", "-", "*", "/", "%", "&", "|", "^", "<", ">", "!", "@", "~", ":"}
+PARAMETER_OPENERS = {"(", ",", "*", "&", "..."}
+PARAMETER_ENDS = {",", ")", ":", "=", "?"}
+DECLARATION_ENDS = {"=", ";", ",", ")", "(", "{", ":", "=>", "in", None}
+OPENING_BRACKETS = {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}
+# Tokens before a Python target or a bracket that opens a nested target list; after anything else a bracket
+# opens a subscript or a call.
+TARGET_LIST_STARTS = (None, "(", "[", ",", "*")
 DATA_SUFFIXES = {
     ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".tsv", ".ini", ".cfg", ".conf", ".properties",
-    ".asset", ".prefab", ".unity", ".mat", ".anim", ".controller", ".png", ".jpg", ".jpeg", ".gif", ".bmp",
+    ".asset", ".prefab", ".unity", ".mat", ".anim", ".controller", ".playable", ".lighting", ".shadergraph",
+    ".terrainlayer", ".overridecontroller", ".rendertexture", ".asmdef", ".png", ".jpg", ".jpeg", ".gif", ".bmp",
     ".tga", ".psd", ".svg", ".ico", ".ttf", ".otf", ".woff", ".woff2", ".wav", ".mp3", ".ogg", ".mp4",
-    ".bytes", ".bin", ".dat", ".db", ".sqlite",
+    ".bytes", ".bin", ".dat", ".db", ".sqlite", ".tif", ".tiff", ".exr", ".hdr", ".fbx", ".blend", ".psb", ".webp",
+    ".mov", ".avi", ".flac", ".aiff", ".eot", ".dll", ".pdb", ".so", ".dylib", ".exe", ".a", ".o", ".jar", ".aar",
+    ".class", ".pyc", ".wasm", ".zip", ".gz", ".7z", ".pdf",
 }
 
 
@@ -177,9 +426,103 @@ class ReviewError(Exception):
     pass
 
 
+class NoWorkFolderError(ReviewError):
+    pass
+
+
+def get_git_environment(extra=None):
+    """Returns the process environment without the GIT_* variables that select a repository, plus extra."""
+    environment = {
+        name: value for name, value in os.environ.items()
+        if not name.startswith("GIT_") or name in KEPT_GIT_VARIABLES or name.startswith(KEPT_GIT_PREFIXES)
+    }
+    environment.update(extra or {})
+    return environment
+
+
+def stop_with_review():
+    """Runs in a git child on Linux before git starts: the kernel kills the child when review.py ends, even by
+    SIGKILL, which no cleanup in review.py can catch."""
+    LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+    # review.py ended between the fork and the line above, so the kernel will not send the signal.
+    if os.getppid() != REVIEW_PID:
+        os._exit(1)
+
+
+CHILD_SETUP = stop_with_review if LIBC else None
+STOP_SIGNALS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name))
+# depth counts the open held_stop blocks; signal is the stop signal that arrived inside one.
+STOP_HOLD = {"depth": 0, "signal": None}
+
+
+class StopSignal(SystemExit):
+    """Raised by the handler of a stop signal, so every finally block runs; main then ends review.py by the signal."""
+
+    def __init__(self, signal_number):
+        super().__init__(128 + signal_number)
+        self.signal_number = signal_number
+
+
+def stop_on_signal(signal_number, _frame):
+    if STOP_HOLD["depth"]:
+        STOP_HOLD["signal"] = signal_number
+        return
+    raise StopSignal(signal_number)
+
+
+@contextlib.contextmanager
+def held_stop():
+    """Delays a stop signal that arrives inside the block to the block's end.
+
+    Wraps the creation of a child, file or lock together with the assignment that arms its cleanup, since Python
+    raises a handler's exception at any bytecode, library code included. The block must end in bounded time.
+    """
+    STOP_HOLD["depth"] += 1
+    try:
+        yield
+    finally:
+        STOP_HOLD["depth"] -= 1
+        held_signal = STOP_HOLD["signal"]
+        if not STOP_HOLD["depth"] and held_signal:
+            STOP_HOLD["signal"] = None
+            raise StopSignal(held_signal)
+
+
+@contextlib.contextmanager
+def start_child(command, stop=subprocess.Popen.kill, **options):
+    """Yields a started subprocess.Popen of command; options go to Popen.
+
+    On leaving the block, by an exception or a stop signal included, a child still running is stopped with
+    stop(process), then its pipes are closed and it is waited for.
+    """
+    process = None
+    try:
+        with held_stop():
+            process = subprocess.Popen(command, **options)
+        yield process
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                stop(process)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream:
+                    stream.close()
+            process.wait()
+
+
+def run_child(command, input_bytes=None, **options):
+    """Runs command to its end and returns its subprocess.CompletedProcess with stdout and stderr as bytes."""
+    stdin = subprocess.PIPE if input_bytes is not None else None
+    with start_child(command, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as process:
+        stdout, stderr = process.communicate(input_bytes)
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def run_git(root, *args, env=None, check=True, input_bytes=None):
-    result = subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, env=env, input=input_bytes,
+    """Runs git in root; env holds only the variables to add, such as GIT_INDEX_FILE."""
+    result = run_child(
+        ["git", "-C", str(root), *args], input_bytes=input_bytes, env=get_git_environment(env),
+        preexec_fn=CHILD_SETUP,
     )
     if check and result.returncode != 0:
         message = result.stderr.decode("utf-8", "replace").strip()
@@ -212,15 +555,42 @@ def find_merge_base(root, first, second):
     return result.stdout.decode().strip()
 
 
-def find_default_base(root, head):
+def get_current_branch(root):
+    result = run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    return result.stdout.decode("utf-8", "surrogateescape").strip() or None
+
+
+def is_own_remote_ref(root, candidate, branch):
+    """Returns True when the candidate resolves to a remote ref of the branch, as origin/HEAD to origin/<branch>."""
+    full_name = read_git_text(root, "rev-parse", "--symbolic-full-name", candidate)
+    return full_name.startswith("refs/remotes/") and full_name.split("/", 3)[-1] == branch
+
+
+def find_default_base(root, head, branch):
+    """Returns the first base candidate sharing history with head, its merge base, and the candidates tried.
+
+    On a branch other than a mainline branch, a candidate naming the branch's own remote ref is skipped: its merge
+    base is the head itself, so the review would hold only the uncommitted changes.
+    """
+    tried = []
     for candidate in BASE_CANDIDATES:
         commit = resolve_commit(root, candidate)
         if commit is None:
             continue
+        if branch and branch not in MAINLINE_BRANCHES and is_own_remote_ref(root, candidate, branch):
+            continue
+        tried.append(candidate)
         merge_base = find_merge_base(root, head, commit)
         if merge_base:
-            return candidate, merge_base
-    return None, None
+            return candidate, merge_base, tried
+    return None, None, tried
+
+
+def describe_missing_base(root, problem):
+    message = f"{problem}; pass --base REF, or --base HEAD for the uncommitted changes only"
+    if read_git_text(root, "rev-parse", "--is-shallow-repository") == "true":
+        message += "; this is a shallow clone: git fetch --unshallow"
+    return message
 
 
 @contextlib.contextmanager
@@ -230,18 +600,42 @@ def open_snapshot_index(root):
     real_index = Path(read_git_text(root, "rev-parse", "--git-path", "index"))
     if not real_index.is_absolute():
         real_index = root / real_index
-    handle, temp_index = tempfile.mkstemp(prefix="review-index-", dir=git_dir)
-    os.close(handle)
+    remove_old_index_copies(git_dir)
+    temp_index = None
     try:
+        with held_stop():
+            handle, temp_index = tempfile.mkstemp(prefix=f"review-index-{int(time.time())}-", dir=git_dir)
+        os.close(handle)
         if real_index.exists():
-            shutil.copyfile(real_index, temp_index)
+            # The copy keeps the index timestamp: git rereads the entries written in that same second (racy
+            # entries), so an edit that kept the file size and timestamp still reaches the snapshot.
+            shutil.copy2(real_index, temp_index)
         else:
             os.remove(temp_index)
-        env = dict(os.environ, GIT_INDEX_FILE=temp_index)
+        env = {"GIT_INDEX_FILE": temp_index}
         run_git(root, "add", "-A", env=env)
         yield env
     finally:
-        Path(temp_index).unlink(missing_ok=True)
+        if temp_index:
+            # A git command killed when a signal stops review.py leaves its lock beside the index, and may still
+            # be renaming the lock to the index: the lock goes first, so a later rename finds nothing.
+            Path(f"{temp_index}.lock").unlink(missing_ok=True)
+            Path(temp_index).unlink(missing_ok=True)
+
+
+def remove_old_index_copies(git_dir):
+    """Deletes the snapshot index copies that a killed command left in the git dir.
+
+    A copy's age is the creation time in its name, since the copy keeps the timestamp of the index it copies;
+    copies named without one are aged by their timestamp.
+    """
+    oldest_kept = time.time() - INDEX_COPY_MAX_AGE_SECONDS
+    for copy in git_dir.glob("review-index-*"):
+        named_time = INDEX_COPY_NAME.match(copy.name)
+        with contextlib.suppress(OSError):
+            created = int(named_time.group(1)) if named_time else copy.stat().st_mtime
+            if created < oldest_kept:
+                copy.unlink()
 
 
 def get_working_tree_key(root):
@@ -264,10 +658,10 @@ def is_check_neutral(path):
     relative = Path(path).as_posix()
     if relative.startswith(CHECK_NEUTRAL_FOLDERS):
         return True
-    parts = relative.lower().split("/")
-    if set(parts[:-1]) & (TEST_FOLDERS | FIXTURE_FOLDERS):
+    parts = relative.split("/")
+    if any(is_test_folder(part) or part.lower() in FIXTURE_FOLDERS for part in parts[:-1]):
         return False
-    return os.path.splitext(parts[-1])[1] in CHECK_NEUTRAL_SUFFIXES
+    return os.path.splitext(parts[-1].lower())[1] in CHECK_NEUTRAL_SUFFIXES
 
 
 def get_folder_key(state, skip=None):
@@ -315,30 +709,167 @@ def get_check_key(state):
 
 
 def parse_numstat(output):
+    """Parses `--numstat -z` output; a rename record has an empty path, then the old and the new path."""
     files = []
-    for record in output.decode("utf-8", "replace").split("\0"):
+    tokens = iter(output.decode("utf-8", "surrogateescape").split("\0"))
+    for record in tokens:
         if not record:
             continue
         added, deleted, path = record.split("\t", 2)
+        entry = {}
+        if not path:
+            entry["renamed_from"] = next(tokens)
+            path = next(tokens)
         binary = added == "-"
         files.append({
             "path": path,
             "added": None if binary else int(added),
             "deleted": None if binary else int(deleted),
             "binary": binary,
+            **entry,
         })
     return files
+
+
+def parse_raw_modes(output):
+    """Returns {path: mode} from `--raw -z` output: the new mode, or the old one for a deleted path."""
+    modes = {}
+    tokens = iter(output.decode("utf-8", "surrogateescape").split("\0"))
+    for record in tokens:
+        if not record.startswith(":"):
+            continue
+        old_mode, new_mode, _old_id, _new_id, status = record[1:].split(" ", 4)
+        if status[0] in "RC":
+            next(tokens)
+        modes[next(tokens)] = old_mode if new_mode == "000000" else new_mode
+    return modes
+
+
+def is_binary_content(sample):
+    """Returns True for content git counts as binary (a NUL byte), except UTF-16 text with a byte order mark."""
+    return b"\0" in sample[:BINARY_SAMPLE_BYTES] and not sample.startswith(UTF16_MARKS)
+
+
+def decode_source_line(content):
+    """Returns the text of source bytes without a byte order mark: UTF-8, else cp1252, which reads Latin-1 words."""
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError:
+        return content.decode("cp1252", "replace")
+
+
+def decode_source(content):
+    for mark, encoding in ((codecs.BOM_UTF8, "utf-8-sig"), *((mark, "utf-16") for mark in UTF16_MARKS)):
+        if content.startswith(mark):
+            return content.decode(encoding, "replace")
+    return decode_source_line(content)
+
+
+def build_diff_command(mode, base, head, *options):
+    """Returns the git arguments that diff the reviewed state against base; diff mode reads the snapshot index.
+
+    Plumbing commands, so user settings for colour, external diff tools and path prefixes do not apply.
+    """
+    if mode == "mr":
+        return ["diff-tree", "-r", *options, base, head]
+    return ["diff-index", "--cached", *options, base]
+
+
+def read_content_sample(root, mode, base, head, entry):
+    """Returns the first bytes of the file at the reviewed state, or at the base when the change deletes it."""
+    path = entry["path"]
+    base_side = (base, entry.get("renamed_from", path))
+    if mode == "mr":
+        sides = [(head, path), base_side]
+    elif (root / path).is_file():
+        with open(root / path, "rb") as handle:
+            return handle.read(BINARY_SAMPLE_BYTES)
+    else:
+        sides = [base_side]
+    for commit, name in sides:
+        result = run_git(root, "cat-file", "blob", f"{commit}:{name}", check=False)
+        if result.returncode == 0:
+            return result.stdout[:BINARY_SAMPLE_BYTES]
+    return b""
+
+
+def read_head_sizes(root, mode, head):
+    """Returns {path: size in bytes} of the files at the reviewed state; diff mode reads the working tree."""
+    if mode == "diff":
+        return None
+    sizes = {}
+    listed = run_git(root, "ls-tree", "-r", "-l", "-z", head).stdout.decode("utf-8", "surrogateescape")
+    for record in listed.split("\0"):
+        if record:
+            details, path = record.split("\t", 1)
+            size = details.split()[3]
+            sizes[path] = int(size) if size.isdigit() else 0
+    return sizes
+
+
+def get_head_size(root, head_sizes, path):
+    if head_sizes is not None:
+        return head_sizes.get(path, 0)
+    with contextlib.suppress(OSError):
+        return os.lstat(root / path).st_size
+    return 0
+
+
+def list_changed_files(root, mode, base, head, pathspec, env=None):
+    """Returns the changed files with line counts, rename sources, file kinds and the 2 MB reading limit.
+
+    git counts a file as binary by a NUL byte or by a -diff attribute; a file that is_binary_content does not
+    count as binary is counted again from its text patch, so a -diff source or a UTF-16 source is still read.
+    """
+    def run_diff(*options, paths=pathspec):
+        command = build_diff_command(mode, base, head, "-z", "-M", *options)
+        return run_git(root, *command, "--", *paths, env=env).stdout
+
+    files = parse_numstat(run_diff("--numstat"))
+    modes = parse_raw_modes(run_diff("--raw"))
+    head_sizes = read_head_sizes(root, mode, head)
+    recount = []
+    for entry in files:
+        kind = FILE_KINDS.get(modes.get(entry["path"]))
+        if kind:
+            entry["kind"] = kind
+        elif entry["binary"] and not is_binary_content(read_content_sample(root, mode, base, head, entry)):
+            recount.append(entry)
+        if get_head_size(root, head_sizes, entry["path"]) > LARGEST_COUNTED_FILE:
+            entry.update(binary=True, note=LARGE_FILE_NOTE)
+    for entry in recount:
+        patch = read_line_diff(root, mode, base, head, entry["path"], env, entry.get("renamed_from"))
+        added, deleted = count_patch_lines(patch)
+        entry.update(added=added, deleted=deleted, binary=bool(entry.get("note")))
+    return files
+
+
+def count_patch_lines(patch):
+    """Returns (added, deleted) line counts of a one-file patch.
+
+    Counted from the patch because --numstat ignores --text for a file with a -diff attribute.
+    """
+    added = deleted = 0
+    in_hunks = False
+    for line in patch.split(b"\n"):
+        if line.startswith(b"@@"):
+            in_hunks = True
+        elif in_hunks and line.startswith(b"+"):
+            added += 1
+        elif in_hunks and line.startswith(b"-"):
+            deleted += 1
+    return added, deleted
 
 
 def read_generated_attributes(root, paths):
     if not paths:
         return set()
-    stdin = "\0".join(paths).encode() + b"\0"
+    stdin = "\0".join(paths).encode("utf-8", "surrogateescape") + b"\0"
     result = run_git(
         root, "check-attr", "-z", "--stdin", "linguist-generated", "linguist-vendored",
         input_bytes=stdin, check=False,
     )
-    fields = result.stdout.decode("utf-8", "replace").split("\0")
+    fields = result.stdout.decode("utf-8", "surrogateescape").split("\0")
     generated = set()
     for index in range(0, len(fields) - 2, 3):
         path, _attribute, value = fields[index:index + 3]
@@ -359,7 +890,15 @@ def is_test_name(name):
     )
 
 
-def classify_file(path, binary, generated_paths):
+def is_test_folder(name):
+    lower = name.lower()
+    return lower in TEST_FOLDERS or lower.endswith(TEST_FOLDER_ENDINGS) or bool(COMPOUND_TEST_FOLDER.search(name))
+
+
+def classify_file(path, binary, generated_paths, kind=None):
+    """Returns the file's class; kind "submodule" or "link" is its own class, never read."""
+    if kind:
+        return kind
     parts = path.split("/")
     name = parts[-1]
     lower = name.lower()
@@ -370,7 +909,7 @@ def classify_file(path, binary, generated_paths):
         return "generated"
     if binary:
         return "data"
-    if folders & TEST_FOLDERS or is_test_name(name):
+    if any(is_test_folder(part) for part in parts[:-1]) or is_test_name(name):
         return "test"
     suffix = os.path.splitext(lower)[1]
     if suffix in DOC_SUFFIXES:
@@ -385,8 +924,10 @@ def count_file_lines(file_path):
     if file_path.stat().st_size > LARGEST_COUNTED_FILE:
         return None, True
     content = file_path.read_bytes()
-    if b"\0" in content[:8000]:
+    if is_binary_content(content):
         return None, True
+    if content.startswith(UTF16_MARKS):
+        content = decode_source(content).encode("utf-8")
     lines = content.count(b"\n")
     if content and not content.endswith(b"\n"):
         lines += 1
@@ -396,9 +937,15 @@ def count_file_lines(file_path):
 def list_whole_files(base_folder, relative_paths):
     files = []
     for relative in relative_paths:
-        lines, binary = count_file_lines(base_folder / relative)
-        files.append({"path": relative, "added": lines, "deleted": 0 if lines is not None else None,
-                      "binary": binary})
+        file_path = base_folder / relative
+        if file_path.is_symlink():
+            files.append({"path": relative, "added": None, "deleted": None, "binary": True, "kind": "link"})
+            continue
+        lines, binary = count_file_lines(file_path)
+        entry = {"path": relative, "added": lines, "deleted": 0 if lines is not None else None, "binary": binary}
+        if file_path.stat().st_size > LARGEST_COUNTED_FILE:
+            entry["note"] = LARGE_FILE_NOTE
+        files.append(entry)
     return files
 
 
@@ -420,18 +967,28 @@ def walk_folder_files(target):
 def to_relative_paths(root, paths):
     relative = []
     for path in paths:
-        absolute = Path(path).resolve()
-        if not absolute.exists():
+        # abspath keeps a symbolic link as given; resolve would replace it by its target.
+        absolute = Path(os.path.abspath(path))
+        if not os.path.lexists(absolute):
             raise ReviewError(f"path not found: {path}")
         relative.append(Path(os.path.relpath(absolute, root)).as_posix())
     return relative
 
 
 def get_work_base(root, root_kind):
+    """Returns the folder of all work folders: in the common git dir, so every checkout of a repository shares it."""
     if root_kind == "git":
-        return Path(read_git_text(root, "rev-parse", "--absolute-git-dir")) / "hey-review-my-code"
-    digest = hashlib.sha1(str(root).encode()).hexdigest()[:8]
-    return Path.home() / ".cache" / "hey-review-my-code" / f"{root.name}-{digest}"
+        common_dir = read_git_text(root, "rev-parse", "--git-common-dir")
+        return (root / common_dir).resolve() / "hey-review-my-code"
+    return get_cache_folder() / f"{root.name}-{hash_root(root)}"
+
+
+def get_cache_folder():
+    return Path.home() / ".cache" / "hey-review-my-code"
+
+
+def hash_root(root):
+    return hashlib.sha1(str(root).encode()).hexdigest()[:8]
 
 
 def locate_root():
@@ -442,21 +999,79 @@ def locate_root():
     return folder, "folder"
 
 
+def read_created_time(folder):
+    """Returns the work folder's creation time; a damaged state sorts first, so a newer review is found."""
+    try:
+        return load_state(folder).get("created", "")
+    except ReviewError:
+        return ""
+
+
 def list_work_folders(work_base):
     if not work_base.is_dir():
         return []
     folders = [folder for folder in work_base.iterdir() if (folder / "state.json").is_file()]
-    return sorted(folders, key=lambda folder: (load_state(folder).get("created", ""), folder.name))
+    return sorted(folders, key=lambda folder: (read_created_time(folder), folder.name))
 
 
 def load_state(work):
-    return json.loads((work / "state.json").read_text(encoding="utf-8"))
+    try:
+        return json.loads((work / "state.json").read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ReviewError(
+            f"state.json in {work} is damaged ({error}); restore it or delete the work folder"
+        ) from error
+
+
+@contextlib.contextmanager
+def lock_state(work):
+    """Holds <work>/state.json.lock while a command reads, changes and writes state.json.
+
+    A waiting command retries for STATE_LOCK_WAIT_SECONDS, then stops; a lock older than
+    STATE_LOCK_STALE_SECONDS is left from a killed command and is taken over.
+    """
+    lock_path = work / "state.json.lock"
+    deadline = time.monotonic() + STATE_LOCK_WAIT_SECONDS
+    holds_lock = False
+    try:
+        while True:
+            try:
+                with held_stop():
+                    handle = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    holds_lock = True
+                break
+            except FileExistsError:
+                with contextlib.suppress(FileNotFoundError):
+                    if time.time() - lock_path.stat().st_mtime > STATE_LOCK_STALE_SECONDS:
+                        lock_path.unlink()
+                        print(f"note: took over {lock_path}, left by a stopped command", file=sys.stderr)
+                        continue
+                if time.monotonic() > deadline:
+                    raise ReviewError(
+                        f"{lock_path} is held by another review command; retry, or delete it when none runs"
+                    )
+                time.sleep(0.05)
+        with os.fdopen(handle, "w") as lock_file:
+            lock_file.write(f"{os.getpid()} {datetime.datetime.now().isoformat(timespec='seconds')}\n")
+        yield
+    finally:
+        if holds_lock:
+            lock_path.unlink(missing_ok=True)
+
+
+def write_json_file(path, data):
+    """Writes data as JSON through a temporary file, so a stopped command never leaves half a file."""
+    temp_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    # A file name that is not UTF-8 holds lone surrogates; backslashreplace writes them as JSON \u escapes,
+    # which json.loads reads back unchanged.
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    with held_stop():
+        temp_path.write_text(text, encoding="utf-8", errors="backslashreplace")
+        os.replace(temp_path, path)
 
 
 def save_state(work, state):
-    temp_path = work / "state.json.tmp"
-    temp_path.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(temp_path, work / "state.json")
+    write_json_file(work / "state.json", state)
 
 
 def create_work_folder(work_base, label):
@@ -485,7 +1100,7 @@ def read_target_branch(root, number):
     if shutil.which("glab"):
         commands.append((["glab", "mr", "view", str(number), "--output", "json"], "target_branch"))
     for command, key in commands:
-        result = subprocess.run(command, cwd=root, capture_output=True)
+        result = run_child(command, cwd=root)
         if result.returncode != 0:
             continue
         with contextlib.suppress(ValueError):
@@ -495,9 +1110,17 @@ def read_target_branch(root, number):
     return None
 
 
+def require_no_unmerged_files(root):
+    """Stops while a merge or rebase has conflicts: their markers would be read as code."""
+    listed = run_git(root, "ls-files", "--unmerged", "-z").stdout.decode("utf-8", "surrogateescape")
+    paths = sorted({record.split("\t", 1)[1] for record in listed.split("\0") if record})
+    if paths:
+        raise ReviewError(f"unmerged files: {', '.join(map(format_path, paths))}; finish the merge or rebase first")
+
+
 def describe_changes(root, arguments):
     """Returns mode, base ref, base commit, head commit and changed files of the target."""
-    pathspec = to_relative_paths(root, arguments.path)
+    pathspec = [f":(literal){path}" for path in to_relative_paths(root, arguments.path)]
     head = resolve_commit(root, "HEAD")
     if arguments.mr is not None:
         head, _ref = fetch_merge_request(root, arguments.mr, arguments.remote)
@@ -508,16 +1131,16 @@ def describe_changes(root, arguments):
             if target_commit:
                 base_ref, base = f"{arguments.remote}/{target}", find_merge_base(root, head, target_commit)
         if base is None:
-            base_ref, base = find_default_base(root, head)
+            base_ref, base, _tried = find_default_base(root, head, None)
         if base is None:
             raise ReviewError("no base found for the merge request; pass --base")
-        output = run_git(root, "diff", "--numstat", "-z", "--no-renames", base, head, "--", *pathspec).stdout
-        return "mr", base_ref, base, head, parse_numstat(output)
+        return "mr", base_ref, base, head, list_changed_files(root, "mr", base, head, pathspec)
 
+    require_no_unmerged_files(root)
     if arguments.whole or (arguments.path and not arguments.base) or head is None:
         listed = run_git(
             root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *pathspec,
-        ).stdout.decode("utf-8", "replace").split("\0")
+        ).stdout.decode("utf-8", "surrogateescape").split("\0")
         existing = sorted({path for path in listed if path and (root / path).is_file()})
         return "whole", None, None, head, list_whole_files(root, existing)
 
@@ -525,16 +1148,19 @@ def describe_changes(root, arguments):
         base_commit = resolve_commit(root, arguments.base)
         if base_commit is None:
             raise ReviewError(f"unknown base ref: {arguments.base}")
-        base_ref, base = arguments.base, find_merge_base(root, head, base_commit) or base_commit
-    else:
-        base_ref, base = find_default_base(root, head)
+        base_ref, base = arguments.base, find_merge_base(root, head, base_commit)
         if base is None:
-            base_ref, base = "HEAD", head
+            raise ReviewError(describe_missing_base(root, f"no merge base with {arguments.base}"))
+    else:
+        base_ref, base, tried = find_default_base(root, head, get_current_branch(root))
+        if base is None:
+            problem = f"no merge base with {', '.join(tried)}" if tried else (
+                f"no base branch found among {', '.join(BASE_CANDIDATES)}"
+            )
+            raise ReviewError(describe_missing_base(root, problem))
     with open_snapshot_index(root) as env:
-        output = run_git(
-            root, "diff", "--cached", "--numstat", "-z", "--no-renames", base, "--", *pathspec, env=env,
-        ).stdout
-    return "diff", base_ref, base, head, parse_numstat(output)
+        files = list_changed_files(root, "diff", base, head, pathspec, env)
+    return "diff", base_ref, base, head, files
 
 
 def describe_folder(root, arguments):
@@ -556,13 +1182,41 @@ def count_sessions(tokens):
     return max(1, -(-tokens // SESSION_READ_TOKENS))
 
 
-def read_file_diff(root, mode, base, head, path, env, context_option="--function-context"):
-    pathspec = f":(literal){path}"
-    if mode == "mr":
-        return run_git(root, "diff", context_option, "--no-renames", base, head, "--", pathspec).stdout
-    return run_git(
-        root, "diff", "--cached", context_option, "--no-renames", base, "--", pathspec, env=env,
-    ).stdout
+def read_file_diff(root, mode, base, head, path, env, context_option="--function-context", renamed_from=None):
+    """Returns the diff of one text file; for a renamed file only the lines the move changed."""
+    pathspec = [f":(literal){name}" for name in (renamed_from, path) if name]
+    command = build_diff_command(mode, base, head, "-p", "--text", "-M", context_option)
+    return run_git(root, *command, "--", *pathspec, env=env).stdout
+
+
+def read_line_diff(root, mode, base, head, path, env, renamed_from=None):
+    """Returns the -U0 diff of one text file. A UTF-16 file is diffed by its decoded lines: git splits it at
+    bytes, so its own diff lines hold half characters."""
+    patch = read_file_diff(root, mode, base, head, path, env, "-U0", renamed_from)
+    # A listed text file holds a NUL byte only when it is UTF-16 with a byte order mark (is_binary_content).
+    if b"\0" not in patch:
+        return patch
+    head_name = f"{head}:{path}" if mode == "mr" else f":{path}"
+    old_lines = split_text_lines(read_blob_text(root, f"{base}:{renamed_from or path}", env))
+    new_lines = split_text_lines(read_blob_text(root, head_name, env))
+    return "\n".join(difflib.unified_diff(old_lines, new_lines, n=0, lineterm="")).encode("utf-8")
+
+
+def read_blob_text(root, name, env):
+    """Returns the decoded text of a blob such as HEAD:src/app.py; empty when the side does not hold the file."""
+    result = run_git(root, "cat-file", "blob", name, env=env, check=False)
+    return decode_source(result.stdout) if result.returncode == 0 else ""
+
+
+def split_text_lines(text):
+    """Splits at newlines only, as git counts lines; str.splitlines also splits at form feeds and others."""
+    lines = text.split("\n")
+    return lines[:-1] if lines[-1] == "" else lines
+
+
+def get_rename_sources(state):
+    """Returns {path: old path} of the renamed files under review."""
+    return {entry["path"]: entry["renamed_from"] for entry in state["files"] if entry.get("renamed_from")}
 
 
 def add_reading_sizes(root, mode, base, head, files):
@@ -577,8 +1231,30 @@ def add_reading_sizes(root, mode, base, head, files):
     index = open_snapshot_index(root) if mode == "diff" else contextlib.nullcontext()
     with index as env:
         for entry in readable:
-            diff = read_file_diff(root, mode, base, head, entry["path"], env)
+            diff = read_file_diff(root, mode, base, head, entry["path"], env, renamed_from=entry.get("renamed_from"))
             entry["tokens"] = estimate_tokens(len(diff))
+
+
+def format_path(path):
+    """Returns the path for one listing line: unchanged, or quoted in git's C style when it holds control
+    characters or bytes that are not UTF-8 (decoded as lone surrogates)."""
+    if not PATH_CHARACTERS_TO_ESCAPE.search(path):
+        return path
+    parts = []
+    for character in path:
+        if character in C_ESCAPES:
+            parts.append(C_ESCAPES[character])
+        elif "\udc80" <= character <= "\udcff":
+            parts.append(f"\\{ord(character) - 0xdc00:03o}")
+        elif PATH_CHARACTERS_TO_ESCAPE.match(character):
+            parts.append(f"\\{ord(character):03o}")
+        else:
+            parts.append(character)
+    return '"' + "".join(parts) + '"'
+
+
+def format_place(path, line_number):
+    return f"{format_path(path)}:{line_number}"
 
 
 def format_count(value):
@@ -602,7 +1278,8 @@ def print_files(files):
           f"each: {count_sessions(reading)}")
     for entry in files:
         print(f"  {entry['class']:<9} +{format_count(entry['added'])} -{format_count(entry['deleted'])}  "
-              f"~{format_tokens(entry.get('tokens'))}  {entry['path']}")
+              f"~{format_tokens(entry.get('tokens'))}  {format_path(entry['path'])}"
+              + (f"  ({entry['note']})" if entry.get("note") else ""))
 
 
 def run_init(arguments):
@@ -616,10 +1293,11 @@ def run_init(arguments):
 
     generated = read_generated_attributes(root, [entry["path"] for entry in files]) if root_kind == "git" else set()
     for entry in files:
-        entry["class"] = classify_file(entry["path"], entry["binary"], generated)
+        entry["class"] = classify_file(entry["path"], entry["binary"], generated, entry.get("kind"))
     add_reading_sizes(root, mode, base, head, files)
 
-    work = create_work_folder(get_work_base(root, root_kind), head[:7] if head else "nohead")
+    work_base = get_work_base(root, root_kind)
+    work = create_work_folder(work_base, head[:7] if head else "nohead")
     state = {
         "version": 1,
         "root": str(root),
@@ -652,6 +1330,31 @@ def run_init(arguments):
     if not files:
         print("no changes found; pass --base REF, --whole or --path")
     print_files(files)
+    if root_kind == "git":
+        remove_earlier_worktrees(work_base, root, work)
+
+
+def remove_earlier_worktrees(work_base, root, current_work):
+    """Removes the worktrees of earlier reviews of this checkout; one with unsaved edits is kept and named."""
+    for folder in list_work_folders(work_base):
+        if folder == current_work:
+            continue
+        with lock_state(folder):
+            try:
+                earlier = load_state(folder)
+            except ReviewError:
+                continue
+            worktree = earlier.get("worktree")
+            if earlier.get("root") != str(root) or not worktree:
+                continue
+            if check_worktree(root, worktree["path"], worktree["baseline"]) == "ok" and has_worktree_edits(worktree):
+                print(f"kept the worktree of the earlier review {folder.name}, it has unsaved edits: "
+                      f"review.py --work {folder} worktree remove")
+                continue
+            remove_worktrees(root, earlier)
+            (folder / MUTATION_RECORD).unlink(missing_ok=True)
+            save_state(folder, earlier)
+        print(f"removed the unedited worktree of the earlier review {folder.name}")
 
 
 def find_work(arguments):
@@ -662,9 +1365,10 @@ def find_work(arguments):
         return work
     root, root_kind = locate_root()
     folders = list_work_folders(get_work_base(root, root_kind))
-    if not folders:
-        raise ReviewError("no review work folder here; run init first")
-    return folders[-1]
+    for folder in reversed(folders):
+        if load_state(folder)["root"] == str(root):
+            return folder
+    raise NoWorkFolderError("no review work folder here; run init first")
 
 
 def load_review(work):
@@ -676,6 +1380,129 @@ def load_review(work):
         return json.loads(review_path.read_text(encoding="utf-8"))
     except ValueError as error:
         return f"review.json is not valid JSON: {error}"
+
+
+def list_keyed_areas(review):
+    """Returns the area-keyed objects of review.json: sections, areasSkipped, labels.sections, each group's judged."""
+    labels = review.get("labels") if isinstance(review.get("labels"), dict) else {}
+    groups = review.get("groups") if isinstance(review.get("groups"), list) else []
+    keyed = [review.get("sections"), review.get("areasSkipped"), labels.get("sections")]
+    keyed += [group.get("judged") for group in groups if isinstance(group, dict)]
+    return [container for container in keyed if isinstance(container, dict)]
+
+
+def list_area_ids(review):
+    """Returns every area id review.json uses, as a key or in "areas", repeats kept."""
+    ids = [area for container in list_keyed_areas(review) for area in container]
+    if isinstance(review.get("areas"), list):
+        ids += [area for area in review["areas"] if isinstance(area, str)]
+    return ids
+
+
+def list_findings(review):
+    sections = review.get("sections") if isinstance(review.get("sections"), dict) else {}
+    findings = []
+    for content in sections.values():
+        listed = content.get("findings") if isinstance(content, dict) else None
+        if isinstance(listed, list):
+            findings += [finding for finding in listed if isinstance(finding, dict)]
+    return findings
+
+
+def has_legacy_ids(review):
+    """Returns whether review.json holds an area id or finding letter of the nine areas before SECTIONS."""
+    if not isinstance(review, dict):
+        return False
+    if any(area in LEGACY_AREAS for area in list_area_ids(review)):
+        return True
+    return any(isinstance(finding.get("id"), str) and LEGACY_FINDING_ID.match(finding["id"])
+               for finding in list_findings(review))
+
+
+def rename_legacy_areas(review):
+    """Renames old area ids in place, keeping key order; returns the old ids that were used."""
+    used = set(list_area_ids(review))
+    for container in list_keyed_areas(review):
+        renamed = {LEGACY_AREAS.get(area, area): value for area, value in container.items()}
+        container.clear()
+        container.update(renamed)
+    if isinstance(review.get("areas"), list):
+        review["areas"] = [LEGACY_AREAS.get(area, area) for area in review["areas"]]
+    return [old for old in LEGACY_AREAS if old in used]
+
+
+def rename_legacy_findings(review):
+    """Gives findings with an old letter the new letter, with their patch paths; returns {old id: new id}."""
+    renamed = {}
+    for finding in list_findings(review):
+        old_id = finding.get("id")
+        match = LEGACY_FINDING_ID.match(old_id) if isinstance(old_id, str) else None
+        if not match:
+            continue
+        new_id = LEGACY_LETTERS[match.group(1)] + match.group(2)
+        renamed[old_id] = new_id
+        finding["id"] = new_id
+        for solution in finding.get("solutions") or []:
+            if isinstance(solution, dict) and solution.get("patch") == f"fixes/{old_id}.patch":
+                solution["patch"] = f"fixes/{new_id}.patch"
+    return renamed
+
+
+def skip_added_areas(review):
+    """Records the areas the nine-area list lacked as skipped, in areasSkipped and sections; returns their ids."""
+    known = {LEGACY_AREAS.get(area, area) for area in LEGACY_AREA_IDS}
+    skipped = review.setdefault("areasSkipped", {})
+    sections = review.get("sections")
+    if not isinstance(skipped, dict):
+        return []
+    added = [section["id"] for section in SECTIONS if section["id"] not in known and section["id"] not in skipped]
+    for area in added:
+        skipped[area] = ADDED_AREA_REASON
+        if isinstance(sections, dict):
+            sections[area] = {"applies": False, "reason": ADDED_AREA_REASON}
+    return added
+
+
+def upgrade_review(work):
+    """Rewrites a review.json recorded with the nine old areas to the ids of SECTIONS and prints each change.
+
+    Renames area ids and finding letters, the matching fixes/*.patch files and applied ids in state.json, records
+    the added areas as skipped and sets "upgradedTriage". A review without old ids is left untouched.
+    """
+    review = load_review(work)
+    if not has_legacy_ids(review):
+        return
+    with lock_state(work):
+        sections = review.get("sections") if isinstance(review.get("sections"), dict) else {}
+        old_integration = sections.get("integration") if isinstance(sections.get("integration"), dict) else {}
+        integration_ids = [finding.get("id") for finding in old_integration.get("findings") or []
+                           if isinstance(finding, dict) and isinstance(finding.get("id"), str)]
+        changes = [f"area {old} is now {LEGACY_AREAS[old]}" for old in rename_legacy_areas(review)]
+        renamed_ids = rename_legacy_findings(review)
+        changes += [f"finding {old} is now {new}" for old, new in renamed_ids.items()]
+        for old, new in renamed_ids.items():
+            patch = work / "fixes" / f"{old}.patch"
+            if patch.is_file():
+                os.replace(patch, patch.with_name(f"{new}.patch"))
+                changes.append(f"fixes/{old}.patch is now fixes/{new}.patch")
+        added = skip_added_areas(review)
+        if added:
+            changes.append(f"{', '.join(added)} skipped: {ADDED_AREA_REASON}")
+        if integration_ids:
+            moved = " ".join(renamed_ids.get(finding_id, finding_id) for finding_id in integration_ids)
+            changes.append(f"conventions holds the old integration findings {moved}; "
+                           "refile reuse or breaking-change findings by hand")
+        state = load_state(work)
+        applied = [renamed_ids.get(finding_id, finding_id) for finding_id in state["applied"]]
+        if applied != state["applied"]:
+            state["applied"] = applied
+            save_state(work, state)
+        review["upgradedTriage"] = True
+        # review.json is written last: a command stopped before this line leaves old ids, and the next status
+        # finishes the upgrade.
+        write_json_file(work / "review.json", review)
+    for change in changes:
+        print(f"upgrade: {change}")
 
 
 def summarize_findings(review):
@@ -835,18 +1662,19 @@ def get_review_state(state, review):
 def run_status(arguments):
     try:
         work = find_work(arguments)
-    except ReviewError:
-        if arguments.work:
-            raise
+    except NoWorkFolderError:
         print("state: none")
         return
+    upgrade_review(work)
     state = load_state(work)
     review = load_review(work)
     print(f"state: {get_review_state(state, review)}")
     print(f"work dir: {work}")
     base_text = f"{state['base_ref']} ({state['base'][:7]})" if state["base"] else "none"
     print(f"mode: {state['mode']}; base: {base_text}; created: {state['created']}")
-    if state["tree_key"]:
+    if state["mode"] == "mr":
+        print("code since init: not compared (merge request; run init --mr again after new pushes)")
+    elif state["tree_key"]:
         same = get_tree_key(state) == state["tree_key"]
         print(f"code since init: {'unchanged' if same else 'changed'}")
     print(f"steps done: {', '.join(state['steps']) or 'none'}")
@@ -857,10 +1685,23 @@ def run_status(arguments):
     artifact = state["artifact"]
     print(f"artifact: {artifact['slug']} version {artifact['version']}" if artifact else "artifact: none")
     worktree = state["worktree"]
-    print(f"worktree: {worktree['path']}" if worktree else "worktree: none")
+    if worktree:
+        print(f"worktree: {describe_worktree(state, worktree['path'], worktree['baseline'])}")
+    else:
+        print("worktree: none")
     base_worktree = state.get("worktree_base")
     if base_worktree:
-        print(f"base worktree: {base_worktree['path']}")
+        print(f"base worktree: {describe_worktree(state, base_worktree['path'], base_worktree['commit'])}")
+    record_path = work / MUTATION_RECORD
+    if record_path.is_file():
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            print(f"unfinished mutation: {json.loads(record_path.read_text(encoding='utf-8'))['path']}")
+
+
+def describe_worktree(state, path, commit):
+    """Returns the worktree path, followed by its condition when it cannot be used."""
+    condition = check_worktree(Path(state["root"]), path, commit)
+    return path if condition == "ok" else f"{path} ({condition})"
 
 
 def run_tree_key(arguments):
@@ -904,7 +1745,12 @@ def require_group_judged(work, number):
     review = load_triage(work, f"mark group-{number}")
     if not isinstance(review.get("areas"), list) or not review["areas"]:
         raise ReviewError(f"record \"areas\" in review.json before mark group-{number}")
-    unjudged = find_unjudged_files(read_group(review, number), list_judging_areas(review))
+    group = read_group(review, number)
+    second_pass = group.get("secondPass")
+    if group.get("risk") == "high" and not (isinstance(second_pass, str) and SECOND_PASS.match(second_pass)):
+        raise ReviewError(f"group {number} is high-risk; record groups[{number - 1}].secondPass "
+                          f"('Ran: ...' or 'Not run: <reason>') before mark group-{number}")
+    unjudged = find_unjudged_files(group, list_judging_areas(review))
     if unjudged:
         problems = []
         for area, paths in unjudged.items():
@@ -977,7 +1823,11 @@ def run_check(arguments):
         return
     matches = []
     for folder in list_work_folders(work.parent):
-        for check in load_state(folder).get("checks", []):
+        try:
+            checks = load_state(folder).get("checks", [])
+        except ReviewError:
+            continue
+        for check in checks:
             # Records written before check keys existed match by the whole tree only.
             if check.get("check_key") == check_key or check["tree_key"] == tree_key:
                 matches.append(check)
@@ -1008,8 +1858,7 @@ def run_git_without_hooks(work, folder, *args):
     return run_git(folder, "-c", f"core.hooksPath={hooks}", *args)
 
 
-def create_snapshot_commit(root):
-    tree = get_working_tree_key(root)
+def create_snapshot_commit(root, tree):
     head = resolve_commit(root, "HEAD")
     parents = ["-p", head] if head else []
     return read_git_text(
@@ -1066,38 +1915,165 @@ def remove_worktree(root, worktree):
         shutil.rmtree(path, ignore_errors=True)
 
 
-def add_detached_worktree(work, root, commit, prefix):
-    path = Path(tempfile.mkdtemp(prefix=prefix))
+def remove_worktrees(root, state):
+    """Removes the review's worktree and base worktree and clears them in the state; the caller saves it."""
+    for key in ("worktree", "worktree_base"):
+        if state.get(key):
+            remove_worktree(root, state[key])
+            state[key] = None
+
+
+def add_detached_worktree(work, root, commit, suffix=""):
+    """Adds a worktree under the user's cache folder: outside the system temp folder, whose cleaner deletes
+    old files, and outside .git, which test runners such as Jest skip."""
+    path = get_cache_folder() / "worktrees" / f"{work.name}-{hash_root(root)}{suffix}"
+    path.parent.mkdir(parents=True, exist_ok=True)
     run_git_without_hooks(work, root, "worktree", "add", "--quiet", "--detach", str(path), commit)
     return path
+
+
+def check_worktree(root, path, commit):
+    """Returns ok, missing (no folder), unregistered (git does not list it, or lists it as prunable) or
+    changed-baseline (its HEAD is no longer the commit it was made from)."""
+    path = Path(path)
+    if not path.is_dir():
+        return "missing"
+    is_prunable = list_registered_worktrees(root).get(path.resolve())
+    if is_prunable is None or is_prunable:
+        return "unregistered"
+    if resolve_commit(path, "HEAD") != commit:
+        return "changed-baseline"
+    return "ok"
+
+
+def list_registered_worktrees(root):
+    """Returns {resolved path: True when git lists it as prunable} of the repository's worktrees."""
+    listed = run_git(root, "worktree", "list", "--porcelain", "-z").stdout.decode("utf-8", "surrogateescape")
+    worktrees = {}
+    current = None
+    for field in listed.split("\0"):
+        if field.startswith("worktree "):
+            current = Path(field.removeprefix("worktree ")).resolve()
+            worktrees[current] = False
+        elif field.startswith("prunable") and current is not None:
+            worktrees[current] = True
+    return worktrees
+
+
+def has_worktree_edits(worktree):
+    """Returns True when the worktree holds changes that patch save would keep; linked paths do not count."""
+    excludes = [f":(exclude,literal){link}" for link in worktree.get("links", [])]
+    return bool(read_git_text(Path(worktree["path"]), "status", "--porcelain", "--", ".", *excludes))
+
+
+def is_process_running(pid):
+    """Returns True while a process with this id exists."""
+    if os.name == "nt":
+        # os.kill with signal 0 sends CTRL_C_EVENT on Windows instead of testing the process.
+        listing = subprocess.run(
+            ["tasklist", "/NH", "/FI", f"PID eq {pid}"], capture_output=True, text=True, check=False,
+        ).stdout
+        return str(pid) in listing.split()
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def restore_unfinished_mutation(work, worktree):
+    """Puts back the worktree file of a mutate run that was killed before it could restore the file.
+
+    Raises ReviewError while the mutate run that wrote the record still runs.
+    """
+    record_path = work / MUTATION_RECORD
+    if not record_path.is_file():
+        return
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        original = base64.b64decode(record["original"])
+        relative = record["path"]
+        pid = record.get("pid")
+    except (ValueError, KeyError, TypeError) as error:
+        raise ReviewError(f"{record_path} is damaged ({error}); delete it and run worktree reset") from error
+    if isinstance(pid, int) and pid != os.getpid() and is_process_running(pid):
+        raise ReviewError(f"mutate (process {pid}) is still testing a mutation of {relative}; retry when it ends")
+    (Path(worktree["path"]) / relative).write_bytes(original)
+    record_path.unlink()
+    print(f"restored the unfinished mutation of {relative}")
+
+
+def require_worktree(work, state):
+    """Returns the worktree when it can be used, after restoring a killed mutate run's file."""
+    root = require_git_state(state)
+    worktree = state["worktree"]
+    if not worktree:
+        raise ReviewError("no worktree; run worktree create")
+    condition = check_worktree(root, worktree["path"], worktree["baseline"])
+    if condition != "ok":
+        raise ReviewError(f"the worktree at {worktree['path']} is {condition}; run worktree create")
+    restore_unfinished_mutation(work, worktree)
+    return worktree
+
+
+def move_worktree_to_current_code(work, state, root, worktree):
+    """Returns exists, or "updated to the current code" after moving an unedited worktree to the user's code."""
+    if state["mode"] == "mr":
+        return "exists"
+    tree = get_working_tree_key(root)
+    if read_git_text(root, "rev-parse", f"{worktree['baseline']}^{{tree}}") == tree:
+        return "exists"
+    if has_worktree_edits(worktree):
+        raise ReviewError("the worktree has unsaved edits and the code changed; patch save or worktree reset first")
+    worktree["baseline"] = create_snapshot_commit(root, tree)
+    reset_worktree(work, worktree)
+    return "updated to the current code"
+
+
+def create_snapshot_worktree(work, state, root):
+    """Makes the worktree, or brings an existing one to the current code; prints its path and what was done."""
+    worktree = state["worktree"]
+    condition = check_worktree(root, worktree["path"], worktree["baseline"]) if worktree else None
+    if condition == "ok":
+        restore_unfinished_mutation(work, worktree)
+        print(f"worktree: {worktree['path']} ({move_worktree_to_current_code(work, state, root, worktree)})")
+        return
+    links = []
+    if worktree:
+        remove_worktree(root, worktree)
+        (work / MUTATION_RECORD).unlink(missing_ok=True)
+        links = worktree.get("links", [])
+    baseline = state["head"] if state["mode"] == "mr" else create_snapshot_commit(root, get_working_tree_key(root))
+    state["worktree"] = {"path": str(add_detached_worktree(work, root, baseline)), "baseline": baseline}
+    link_into_worktree(root, state["worktree"], links)
+    print(f"worktree: {state['worktree']['path']}" + (f" (recreated: was {condition})" if worktree else ""))
+
+
+def create_base_worktree(work, state, root):
+    base_worktree = state.get("worktree_base")
+    if base_worktree:
+        condition = check_worktree(root, base_worktree["path"], base_worktree["commit"])
+        if condition == "ok":
+            print(f"base worktree: {base_worktree['path']} (exists)")
+            return
+        remove_worktree(root, base_worktree)
+    path = add_detached_worktree(work, root, state["base"], "-base")
+    state["worktree_base"] = {"path": str(path), "commit": state["base"]}
+    link_into_worktree(root, state["worktree_base"], state["worktree"].get("links", []))
+    print(f"base worktree: {path}" + (f" (recreated: was {condition})" if base_worktree else ""))
 
 
 def create_worktrees(work, state, root, with_base):
     if with_base and state["base"] is None:
         raise ReviewError("a whole review has no base; run worktree create without --base")
-    worktree = state["worktree"]
-    if worktree and Path(worktree["path"]).is_dir():
-        print(f"worktree: {worktree['path']} (exists)")
-    else:
-        baseline = state["head"] if state["mode"] == "mr" else create_snapshot_commit(root)
-        path = add_detached_worktree(work, root, baseline, "hey-review-my-code-worktree-")
-        state["worktree"] = {"path": str(path), "baseline": baseline}
-        save_state(work, state)
-        print(f"worktree: {path}")
-    if not with_base:
-        return
-    base_worktree = state.get("worktree_base")
-    if base_worktree and Path(base_worktree["path"]).is_dir():
-        print(f"base worktree: {base_worktree['path']} (exists)")
-        return
-    path = add_detached_worktree(work, root, state["base"], "hey-review-my-code-base-")
-    base_worktree = {"path": str(path), "commit": state["base"]}
-    state["worktree_base"] = base_worktree
     try:
-        link_into_worktree(root, base_worktree, state["worktree"].get("links", []))
+        create_snapshot_worktree(work, state, root)
+        if with_base:
+            create_base_worktree(work, state, root)
     finally:
         save_state(work, state)
-    print(f"base worktree: {path}")
 
 
 def run_worktree(arguments):
@@ -1113,6 +2089,7 @@ def run_worktree(arguments):
     if not worktree:
         raise ReviewError("no worktree; run worktree create")
     if arguments.action == "reset":
+        worktree = require_worktree(work, state)
         reset_worktree(work, worktree)
         print(f"worktree reset to {worktree['baseline'][:7]}")
         return
@@ -1129,14 +2106,13 @@ def run_worktree(arguments):
         also_base = ", also in the base worktree" if base_worktree else ""
         print(f"linked, left out of patches: {', '.join(worktree['links'])}{also_base}")
         return
-    remove_worktree(root, worktree)
-    state["worktree"] = None
-    base_worktree = state.get("worktree_base")
-    if base_worktree:
-        remove_worktree(root, base_worktree)
-        state["worktree_base"] = None
+    if check_worktree(root, worktree["path"], worktree["baseline"]) == "ok":
+        restore_unfinished_mutation(work, worktree)
+    had_base_worktree = bool(state.get("worktree_base"))
+    remove_worktrees(root, state)
+    (work / MUTATION_RECORD).unlink(missing_ok=True)
     save_state(work, state)
-    print("worktree removed" + (", base worktree removed" if base_worktree else ""))
+    print("worktree removed" + (", base worktree removed" if had_base_worktree else ""))
 
 
 def sort_finding_ids(ids):
@@ -1163,19 +2139,16 @@ def run_patch(arguments):
     validate_finding_id(arguments.id)
     work = find_work(arguments)
     state = load_state(work)
-    require_git_state(state)
-    worktree = state["worktree"]
-    if not worktree:
-        raise ReviewError("no worktree; run worktree create")
+    worktree = require_worktree(work, state)
     path = Path(worktree["path"])
     excludes = [f":(exclude,literal){link}" for link in worktree.get("links", [])]
     run_git_without_hooks(work, path, "add", "-A", "--", ".", *excludes)
     diff = run_git_without_hooks(
-        work, path, "diff", "--cached", "--binary", "--no-renames", worktree["baseline"],
+        work, path, "diff-index", "--cached", "-p", "--binary", "--no-renames", worktree["baseline"],
     ).stdout
     if not diff:
         raise ReviewError("no changes in the worktree")
-    changed = read_git_text(path, "diff", "--cached", "--name-only", "--no-renames", worktree["baseline"])
+    changed = read_git_text(path, "diff-index", "--cached", "--name-only", "--no-renames", worktree["baseline"])
     fixes = work / "fixes"
     fixes.mkdir(exist_ok=True)
     patch_path = fixes / f"{arguments.id}.patch"
@@ -1185,10 +2158,46 @@ def run_patch(arguments):
     print("worktree reset to baseline")
 
 
+def is_patch_applied(root, patch_path):
+    return run_git(root, "apply", "--reverse", "--check", str(patch_path), check=False).returncode == 0
+
+
+def apply_patch(root, patch_path):
+    """Applies a saved patch to the user's files; returns None, or why it was not applied.
+
+    A patch whose context an earlier fix changed is merged with --3way against a snapshot index, so the user's
+    own index stays as it is. A merge that conflicts puts the touched files back as they were.
+    """
+    result = run_git(root, "apply", str(patch_path), check=False)
+    if result.returncode == 0:
+        return None
+    numstat = run_git(root, "apply", "--numstat", "-z", str(patch_path)).stdout.decode("utf-8", "surrogateescape")
+    touched = [record.split("\t", 2)[2] for record in numstat.split("\0") if record]
+    before = {path: (root / path).read_bytes() if (root / path).is_file() else None for path in touched}
+    with open_snapshot_index(root) as env:
+        merged = run_git(root, "apply", "--3way", str(patch_path), env=env, check=False)
+    if merged.returncode == 0:
+        return None
+    for path, content in before.items():
+        if content is None:
+            (root / path).unlink(missing_ok=True)
+        else:
+            (root / path).write_bytes(content)
+    if b"with conflicts" in merged.stderr:
+        return "conflicts with an earlier fix; apply by hand"
+    return result.stderr.decode("utf-8", "replace").strip()
+
+
 def run_apply(arguments):
     work = find_work(arguments)
     state = load_state(work)
     root = require_git_state(state)
+    if state["mode"] == "mr" and resolve_commit(root, "HEAD") != state["head"]:
+        short = state["head"][:7]
+        raise ReviewError(
+            f"apply needs the merge request head {short} checked out: git checkout --detach {short}, "
+            "or the request branch at that commit"
+        )
     if arguments.ids == ["all"]:
         ids = list_patch_ids(work)
     else:
@@ -1197,20 +2206,25 @@ def run_apply(arguments):
         ids = sort_finding_ids(arguments.ids)
     if not ids:
         raise ReviewError("no patches to apply")
-    applied, failed = [], []
+    applied, skipped, failed = [], [], []
     for finding_id in ids:
         patch_path = work / "fixes" / f"{finding_id}.patch"
         if not patch_path.is_file():
             failed.append((finding_id, "no saved patch"))
             continue
-        result = run_git(root, "apply", str(patch_path), check=False)
-        if result.returncode == 0:
-            applied.append(finding_id)
+        if finding_id in state["applied"] and is_patch_applied(root, patch_path):
+            skipped.append(finding_id)
+            continue
+        failure = apply_patch(root, patch_path)
+        if failure:
+            failed.append((finding_id, failure))
         else:
-            failed.append((finding_id, result.stderr.decode("utf-8", "replace").strip()))
+            applied.append(finding_id)
     state["applied"] = sort_finding_ids(set(state["applied"]) | set(applied))
     save_state(work, state)
     print(f"applied: {' '.join(applied) or 'none'}")
+    if skipped:
+        print(f"already applied: {' '.join(skipped)}")
     for finding_id, reason in failed:
         print(f"failed: {finding_id}: {reason}")
     if failed:
@@ -1255,15 +2269,13 @@ def run_mutation_command(command, folder, log_path, timeout):
         group_option = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     else:
         group_option = {"start_new_session": True}
-    with open(log_path, "wb") as log:
-        process = subprocess.Popen(
-            command, shell=True, cwd=folder, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            env=environment, **group_option,
-        )
+    with open(log_path, "wb") as log, start_child(
+        command, stop=stop_process_tree, shell=True, cwd=folder, stdin=subprocess.DEVNULL, stdout=log,
+        stderr=subprocess.STDOUT, env=environment, **group_option,
+    ) as process:
         try:
             exit_code = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            stop_process_tree(process)
             return f"Not run: timed out after {timeout} seconds"
     return "caught" if exit_code else "survived"
 
@@ -1278,8 +2290,12 @@ def run_unmutated_command(command, folder, log_path, timeout):
     return result.replace("Not run: ", "Not run: without a mutation, ", 1)
 
 
-def apply_mutation(worktree, entry, log_path, timeout):
-    """Mutates one worktree file, runs the entry's command and restores the file; returns (line, result)."""
+def apply_mutation(work, worktree, entry, log_path, timeout):
+    """Mutates one worktree file, runs the entry's command and restores the file; returns (line, result).
+
+    The original bytes and this process id go to MUTATION_RECORD first, so the next worktree command restores the
+    file when a SIGKILL stops this run before its own restore, and leaves it alone while this run lasts.
+    """
     try:
         relative = normalize_link_path(entry["path"], "mutation")
     except ReviewError as error:
@@ -1298,21 +2314,30 @@ def apply_mutation(worktree, entry, log_path, timeout):
     if count != 1:
         return None, f"Not run: find text occurs {count} times in {relative}"
     line = text.count("\n", 0, text.index(entry["find"])) + 1
+    record_path = work / MUTATION_RECORD
+    record = {"path": relative, "original": base64.b64encode(original).decode("ascii"), "pid": os.getpid()}
+    record_path.write_text(json.dumps(record), encoding="utf-8")
     try:
         path.write_bytes(text.replace(entry["find"], entry["replace"]).encode("utf-8"))
         result = run_mutation_command(entry["command"], worktree["path"], log_path, timeout)
     finally:
         path.write_bytes(original)
+        record_path.unlink(missing_ok=True)
     return line, result
+
+
+def find_mutation_result(results, mutation, command):
+    """Returns the index of an earlier result of the same mutation and command, else the index after the last."""
+    for index, result in enumerate(results):
+        if result.get("mutation") == mutation and result.get("command") == command:
+            return index
+    return len(results)
 
 
 def run_mutate(arguments):
     work = find_work(arguments)
     state = load_state(work)
-    require_git_state(state)
-    worktree = state["worktree"]
-    if not worktree:
-        raise ReviewError("no worktree; run worktree create")
+    worktree = require_worktree(work, state)
     entries = load_mutation_spec(arguments.spec)
     results_path = work / "mutations.json"
     results = json.loads(results_path.read_text(encoding="utf-8")) if results_path.is_file() else []
@@ -1320,22 +2345,28 @@ def run_mutate(arguments):
     logs.mkdir(exist_ok=True)
     unmutated_reasons = {}
     for entry in entries:
-        log_path = logs / f"{len(results) + 1}.log"
+        mutation = {key: entry[key] for key in ("path", "find", "replace")}
+        position = find_mutation_result(results, mutation, entry["command"])
+        log_path = logs / f"{position + 1}.log"
         command = entry["command"]
         if command not in unmutated_reasons:
-            unmutated_log_path = logs / f"{len(results) + 1}-unmutated.log"
+            unmutated_log_path = logs / f"{position + 1}-unmutated.log"
             unmutated_reasons[command] = run_unmutated_command(
                 command, worktree["path"], unmutated_log_path, arguments.timeout,
             )
         if unmutated_reasons[command]:
             line, result = None, unmutated_reasons[command]
         else:
-            line, result = apply_mutation(worktree, entry, log_path, arguments.timeout)
+            line, result = apply_mutation(work, worktree, entry, log_path, arguments.timeout)
         location = f"{entry['path']}:{line}" if line else entry["path"]
-        results.append({
+        outcome = {
             "group": entry["group"], "change": f"{location} {entry['note']}", "command": entry["command"],
-            "result": result,
-        })
+            "result": result, "mutation": mutation,
+        }
+        if position < len(results):
+            results[position] = outcome
+        else:
+            results.append(outcome)
         results_path.write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         log_text = f"log {log_path.name}" if log_path.is_file() else "no log"
         print(f"{result:<9} {location} {entry['note']}  [{entry['group']}; {log_text}]")
@@ -1343,14 +2374,14 @@ def run_mutate(arguments):
 
 
 def is_text(content):
-    return len(content) <= LARGEST_COUNTED_FILE and b"\0" not in content[:8000]
+    return len(content) <= LARGEST_COUNTED_FILE and not is_binary_content(content)
 
 
 def read_head_text(state, path):
     """Returns the file's text at the reviewed state, or None when it is deleted there or not text."""
     root = Path(state["root"])
     if state["mode"] == "mr":
-        result = run_git(root, "show", f"{state['head']}:{path}", check=False)
+        result = run_git(root, "cat-file", "blob", f"{state['head']}:{path}", check=False)
         if result.returncode:
             return None
         content = result.stdout
@@ -1358,7 +2389,7 @@ def read_head_text(state, path):
         content = (root / path).read_bytes()
     else:
         return None
-    return content.decode("utf-8", "replace") if is_text(content) else None
+    return decode_source(content) if is_text(content) else None
 
 
 def read_test_files(state):
@@ -1384,38 +2415,94 @@ def read_test_files(state):
     return tests
 
 
-def normalize_module_name(name):
-    return name.lower().replace("-", "_")
+def get_name_key(name):
+    """Returns the key file names compare by: lower case without "_", "-" and ".", so a_b meets AB."""
+    return NAME_KEY_SEPARATORS.sub("", name.lower())
+
+
+def get_file_stem(path):
+    return path.rsplit("/", 1)[-1].split(".")[0]
 
 
 def get_tested_name(test_path):
-    """Returns the source name a test file name points to: test_cart.py, cart_test.go, CartTests.cs give cart."""
-    stem = test_path.rsplit("/", 1)[-1].split(".")[0]
+    """Returns the name key a test file name points to: test_cart.py, cart_test.go, CartTests.cs give cart."""
+    stem = get_file_stem(test_path)
     if stem.lower().startswith("test_"):
         stem = stem[len("test_"):]
     for ending in TEST_STEM_ENDINGS:
         if stem.endswith(ending):
             stem = stem[:-len(ending)]
             break
-    return normalize_module_name(stem)
+    return get_name_key(stem)
 
 
-def find_test_signals(source_path, test_path, text):
-    """Returns how a test file refers to a source file: by file name, by an import line, by its own name."""
-    name = source_path.rsplit("/", 1)[-1]
-    stem = name.split(".")[0]
-    signals = []
-    if re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", text):
-        signals.append("path")
-    if not stem:
-        return signals
-    module_word = re.compile(rf"(?<![\w-])({re.escape(stem)}|{re.escape(stem.replace('-', '_'))})(?![\w-])")
-    if any(IMPORT_LINE.search(line) and module_word.search(line) for line in text.splitlines()):
-        signals.append("import")
-    test_name = test_path.rsplit("/", 1)[-1]
-    if is_test_name(test_name) and get_tested_name(test_path) == normalize_module_name(stem):
-        signals.append("name")
-    return signals
+def read_import_words(text):
+    """Returns the words of the text's import lines, such as cart and json in "from cart import json"."""
+    return {word for line in text.splitlines() if IMPORT_LINE.search(line) for word in IMPORT_WORD.findall(line)}
+
+
+class TestIndex:
+    """The file names, import words and tested names of every test file, looked up by source file."""
+
+    def __init__(self, tests):
+        self.by_mentioned_name = collections.defaultdict(set)
+        self.by_import_word = collections.defaultdict(set)
+        self.by_name_key = collections.defaultdict(set)
+        for test_path, text in tests.items():
+            for token in MENTIONED_NAME.findall(text.lower()):
+                self.by_mentioned_name[token.rstrip(".")].add(test_path)
+            for word in read_import_words(text):
+                self.by_import_word[word].add(test_path)
+            if is_test_name(test_path.rsplit("/", 1)[-1]):
+                self.by_name_key[get_tested_name(test_path)].add(test_path)
+
+    def find_tests(self, source_path):
+        """Returns [{"path": test, "signals": [...]}] of the tests that name the file, import it or are named after
+        it."""
+        name = source_path.rsplit("/", 1)[-1]
+        stem = get_file_stem(source_path)
+        signals = collections.defaultdict(list)
+        for test_path in self.by_mentioned_name.get(name.lower(), ()):
+            signals[test_path].append("path")
+        if stem:
+            importing = self.by_import_word.get(stem, set()) | self.by_import_word.get(stem.replace("-", "_"), set())
+            for test_path in importing:
+                signals[test_path].append("import")
+            for test_path in self.by_name_key.get(get_name_key(stem), ()):
+                signals[test_path].append("name")
+        return [{"path": test_path, "signals": signals[test_path]} for test_path in sorted(signals)]
+
+
+def link_tests(source_paths, tests, read_source_text):
+    """Returns {source path: [{"path": test, "signals": [...]}]} for the source files.
+
+    A source that a directly linked source imports also gets that source's tests it has no direct link to, with the
+    signal "via <path>" of the first such importer; a stem that more than SHARED_STEM_LIMIT sources share (index,
+    utils) links nothing this way. read_source_text(path) gives a source file's text.
+    """
+    index = TestIndex(tests)
+    links = {path: index.find_tests(path) for path in source_paths}
+    sources_by_stem = collections.defaultdict(list)
+    for path in source_paths:
+        sources_by_stem[get_file_stem(path)].append(path)
+    via_signals = collections.defaultdict(dict)
+    for linked_path in source_paths:
+        if not links[linked_path]:
+            continue
+        for word in sorted(read_import_words(read_source_text(linked_path))):
+            reached = sources_by_stem.get(word, [])
+            if len(reached) > SHARED_STEM_LIMIT:
+                continue
+            for path in reached:
+                direct_tests = {test["path"] for test in links[path]}
+                for test in links[linked_path]:
+                    if path != linked_path and test["path"] not in direct_tests:
+                        via_signals[path].setdefault(test["path"], f"via {linked_path}")
+    for path, signals in via_signals.items():
+        links[path] = links[path] + [
+            {"path": test_path, "signals": [signal]} for test_path, signal in sorted(signals.items())
+        ]
+    return links
 
 
 def to_root_path(root, path, sources):
@@ -1489,14 +2576,9 @@ def build_test_map(state, review, coverage_paths):
     root = Path(state["root"])
     tests = read_test_files(state)
     covered = read_coverage(root, coverage_paths)
-    entries = []
-    for path in list_grouped_source_files(state, review):
-        matches = []
-        for test_path, text in tests.items():
-            signals = find_test_signals(path, test_path, text)
-            if signals:
-                matches.append({"path": test_path, "signals": signals})
-        entries.append({"path": path, "tests": matches, "covered": covered.get(path)})
+    source_paths = list_grouped_source_files(state, review)
+    links = link_tests(source_paths, tests, lambda path: read_head_text(state, path) or "")
+    entries = [{"path": path, "tests": links[path], "covered": covered.get(path)} for path in source_paths]
     kinds = {os.path.splitext(path)[1] for path in tests if is_test_name(path.rsplit("/", 1)[-1])}
     kinds.update(os.path.splitext(test["path"])[1] for entry in entries for test in entry["tests"])
     for entry in entries:
@@ -1539,7 +2621,7 @@ def list_diff_lines(diff, sign):
     """
     side = 2 if sign == "+" else 1
     line_number = None
-    for line in diff.decode("utf-8", "replace").split("\n"):
+    for line in map(decode_source_line, diff.split(b"\n")):
         header = HUNK_HEADER.match(line)
         if header:
             line_number = int(header.group(side))
@@ -1557,87 +2639,483 @@ def list_listing_paths(work, state, group_number):
     return [path for path in paths if path in group_files]
 
 
-def find_changed_names(state, sign, paths):
-    """Returns {name: ["path:line", ...]} of the identifiers on added ("+") or deleted ("-") lines of the files."""
-    root = Path(state["root"])
-    names = {}
-    index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
-    with index as env:
-        for path in paths:
-            diff = read_file_diff(root, state["mode"], state["base"], state["head"], path, env, "-U0")
-            for line_number, text in list_diff_lines(diff, sign):
-                for match in IDENTIFIER.finditer(text):
-                    names.setdefault(match.group(), []).append(f"{path}:{line_number}")
-    return names
-
-
-def run_git_grep(root, *arguments, env=None, input_bytes=None):
+def run_git_grep(root, *arguments, env=None):
     """Returns the output lines of git grep; no match gives no lines, a failure raises ReviewError."""
-    result = run_git(root, "grep", *arguments, env=env, check=False, input_bytes=input_bytes)
+    result = run_git(root, *GREP_PINNED, "grep", "--no-color", *arguments, env=env, check=False)
     if result.returncode > 1:
         raise ReviewError(f"git grep failed: {result.stderr.decode('utf-8', 'replace').strip()}")
-    return result.stdout.decode("utf-8", "replace").split("\n")
+    return result.stdout.decode("utf-8", "surrogateescape").split("\n")
 
 
-def find_base_names(state, names):
-    """Returns the names that occur as whole words anywhere in the base tree."""
-    patterns = "".join(f"{name}\n" for name in names).encode("utf-8")
-    return set(run_git_grep(
-        Path(state["root"]), "-o", "-h", "-w", "-F", "-I", "-f", "-", state["base"], input_bytes=patterns,
-    ))
+def get_head_tree(state, env):
+    """Returns the tree of the reviewed state: the pushed head of a merge request, else the snapshot index in env."""
+    if state["mode"] == "mr":
+        return state["head"]
+    return read_git_text(Path(state["root"]), "write-tree", env=env)
 
 
-def get_quote_characters(suffix):
-    if suffix == ".rs":
-        return '"'
-    if suffix in SCRIPT_SUFFIXES or suffix == ".go":
-        return "\"'`"
-    return "" if suffix in MARKUP_SUFFIXES else "\"'"
+def list_tree_blobs(root, tree, classes):
+    """Returns ([(object id, path)], left out) of the regular files of the tree whose class is listed.
+
+    Files over LARGEST_COUNTED_FILE are left out as well. left out counts the files skipped, by "<class> files"
+    and by OVER_SIZE_LABEL.
+    """
+    listing = run_git(root, "ls-tree", "-r", "-l", "-z", "--full-tree", tree).stdout
+    blobs = []
+    left_out = collections.Counter()
+    for entry in filter(None, listing.split(b"\0")):
+        details, raw_path = entry.split(b"\t", 1)
+        mode, kind, object_id, size = details.split()
+        if kind != b"blob" or mode.decode() in FILE_KINDS:
+            continue
+        path = raw_path.decode("utf-8", "surrogateescape")
+        file_class = classify_file(path, False, set())
+        if file_class not in classes:
+            left_out[f"{file_class} files"] += 1
+        elif int(size) > LARGEST_COUNTED_FILE:
+            left_out[OVER_SIZE_LABEL] += 1
+        else:
+            blobs.append((object_id.decode(), path))
+    return blobs, left_out
 
 
-def scan_source_lines(path, text):
+def stream_blobs(root, blobs):
+    """Yields (path, content) of the text blobs of [(object id, path)], read by one git cat-file --batch.
+
+    A blob git counts as binary is skipped; UTF-16 text comes as UTF-8, and a UTF-8 byte order mark is dropped.
+    """
+    # The ids come from a file, not a pipe: written to a pipe up front they would fill git's input while git waits
+    # for this loop to read its output, and a writer thread can leave a lock broken when a signal stops review.py.
+    with tempfile.TemporaryFile() as id_file:
+        id_file.write("".join(f"{object_id}\n" for object_id, _path in blobs).encode())
+        id_file.seek(0)
+        command = ["git", "-C", str(root), *CAT_FILE_LIMITS, "cat-file", "--batch"]
+        with start_child(
+            command, stdin=id_file, stdout=subprocess.PIPE, env=get_git_environment(), preexec_fn=CHILD_SETUP,
+        ) as batch:
+            for _object_id, path in blobs:
+                header = batch.stdout.readline().split()
+                if len(header) != 3:
+                    raise ReviewError(f"git cat-file gave no content for {format_path(path)}")
+                content = batch.stdout.read(int(header[2]))
+                batch.stdout.read(1)
+                text_bytes = to_utf8_text(content)
+                if text_bytes is not None:
+                    yield path, text_bytes
+
+
+def to_utf8_text(content):
+    """Returns the bytes of a text file as UTF-8 without a byte order mark, or None when they are binary."""
+    if is_binary_content(content):
+        return None
+    if content.startswith(UTF16_MARKS):
+        content = decode_source(content).encode("utf-8")
+    return content.removeprefix(codecs.BOM_UTF8)
+
+
+def list_head_sources(state, env, classes):
+    """Returns (iterable of (path, UTF-8 bytes), left out) of the text files of the reviewed state whose class is
+    listed: the head tree of a git review, the files on disk of a folder review.
+
+    env is the snapshot index of a git review outside merge request mode. left out is that of list_tree_blobs.
+    """
+    root = Path(state["root"])
+    if state["root_kind"] == "git":
+        blobs, left_out = list_tree_blobs(root, get_head_tree(state, env), classes)
+        return stream_blobs(root, blobs), left_out
+    paths = []
+    left_out = collections.Counter()
+    for path in list_working_files(state):
+        file_class = classify_file(path, False, set())
+        if file_class not in classes:
+            left_out[f"{file_class} files"] += 1
+        elif (root / path).stat().st_size > LARGEST_COUNTED_FILE:
+            left_out[OVER_SIZE_LABEL] += 1
+        else:
+            paths.append(path)
+    return read_folder_sources(root, paths), left_out
+
+
+def read_folder_sources(root, paths):
+    for path in paths:
+        text_bytes = to_utf8_text((root / path).read_bytes())
+        if text_bytes is not None:
+            yield path, text_bytes
+
+
+def find_name_tokens(content, word_names, sigil_names):
+    """Returns the names of both sets that occur as whole tokens in the bytes."""
+    found = word_names.intersection(content.translate(NON_WORD_TO_SPACE).split())
+    if sigil_names:
+        found |= sigil_names.intersection(content.translate(NON_NAME_TO_SPACE).split())
+    return found
+
+
+def find_words(root, tree, names, classes=READ_CLASSES, with_lines=False):
+    """Returns ({name: [(path, line number), ...]}, left out) for the names that occur as whole words in the tree.
+
+    A word is a run of ASCII letters, digits, "_" and non-ASCII bytes, so an ASCII name matches where git grep -w
+    matches it; a name holding "$" or "#" matches a whole run of those characters and word bytes. Without
+    with_lines, each file holding a name is one place with line number None. left out is that of list_tree_blobs.
+    """
+    if not names:
+        return {}, collections.Counter()
+    blobs, left_out = list_tree_blobs(root, tree, classes)
+    return search_words(stream_blobs(root, blobs), names, with_lines), left_out
+
+
+def find_head_words(state, env, names, classes, with_lines=False):
+    """Returns find_words for the reviewed state: the head tree of a git review, the files of a folder review.
+
+    env is the snapshot index of a git review outside merge request mode.
+    """
+    if not names:
+        return {}, collections.Counter()
+    sources, left_out = list_head_sources(state, env, classes)
+    return search_words(sources, names, with_lines), left_out
+
+
+def split_name_keys(names):
+    """Returns ({UTF-8 key: name}, word keys, sigil keys) for find_name_tokens."""
+    keys = {name.encode("utf-8", "surrogateescape"): name for name in names}
+    word_names = {key for key in keys if key.translate(NON_WORD_TO_SPACE) == key}
+    return keys, word_names, keys.keys() - word_names
+
+
+def search_words(sources, names, with_lines):
+    """Returns the places of find_words in the (path, UTF-8 bytes) sources."""
+    keys, word_names, sigil_names = split_name_keys(names)
+    places = {}
+    for path, content in sources:
+        found = find_name_tokens(content, word_names, sigil_names)
+        if not found:
+            continue
+        if not with_lines:
+            for key in found:
+                places.setdefault(keys[key], []).append((path, None))
+            continue
+        found_words, found_sigils = found & word_names, found & sigil_names
+        for number, line in enumerate(content.split(b"\n"), 1):
+            for key in find_name_tokens(line, found_words, found_sigils):
+                places.setdefault(keys[key], []).append((path, number))
+    return places
+
+
+def print_left_out(left_out):
+    """Prints the line that names the files a word search left out; nothing when it searched every file."""
+    if left_out:
+        labels = sorted(left_out, key=lambda label: (label == OVER_SIZE_LABEL, label))
+        print("not searched: " + ", ".join(f"{label} ({left_out[label]})" for label in labels))
+
+
+def build_code_pattern(syntax, hash_bracket_is_attribute):
+    """Returns the regex that finds, in code, the next token that opens a comment, a string or another literal.
+
+    Each alternative is a named group, in the order that settles two tokens starting at one place.
+    """
+    groups = []
+    if syntax.form == "php":
+        if hash_bracket_is_attribute:
+            groups.append(("attribute", re.escape("#[")))
+        groups.append(("heredoc", PHP_HEREDOC.pattern))
+    if syntax.form == "rust":
+        groups.append(("character", RUST_CHARACTER.pattern))
+    openings = sorted((opening for opening, _closing in syntax.blocks), key=len, reverse=True)
+    groups.append(("block", "|".join(map(re.escape, openings))))
+    groups.append(("line", "|".join(map(re.escape, syntax.line_markers))))
+    if syntax.form == "python":
+        groups.append(("docstring", "\"\"\"|'''"))
+    if syntax.form == "triple":
+        groups.append(("raw", '"""'))
+    if syntax.form == "csharp":
+        groups.append(("raw", CSHARP_RAW_QUOTES.pattern))
+        groups.append(("verbatim", re.escape('$@"') + "|" + re.escape('@$"') + "|" + re.escape('@"')))
+    groups.append(("quote", "|".join(map(re.escape, syntax.quotes))))
+    groups.append(("spanning", "|".join(map(re.escape, syntax.spanning_quotes))))
+    groups.append(("rawquote", "|".join(map(re.escape, syntax.raw_quotes))))
+    if syntax.form == "script":
+        groups.extend([("template", "`"), ("slash", "/"), ("brace", "[{}]")])
+    return re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in groups if pattern))
+
+
+@functools.lru_cache(maxsize=None)
+def get_code_pattern(syntax, hash_bracket_is_attribute):
+    return build_code_pattern(syntax, hash_bracket_is_attribute)
+
+
+@functools.lru_cache(maxsize=None)
+def get_closing_pattern(closing, escapes, doubled):
+    """Returns the regex that finds the end of a string or comment: its closing text, or an escape to skip."""
+    alternatives = [re.escape(closing)]
+    if doubled:
+        alternatives.insert(0, re.escape(closing * 2))
+    if escapes:
+        alternatives.insert(0, r"\\.")
+    return re.compile("|".join(alternatives))
+
+
+@functools.lru_cache(maxsize=None)
+def get_nested_block_pattern(opening, closing):
+    return re.compile(f"{re.escape(opening)}|{re.escape(closing)}")
+
+
+TEMPLATE_PART = re.compile(r"\\.|`|\$\{")
+
+
+class OpenSpan:
+    """A comment, string, heredoc, template literal or template interpolation that may run past its line."""
+
+    def __init__(self, kind, closing="", opening="", escapes=True, doubled=False, spans=True, comment=False):
+        self.kind = kind
+        self.closing = closing
+        self.opening = opening
+        self.escapes = escapes
+        self.doubled = doubled
+        self.spans = spans
+        self.comment = comment
+        self.depth = 1
+
+
+def find_regex_end(line, position):
+    """Returns the position after the "/" that closes a regex literal whose body starts at position, else None."""
+    in_class = False
+    while position < len(line):
+        character = line[position]
+        if character == "\\":
+            position += 2
+            continue
+        if character == "[":
+            in_class = True
+        elif character == "]":
+            in_class = False
+        elif character == "/" and not in_class:
+            return position + 1
+        position += 1
+    return None
+
+
+class SourceScanner:
+    """Splits the lines of one source file into code and comment; comments and strings carry over lines."""
+
+    def __init__(self, syntax, hash_bracket_is_attribute=True):
+        self.syntax = syntax
+        self.code_pattern = get_code_pattern(syntax, hash_bracket_is_attribute)
+        self.block_closings = dict(syntax.blocks)
+        self.open_spans = []
+        self.code = []
+        self.literals = []
+        self.comments = []
+        self.holds_comment = False
+        self.starts_in_comment = False
+
+    def scan_line(self, line):
+        """Returns (code, holds a comment) of the next line: the code without comments and string contents.
+
+        Afterwards, literals holds the line's string, template, heredoc and regex contents that the code leaves out,
+        comments the line's comment parts with their markers, and starts_in_comment tells whether the line begins
+        inside a block comment or docstring opened on an earlier line.
+        """
+        self.code, self.literals, self.comments, self.holds_comment, position = [], [], [], False, 0
+        self.starts_in_comment = bool(self.open_spans) and self.open_spans[-1].comment
+        if self.open_spans and self.open_spans[-1].kind == "heredoc":
+            position = self.close_heredoc(line)
+            if position is None:
+                self.literals.append(line)
+        while position is not None and position < len(line):
+            span = self.open_spans[-1] if self.open_spans else None
+            if span is None or span.kind == "interpolation":
+                position = self.read_code(line, position)
+            elif span.kind == "block":
+                position = self.read_block(line, position, span)
+            elif span.kind == "string":
+                position = self.read_string(line, position, span)
+            else:
+                position = self.read_template(line, position)
+        if self.open_spans and self.open_spans[-1].kind == "string" and not self.open_spans[-1].spans:
+            self.open_spans.pop()
+        return "".join(self.code), self.holds_comment
+
+    def read_code(self, line, position):
+        match = self.code_pattern.search(line, position)
+        if not match:
+            self.code.append(line[position:])
+            return None
+        self.code.append(line[position:match.start()])
+        return self.open_token(line, match)
+
+    def open_token(self, line, match):
+        """Acts on a token the code pattern found; returns where reading goes on, or None at the line end."""
+        kind, token, end = match.lastgroup, match.group(), match.end()
+        if kind == "line":
+            self.holds_comment = True
+            self.comments.append(line[match.start():])
+            return None
+        if kind == "block":
+            return self.open_comment(token, self.block_closings[token], end)
+        if kind == "docstring" and not "".join(self.code).strip():
+            return self.open_comment(token, token, end)
+        if kind == "slash":
+            return self.read_slash(line, match.start(), end)
+        if kind == "brace":
+            self.count_brace(token)
+        elif kind == "template":
+            self.open_spans.append(OpenSpan("template"))
+        elif kind == "heredoc":
+            self.open_spans.append(OpenSpan("heredoc", closing=match.group("heredoc_name")))
+            token = '"'
+        elif kind in ("docstring", "spanning"):
+            self.open_spans.append(OpenSpan("string", closing=token))
+        elif kind == "quote":
+            self.open_spans.append(OpenSpan("string", closing=token, spans=False))
+        elif kind in ("raw", "rawquote"):
+            self.open_spans.append(OpenSpan("string", closing=token.lstrip("$"), escapes=False))
+        elif kind == "verbatim":
+            self.open_spans.append(OpenSpan("string", closing='"', escapes=False, doubled=True))
+        self.code.append(token)
+        return end
+
+    def open_comment(self, opening, closing, end):
+        self.holds_comment = True
+        self.code.append(" ")
+        self.comments.append(opening)
+        self.open_spans.append(OpenSpan("block", closing=closing, opening=opening, comment=True))
+        return end
+
+    def read_slash(self, line, start, end):
+        """Drops a regex literal's body; a "/" that divides stays code."""
+        if REGEX_LITERAL_AFTER.search("".join(self.code)):
+            regex_end = find_regex_end(line, end)
+            if regex_end is not None:
+                while regex_end < len(line) and line[regex_end].isalpha():
+                    regex_end += 1
+                self.code.append('""')
+                self.literals.append(line[end:regex_end])
+                return regex_end
+        self.code.append(line[start:end])
+        return end
+
+    def count_brace(self, brace):
+        span = self.open_spans[-1] if self.open_spans else None
+        if span is None or span.kind != "interpolation":
+            return
+        span.depth += 1 if brace == "{" else -1
+        if span.depth == 0:
+            self.open_spans.pop()
+
+    def read_block(self, line, position, span):
+        self.holds_comment = self.holds_comment or span.comment
+        if not self.syntax.nested_blocks:
+            end = line.find(span.closing, position)
+            if end < 0:
+                self.comments.append(line[position:])
+                return None
+            self.open_spans.pop()
+            self.comments.append(line[position:end + len(span.closing)])
+            return end + len(span.closing)
+        for match in get_nested_block_pattern(span.opening, span.closing).finditer(line, position):
+            span.depth += 1 if match.group() == span.opening else -1
+            if span.depth == 0:
+                self.open_spans.pop()
+                self.comments.append(line[position:match.end()])
+                return match.end()
+        self.comments.append(line[position:])
+        return None
+
+    def read_string(self, line, position, span):
+        pattern = get_closing_pattern(span.closing, span.escapes, span.doubled)
+        for match in pattern.finditer(line, position):
+            if match.group() == span.closing:
+                self.open_spans.pop()
+                self.code.append(span.closing)
+                self.literals.append(line[position:match.start()])
+                return match.end()
+        self.literals.append(line[position:])
+        return None
+
+    def read_template(self, line, position):
+        for match in TEMPLATE_PART.finditer(line, position):
+            if match.group() == "`":
+                self.open_spans.pop()
+                self.code.append("`")
+                self.literals.append(line[position:match.start()])
+                return match.end()
+            if match.group() == "${":
+                self.open_spans.append(OpenSpan("interpolation"))
+                self.code.append("${")
+                self.literals.append(line[position:match.start()])
+                return match.end()
+        self.literals.append(line[position:])
+        return None
+
+    def close_heredoc(self, line):
+        """Returns the position after a heredoc's closing identifier at the line start, else None."""
+        closing = self.open_spans[-1].closing
+        stripped = line.lstrip()
+        after = stripped[len(closing):len(closing) + 1]
+        if not stripped.startswith(closing) or after.isalnum() or after == "_":
+            return None
+        self.open_spans.pop()
+        self.code.append('"')
+        return len(line) - len(stripped) + len(closing)
+
+
+def scan_source_lines(path, text, hash_bracket_is_attribute=True):
     """Yields (line number, code, holds a comment) for each line of a source file.
 
-    The code drops every comment and the content of string literals; a Python docstring counts as a comment.
+    The code drops every comment and the content of string, template and regex literals; a Python docstring counts
+    as a comment. hash_bracket_is_attribute tells whether "#[" opens a PHP 8 attribute rather than a comment.
     """
-    suffix = os.path.splitext(path)[1].lower()
-    markers, blocks = COMMENT_SYNTAX.get(suffix, UNKNOWN_COMMENTS)
-    quotes = get_quote_characters(suffix)
-    closing, closing_is_comment = None, False
+    scanner = make_scanner(path, hash_bracket_is_attribute)
     for number, line in enumerate(text.split("\n"), 1):
-        code, holds_comment, position, quote = [], False, 0, None
-        while position < len(line):
-            if closing:
-                holds_comment = holds_comment or closing_is_comment
-                end = line.find(closing, position)
-                if end < 0:
-                    break
-                position, closing = end + len(closing), None
-                code.append(" ")
-                continue
-            character = line[position]
-            if quote:
-                if character == quote:
-                    code.append(character)
-                    quote = None
-                position += 2 if character == "\\" else 1
-                continue
-            if markers and line.startswith(markers, position):
-                holds_comment = True
-                break
-            block = next((pair for pair in blocks if line.startswith(pair[0], position)), None)
-            if suffix == ".py" and line.startswith(TRIPLE_QUOTES, position):
-                closing, closing_is_comment = line[position:position + 3], not "".join(code).strip()
-                position += 3
-            elif block:
-                closing, closing_is_comment = block[1], True
-                position += len(block[0])
-            else:
-                if character in quotes:
-                    quote = character
-                code.append(character)
-                position += 1
-        yield number, "".join(code), holds_comment
+        code, holds_comment = scanner.scan_line(line)
+        yield number, code, holds_comment
+
+
+def make_scanner(path, hash_bracket_is_attribute=True):
+    """Returns a SourceScanner for the language of the path's suffix."""
+    suffix = os.path.splitext(path)[1].lower()
+    return SourceScanner(SOURCE_SYNTAX.get(suffix, UNKNOWN_SYNTAX), hash_bracket_is_attribute)
+
+
+def read_php_major_version(composer_text):
+    """Returns the lowest PHP major version that a composer.json requires, or None when it names none."""
+    with contextlib.suppress(json.JSONDecodeError, AttributeError, TypeError):
+        version = PHP_VERSION.search(json.loads(composer_text).get("require", {}).get("php", ""))
+        return int(version.group()) if version else None
+    return None
+
+
+def has_php_attributes(state, path, folder_answers):
+    """Tells whether "#[" opens an attribute in the PHP file: its nearest composer.json allows PHP below 8, or not.
+
+    Without a composer.json, or one that names no PHP version, PHP 8 is assumed. folder_answers caches the answer
+    per folder across calls.
+    """
+    folder = get_folder(path)
+    walked = []
+    answer = True
+    while folder not in folder_answers:
+        walked.append(folder)
+        composer = read_head_text(state, posixpath.join(folder, "composer.json").removeprefix("./"))
+        major = read_php_major_version(composer) if composer is not None else None
+        if composer is not None or folder == ".":
+            answer = major is None or major >= 8
+            break
+        folder = get_folder(folder)
+    else:
+        answer = folder_answers[folder]
+    folder_answers.update(dict.fromkeys(walked, answer))
+    return answer
+
+
+def scan_head_lines(state, path, text, folder_answers):
+    """Yields scan_source_lines of a file at the reviewed state, with the PHP version of its project."""
+    yield from scan_source_lines(path, text, reads_hash_bracket_as_attribute(state, path, folder_answers))
+
+
+def reads_hash_bracket_as_attribute(state, path, folder_answers):
+    """Tells whether "#[" opens an attribute in the file: in every file but PHP below version 8."""
+    return has_php_attributes(state, path, folder_answers) if path.lower().endswith(".php") else True
 
 
 def find_matching_parenthesis(tokens, start, step):
@@ -1652,15 +3130,29 @@ def find_matching_parenthesis(tokens, start, step):
     return position
 
 
-def list_parameter_names(tokens):
+def find_arrow_parameters_end(tokens, arrow):
+    """Returns the index of the ")" that closes the parameters of the arrow function at index arrow, else None.
+
+    A TypeScript return type may stand between them: `(input: string): number =>`.
+    """
+    for position in range(arrow - 1, -1, -1):
+        token = tokens[position]
+        if token == ")" and (position == arrow - 1 or tokens[position + 1] == ":"):
+            return position
+        if token in ("=", ";", "{", "=>"):
+            return None
+    return None
+
+
+def list_parameter_names(tokens, words=LANGUAGE_WORDS):
     """Returns the parameter names in the parentheses after a defining word or before "=>"."""
     names = []
     for index, token in enumerate(tokens):
         if token in DEFINING_WORDS and "(" in tokens[index:]:
             opening = tokens.index("(", index)
             closing = find_matching_parenthesis(tokens, opening, 1)
-        elif token == "=>" and index and tokens[index - 1] == ")":
-            closing = index - 1
+        elif token == "=>" and index and find_arrow_parameters_end(tokens, index) is not None:
+            closing = find_arrow_parameters_end(tokens, index)
             opening = find_matching_parenthesis(tokens, closing, -1)
         else:
             continue
@@ -1668,7 +3160,7 @@ def list_parameter_names(tokens):
         for position in range(max(opening + 1, 1), min(closing, len(tokens) - 1)):
             name = tokens[position]
             depth += {"(": 1, ")": -1}.get(name, 0)
-            is_name = WORD_TOKEN.fullmatch(name) and name not in LANGUAGE_WORDS
+            is_name = WORD_TOKEN.fullmatch(name) and name not in words
             if depth == 0 and is_name and tokens[position - 1] in PARAMETER_OPENERS \
                     and tokens[position + 1] in PARAMETER_ENDS:
                 names.append(name)
@@ -1701,75 +3193,919 @@ def is_declared_at(tokens, index, code):
     return before == "?" and re.search(rf"\w\?\s+{re.escape(name)}\b", code) is not None
 
 
-def list_declared_names(code):
-    """Returns the names a line of code likely declares; the code holds no comments and no string contents."""
-    if code.lstrip().startswith("#"):
-        return []
-    tokens = CODE_TOKEN.findall(code)
-    declared = [
-        token for index, token in enumerate(tokens)
-        if WORD_TOKEN.fullmatch(token) and token not in LANGUAGE_WORDS and is_declared_at(tokens, index, code)
-    ]
-    return list(dict.fromkeys(declared + list_parameter_names(tokens)))
+@functools.cache
+def is_word_token(token):
+    """Tells whether a code token is a word; cached, since a file asks about the same few tokens again and again."""
+    return WORD_TOKEN.fullmatch(token) is not None
+
+
+def is_name_token(token, words):
+    return token is not None and is_word_token(token) and token not in words
+
+
+def is_type_end(tokens, words):
+    """Tells whether the tokens end with a type, so that a name after them is declared (C# `List<int> items`)."""
+    last = tokens[-1] if tokens else None
+    if last is None:
+        return False
+    if WORD_TOKEN.fullmatch(last):
+        return not last.startswith("$") and (last not in words or last in CSHARP_TYPE_WORDS)
+    if last == ">":
+        return "<" in tokens
+    if last == "]":
+        return len(tokens) > 1 and tokens[-2] == "["
+    return last == "?" and len(tokens) > 1 and WORD_TOKEN.fullmatch(tokens[-2]) is not None
+
+
+class OpenBlock:
+    """A "{" still open: its kind and the parenthesis depth to restore when it closes."""
+
+    def __init__(self, kind, parenthesis_depth):
+        self.kind = kind
+        self.parenthesis_depth = parenthesis_depth
+
+
+class DeclarationReader:
+    """Finds the names the lines of one source file declare, with the kind of each declaration.
+
+    Kinds: type, function, method, parameter, field, constant, variable. Brace languages keep a stack of the open
+    blocks with their kind: member (class, interface or type body), enum, literal (object literal, array or
+    initializer), pattern (destructuring), namespace and code. Python keeps the indents of open class bodies.
+    """
+
+    def __init__(self, path):
+        self.language = LANGUAGE_BY_SUFFIX.get(os.path.splitext(path)[1].lower(), "other")
+        self.words = WORDS_BY_LANGUAGE[self.language]
+        self.blocks = []
+        self.statement = []
+        self.pending_block = None
+        self.parenthesis_depth = 0
+        self.parameter_depth = None
+        self.python_classes = []
+
+    def read_line(self, code):
+        """Returns [(name, kind), ...] of the names one line of code declares, each name once."""
+        tokens = CODE_TOKEN.findall(code)
+        if self.language == "python":
+            found = self.read_python_line(code, tokens)
+            found += [(name, "parameter") for name in list_parameter_names(tokens, self.words)]
+        elif self.language != "script" and code.lstrip().startswith("#"):
+            found = []
+        else:
+            found = self.read_brace_line(tokens, code)
+        kinds = {}
+        for name, kind in found:
+            if kind in ("variable", "field") and ALL_CAPITALS.fullmatch(name):
+                kind = "constant"
+            kinds.setdefault(name, kind)
+        return list(kinds.items())
+
+    def read_python_line(self, code, tokens):
+        depth_at_start = self.parenthesis_depth
+        self.parenthesis_depth = max(0, depth_at_start + sum(OPENING_BRACKETS.get(token, 0) for token in tokens))
+        if not tokens:
+            return []
+        found = []
+        if depth_at_start == 0:
+            is_member = self.enter_python_line(len(code) - len(code.lstrip()), tokens[0])
+            found += self.read_python_statement(tokens, is_member)
+        return found + self.read_python_bindings(tokens)
+
+    def enter_python_line(self, indent, first_token):
+        """Follows the open class bodies; tells whether the line sits directly in a class body."""
+        while self.python_classes and indent <= self.python_classes[-1][0]:
+            self.python_classes.pop()
+        is_member = False
+        if self.python_classes:
+            body = self.python_classes[-1]
+            if body[1] is None:
+                body[1] = indent
+            is_member = indent == body[1]
+        if first_token == "class":
+            self.python_classes.append([indent, None])
+        return is_member
+
+    def read_python_statement(self, tokens, is_member):
+        """Returns the names a Python statement declares: class, def, type alias or assignment targets."""
+        start = 1 if tokens[0] == "async" and len(tokens) > 1 else 0
+        first = tokens[start]
+        name = tokens[start + 1] if len(tokens) > start + 1 else None
+        if first == "class" and is_name_token(name, self.words):
+            return [(name, "type")]
+        if first == "def" and is_name_token(name, self.words):
+            return [(name, "method" if is_member else "function")]
+        if first == "type" and is_name_token(name, self.words) and tokens[start + 2:start + 3] in (["="], ["["]):
+            return [(name, "type")]
+        if first in self.words and first != "self":
+            return []
+        target_kind = "field" if is_member else "variable"
+        found = []
+        for target in split_assignment_targets(tokens):
+            if len(target) == 3 and target[:2] == ["self", "."]:
+                found.append((target[2], "field"))
+            else:
+                found += [(name, target_kind) for name in list_target_names(target, self.words)]
+        return found
+
+    def read_python_bindings(self, tokens):
+        """Returns the names bound anywhere in a line: for targets, as targets, := targets, lambda parameters."""
+        found = []
+        for index, token in enumerate(tokens):
+            if token == "for" and "in" in tokens[index:]:
+                target = tokens[index + 1:tokens.index("in", index)]
+                found += [(name, "variable") for name in list_target_names(target, self.words)]
+            elif token == "as" and index + 1 < len(tokens) and is_name_token(tokens[index + 1], self.words):
+                found.append((tokens[index + 1], "variable"))
+            elif token == ":=" and index and is_name_token(tokens[index - 1], self.words):
+                found.append((tokens[index - 1], "variable"))
+            elif token == "lambda" and ":" in tokens[index:]:
+                parameters = tokens[index + 1:tokens.index(":", index)]
+                found += [(name, "parameter") for name in list_target_names(parameters, self.words)]
+        return found
+
+    def read_brace_line(self, tokens, code):
+        found = []
+        arrow_parameters = set(list_parameter_names(tokens, self.words))
+        for index, token in enumerate(tokens):
+            after = tokens[index + 1] if index + 1 < len(tokens) else None
+            if token == "{":
+                self.open_block()
+            elif token == "}":
+                self.close_block()
+            elif token == ";" and self.parenthesis_depth == 0:
+                self.end_statement()
+            else:
+                if is_name_token(token, self.words):
+                    if token in arrow_parameters:
+                        kind = "parameter"
+                    elif self.language == "other":
+                        kind = self.find_other_kind(tokens, index, code)
+                    else:
+                        kind = self.find_kind(token, after)
+                    if kind:
+                        found.append((token, kind))
+                self.follow_token(token, after)
+        return found
+
+    def follow_token(self, token, after):
+        """Keeps the parenthesis depth, the parameter list and the kind of the next block up to date."""
+        previous = self.statement[-1] if self.statement else None
+        if token in ("(", "["):
+            self.parenthesis_depth += 1
+        elif token in (")", "]"):
+            self.parenthesis_depth = max(0, self.parenthesis_depth - 1)
+            if self.parameter_depth and self.parenthesis_depth < self.parameter_depth:
+                self.parameter_depth = None
+        if token in TYPE_WORDS and previous not in (":", ",", "."):
+            self.pending_block = "enum" if token == "enum" else "member"
+        elif token == "type" and self.language == "script" and self.statement in SCRIPT_STATEMENT_PREFIXES \
+                and is_name_token(after, set()):
+            self.pending_block = "member"
+        elif token in ("namespace", "module") and not self.statement:
+            self.pending_block = "namespace"
+        self.statement.append(token)
+
+    def open_block(self):
+        previous = self.statement[-1] if self.statement else None
+        context = self.blocks[-1].kind if self.blocks else None
+        if self.pending_block:
+            kind = self.pending_block
+        elif self.language == "script" and (previous in DECLARATORS or context == "pattern" and previous in
+                                            ("{", ",", ":")):
+            kind = "pattern"
+        elif previous in LITERAL_OPENERS or (self.language != "script" and "new" in self.statement) \
+                or (self.language == "script" and self.statement[:1] in (["import"], ["export"])
+                    and previous in MODULE_LIST_OPENERS):
+            kind = "literal"
+        elif previous == ":" and self.language == "script":
+            # A type literal after an annotation, unless the colon ends a case label or a literal key.
+            if self.statement[:1] in (["case"], ["default"]):
+                kind = "code"
+            else:
+                kind = "literal" if context == "literal" else "member"
+        else:
+            kind = "code"
+        self.blocks.append(OpenBlock(kind, self.parenthesis_depth))
+        self.pending_block = None
+        if kind in ("literal", "pattern"):
+            self.statement.append("{")
+        else:
+            self.statement = []
+            self.parenthesis_depth = 0
+
+    def close_block(self):
+        block = self.blocks.pop() if self.blocks else OpenBlock("code", 0)
+        if block.kind in ("literal", "pattern"):
+            self.statement.append("}")
+            return
+        self.parenthesis_depth = block.parenthesis_depth
+        self.end_statement()
+
+    def end_statement(self):
+        self.statement = []
+        self.pending_block = None
+        self.parameter_depth = None
+
+    def start_parameter_list(self):
+        self.parameter_depth = self.parenthesis_depth + 1
+
+    def find_kind(self, name, after):
+        """Returns the kind of declaration the name token makes in C#, TypeScript or PHP, else None."""
+        statement = self.statement
+        previous = statement[-1] if statement else None
+        context = self.blocks[-1].kind if self.blocks else None
+        if after == "=" and (statement[-2:] in (["this", "."], ["self", "."]) or statement[-3:] == ["$this", "-", ">"]):
+            return "field"
+        if previous in (".", "::") or statement[-2:] == ["-", ">"]:
+            return None
+        if self.is_directive(context):
+            return "variable" if previous == "as" and self.language == "script" else None
+        if previous in TYPE_WORDS and statement[-2:-1] not in ([":"], [","], ["."]):
+            return "type"
+        if self.language == "script" and previous == "type" and statement[:-1] in SCRIPT_STATEMENT_PREFIXES:
+            return "type"
+        if previous in DEFINING_WORDS or statement[-2:] == ["function", "*"]:
+            if after == "(":
+                self.start_parameter_list()
+            return "method" if context == "member" else "function"
+        if self.parameter_depth and self.parenthesis_depth >= self.parameter_depth:
+            return "parameter" if self.is_parameter(name, previous, after) else None
+        if after == "=>" and self.language != "php" and previous in (None, "(", ",", "=", "async", "return"):
+            return "parameter"
+        if context == "literal":
+            return self.find_literal_method(previous, after)
+        if context == "enum":
+            return "constant" if previous in (None, ",") and after in ("=", ",", "}", None) else None
+        if self.language == "php":
+            return self.find_php_kind(name, previous, after, context)
+        if self.language == "script":
+            return self.find_script_kind(name, previous, after, context)
+        return self.find_csharp_kind(after, context)
+
+    def find_literal_method(self, previous, after):
+        """Object literal keys declare nothing, except a method written in the literal: `start(controller) {`."""
+        is_method = self.language == "script" and after == "(" and previous in ("{", ",", "async", "get", "set")
+        if not is_method:
+            return None
+        self.start_parameter_list()
+        return "method"
+
+    def is_directive(self, context):
+        """Tells whether the statement imports or names a namespace rather than declaring something."""
+        first = self.statement[0] if self.statement else None
+        if self.language == "script":
+            return first in ("import", "export") and ("from" in self.statement or first == "import")
+        return first in DIRECTIVE_WORDS and context in (None, "namespace", "member")
+
+    def is_parameter(self, name, previous, after):
+        if after not in PARAMETER_ENDS:
+            return False
+        if previous in PARAMETER_OPENERS or previous in SCRIPT_MEMBER_MODIFIERS:
+            return True
+        if self.language == "php":
+            return name.startswith("$")
+        return self.language == "csharp" and is_type_end(self.statement, self.words)
+
+    def find_script_kind(self, name, previous, after, context):
+        statement = self.statement
+        if context == "member" and all(token in SCRIPT_MEMBER_MODIFIERS for token in statement):
+            if after == "(":
+                self.start_parameter_list()
+            if name == "constructor":
+                return None
+            if after in ("(", "<"):
+                return "method"
+            return "field" if after in ("?", ":", "=", ";", "!", ",", None) else None
+        declarators = [index for index, token in enumerate(statement) if token in DECLARATORS]
+        if declarators:
+            rest = statement[declarators[-1] + 1:]
+            if not rest:
+                return "constant" if statement[declarators[-1]] == "const" and not self.blocks else "variable"
+            if context == "pattern" or rest[0] == "[":
+                in_pattern = previous in ("{", ",", "[", ":", "...") and after in (",", "}", "]", "=", None)
+                return "variable" if in_pattern and "=" not in rest else None
+            balance = sum(OPENING_BRACKETS.get(token, 0) for token in rest)
+            return "variable" if previous == "," and balance == 0 and after in ("=", ",", ";", ":", None) else None
+        if previous == "(" and statement[-2:-1] == ["catch"]:
+            return "variable"
+        return None
+
+    def find_php_kind(self, name, previous, after, context):
+        if previous == "const":
+            return "constant"
+        if not name.startswith("$"):
+            return None
+        if previous == "as" or (previous == "=>" and "as" in self.statement):
+            return "variable"
+        is_member = context == "member" and "function" not in self.statement
+        if after == "=":
+            return "field" if is_member else "variable"
+        if is_member and after in (";", ",") and all(token in PHP_MEMBER_MODIFIERS or is_name_token(token, set())
+                                                     for token in self.statement):
+            return "field"
+        if after == ")" and "catch" in self.statement and is_type_end(self.statement, self.words):
+            return "variable"
+        return None
+
+    def find_csharp_kind(self, after, context):
+        is_constructor = all(token in self.words and token not in CSHARP_TYPE_WORDS for token in self.statement)
+        if context == "member" and after == "(" and is_constructor:
+            self.start_parameter_list()
+            return None
+        if not is_type_end(self.statement, self.words) or after not in DECLARATION_ENDS | {"<"}:
+            return None
+        if after in ("(", "<"):
+            if after == "(":
+                self.start_parameter_list()
+            return "method" if context == "member" else "function"
+        if "const" in self.statement:
+            return "constant"
+        return "field" if context == "member" else "variable"
+
+    def find_other_kind(self, tokens, index, code):
+        """Returns the kind of a declaration in a language without rules of its own, by the shared pattern."""
+        if not is_declared_at(tokens, index, code):
+            return None
+        previous = tokens[index - 1] if index else None
+        context = self.blocks[-1].kind if self.blocks else None
+        if previous in TYPE_WORDS:
+            return "type"
+        if previous in DEFINING_WORDS:
+            return "method" if context == "member" else "function"
+        return "field" if context == "member" else "variable"
+
+
+def split_assignment_targets(tokens):
+    """Returns the target token lists of a Python assignment line (`a, b = c = value`), or of an annotation."""
+    targets, start, depth = [], 0, 0
+    for index, token in enumerate(tokens):
+        depth += OPENING_BRACKETS.get(token, 0)
+        is_assignment = token == "=" and depth == 0 and (not index or tokens[index - 1] not in AUGMENTING_OPERATORS)
+        if is_assignment:
+            targets.append(tokens[start:index])
+            start = index + 1
+    if not targets and len(tokens) > 1 and tokens[1] == ":":
+        targets.append(tokens[:1])
+    return [target[:target.index(":")] if ":" in target else target for target in targets]
+
+
+def list_target_names(target, words):
+    """Returns the bare names of a target list such as `a, *b` or `a, (b, [c])`; `a.b` and `a[i]` bind no name."""
+    names = []
+    # One entry per open bracket: True for a nested target list, False for a subscript or call.
+    groups = []
+    for index, token in enumerate(target):
+        left = target[index - 1] if index else None
+        right = target[index + 1] if index + 1 < len(target) else None
+        if token in ("(", "["):
+            groups.append(left in TARGET_LIST_STARTS)
+        elif token in (")", "]"):
+            if groups:
+                groups.pop()
+        elif all(groups) and is_name_token(token, words) and left in TARGET_LIST_STARTS + ("**",) \
+                and right in (None, ")", "]", ","):
+            names.append(token)
+    return names
+
+
+def list_declared_names(path, scanned_lines):
+    """Yields (line number, name, kind) of the declarations in the scanned lines of one source file.
+
+    scanned_lines are the (line number, code, holds a comment) tuples of scan_source_lines.
+    """
+    reader = DeclarationReader(path)
+    for number, code, _holds_comment in scanned_lines:
+        for name, kind in reader.read_line(code):
+            yield number, name, kind
 
 
 def find_declared_names(state, paths):
-    """Returns {name: ["path:line", ...]} of the declarations in the files at the reviewed state."""
+    """Returns {(name, kind): ["path:line", ...]} of the declarations in the files at the reviewed state."""
     names = {}
+    php_folder_answers = {}
     for path in paths:
-        text = read_head_text(state, path)
-        for number, code, _holds_comment in scan_source_lines(path, text or ""):
-            for name in list_declared_names(code):
-                names.setdefault(name, []).append(f"{path}:{number}")
+        text = read_head_text(state, path) or ""
+        for number, name, kind in list_declared_names(path, scan_head_lines(state, path, text, php_folder_answers)):
+            names.setdefault((name, kind), []).append(format_place(path, number))
     return names
+
+
+def read_changed_sides(state, paths, sign, env):
+    """Yields (path, side path, text, changed line numbers) of each file with added ("+") or deleted ("-") lines.
+
+    Added lines are read in the reviewed state; deleted lines in the base, under the old path of a renamed file.
+    env is the snapshot index of a diff review, or None.
+    """
+    root = Path(state["root"])
+    renames = get_rename_sources(state)
+    for path in paths:
+        diff = read_line_diff(root, state["mode"], state["base"], state["head"], path, env, renames.get(path))
+        changed = {number for number, _line in list_diff_lines(diff, sign)}
+        if not changed:
+            continue
+        if sign == "+":
+            yield path, path, read_head_text(state, path) or "", changed
+        else:
+            side_path = renames.get(path, path)
+            yield path, side_path, read_blob_text(root, f"{state['base']}:{side_path}", env), changed
+
+
+def find_changed_declarations(state, paths, sign, env):
+    """Returns {(name, kind): ["path:line", ...]} of the declarations on the added ("+") or deleted ("-") lines.
+
+    Each file is scanned whole, so a line keeps the string and comment state of the lines above it.
+    """
+    php_folder_answers = {}
+    names = {}
+    for path, side_path, text, changed in read_changed_sides(state, paths, sign, env):
+        for number, name, kind in list_declared_names(path, scan_head_lines(state, path, text, php_folder_answers)):
+            if number in changed:
+                names.setdefault((name, kind), []).append(format_place(side_path, number))
+    return names
+
+
+def find_deleted_literals(state, paths, env):
+    """Returns the string literals on deleted lines of STALE_LITERAL_MIN_LENGTH or more characters, a word
+    character among them and no whitespace, each once, in the order found; literals with whitespace are prose
+    that prose comments repeat by chance."""
+    literals = {}
+    php_folder_answers = {}
+    for path, _side_path, text, changed in read_changed_sides(state, paths, "-", env):
+        scanner = make_scanner(path, reads_hash_bracket_as_attribute(state, path, php_folder_answers))
+        for number, line in enumerate(text.split("\n"), 1):
+            scanner.scan_line(line)
+            if number not in changed:
+                continue
+            for literal in scanner.literals:
+                is_word_like = re.search(r"\w", literal) and not re.search(r"\s", literal)
+                if len(literal) >= STALE_LITERAL_MIN_LENGTH and is_word_like:
+                    literals.setdefault(literal, None)
+    return list(literals)
+
+
+def list_diff_hunks(diff):
+    """Returns [(deleted, added, head start)] per hunk of a one-file diff made with -U0.
+
+    deleted and added are the (line number, text) lists of the hunk's lines, deleted lines with base numbers and
+    added lines with head numbers. head start is the head number in the hunk header: for a hunk without added
+    lines, the head line after which the lines were deleted.
+    """
+    hunks = []
+    numbers = None
+    for line in map(decode_source_line, diff.split(b"\n")):
+        header = HUNK_HEADER.match(line)
+        if header:
+            numbers = {"-": int(header.group(1)), "+": int(header.group(2))}
+            hunks.append(([], [], numbers["+"]))
+        elif numbers is not None and line[:1] in numbers:
+            sign = line[0]
+            hunks[-1][0 if sign == "-" else 1].append((numbers[sign], line[1:]))
+            numbers[sign] += 1
+    return hunks
+
+
+def pair_renamed_lines(deleted, added):
+    """Yields (old name, new name, added line number) for each deleted line that pairs with an added line of the
+    same hunk: equal token count, and the only difference one name token replaced by another name token."""
+    added_by_length = {}
+    for number, text in added:
+        tokens = CODE_TOKEN.findall(text)
+        added_by_length.setdefault(len(tokens), []).append((number, tokens))
+    used = set()
+    for _number, text in deleted:
+        old_tokens = CODE_TOKEN.findall(text)
+        for number, new_tokens in added_by_length.get(len(old_tokens), []):
+            if number in used:
+                continue
+            changes = {(old, new) for old, new in zip(old_tokens, new_tokens) if old != new}
+            if len(changes) != 1:
+                continue
+            old, new = changes.pop()
+            if is_name_token(old, LANGUAGE_WORDS) and is_name_token(new, LANGUAGE_WORDS):
+                used.add(number)
+                yield old, new, number
+                break
+
+
+def find_renamed_names(state, paths, env):
+    """Returns {old name: (new name, [(path, line number), ...])} of the names that pair_renamed_lines renames
+    in the files under review, kept only when every pair renames the old name to the same new name."""
+    root = Path(state["root"])
+    renames = get_rename_sources(state)
+    new_names = {}
+    for path in paths:
+        diff = read_line_diff(root, state["mode"], state["base"], state["head"], path, env, renames.get(path))
+        for deleted, added, _head_start in list_diff_hunks(diff):
+            for old, new, number in pair_renamed_lines(deleted, added):
+                new_names.setdefault(old, {}).setdefault(new, []).append((path, number))
+    return {old: next(iter(news.items())) for old, news in new_names.items() if len(news) == 1}
+
+
+def count_uses(declared, head_places):
+    """Returns {name: (lines, lines in test files)} of the head lines that hold each name, the lines that declare
+    it left out; declared is that of find_changed_declarations or find_declared_names."""
+    declaration_places = {}
+    for (name, _kind), places in declared.items():
+        declaration_places.setdefault(name, set()).update(places)
+    uses = {}
+    for name, places in head_places.items():
+        use_paths = [path for path, number in places if format_place(path, number) not in declaration_places[name]]
+        test_count = sum(classify_file(path, False, set()) == "test" for path in use_paths)
+        uses[name] = (len(use_paths), test_count)
+    return uses
+
+
+def format_uses(kind, uses):
+    """Returns the uses column of a name line: empty for parameters and variables, whose uses stay in one unit."""
+    if kind not in UNIT_KINDS:
+        return ""
+    count, test_count = uses
+    return f"  uses {count}, {test_count} in tests" if count else "  uses 0"
+
+
+def find_function_extents(path, text, hash_bracket_is_attribute=True):
+    """Returns a FunctionExtent per function or method of one source file whose body could be found.
+
+    A Python body runs from the def line to the last line indented deeper; a brace body from the line of the
+    name to its closing brace, or to the ";" of an expression body after "=>". A declaration without a body is
+    left out.
+    """
+    scanned = list(scan_source_lines(path, text, hash_bracket_is_attribute))
+    codes = [code for _number, code, _holds_comment in scanned]
+    declarations = list(list_declared_names(path, scanned))
+    is_python = LANGUAGE_BY_SUFFIX.get(os.path.splitext(path)[1].lower()) == "python"
+    extents = []
+    for start, name, kind in declarations:
+        if kind not in ("function", "method"):
+            continue
+        body = find_python_body(codes, start) if is_python else find_brace_body(codes, start, name)
+        if body is None:
+            continue
+        header_end, end = body
+        parameters = [found for line, found, found_kind in declarations
+                      if found_kind == "parameter" and start <= line <= header_end]
+        inside = {}
+        for line, found, found_kind in declarations:
+            if header_end < line <= end:
+                inside.setdefault(found, (line, found, found_kind))
+        extents.append(FunctionExtent(start, end, name, list(dict.fromkeys(parameters)), list(inside.values())))
+    return extents
+
+
+def find_python_body(codes, start):
+    """Returns (last header line, last body line) of the def on line start; codes are the scanned code lines."""
+    first = codes[start - 1]
+    indent = len(first) - len(first.lstrip())
+    depth = 0
+    header_end = start
+    for header_end in range(start, len(codes) + 1):
+        depth += sum(OPENING_BRACKETS.get(token, 0) for token in CODE_TOKEN.findall(codes[header_end - 1]))
+        if depth <= 0:
+            break
+    end = header_end
+    for line in range(header_end + 1, len(codes) + 1):
+        code = codes[line - 1]
+        if not code.strip():
+            continue
+        if len(code) - len(code.lstrip()) <= indent:
+            break
+        end = line
+    return header_end, end
+
+
+def find_brace_body(codes, start, name):
+    """Returns (line of the body opening, last body line) of the function named on line start, or None when the
+    declaration ends in ";" without "=>" or the name is not on the line."""
+    tokens = CODE_TOKEN.findall(codes[start - 1])
+    if name not in tokens:
+        return None
+    parenthesis_depth = 0
+    brace_depth = 0
+    header_end = None
+    arrow_line = None
+    following = tokens[tokens.index(name) + 1:]
+    for line in range(start, len(codes) + 1):
+        for token in following:
+            if header_end is not None:
+                brace_depth += {"{": 1, "}": -1}.get(token, 0)
+                if brace_depth == 0:
+                    return header_end, line
+            elif token in ("(", "["):
+                parenthesis_depth += 1
+            elif token in (")", "]"):
+                parenthesis_depth -= 1
+            elif parenthesis_depth == 0 and token == "=>":
+                arrow_line = line
+            elif parenthesis_depth == 0 and token == ";":
+                return (arrow_line, line) if arrow_line else None
+            elif parenthesis_depth == 0 and token == "{":
+                header_end = line
+                brace_depth = 1
+        following = CODE_TOKEN.findall(codes[line]) if line < len(codes) else []
+    return None
+
+
+def list_changed_functions(state, paths, env):
+    """Returns [(path, FunctionExtent, added line numbers)] of the functions in the reviewed state that hold an
+    added line or the place of a deletion."""
+    root = Path(state["root"])
+    renames = get_rename_sources(state)
+    php_folder_answers = {}
+    functions = []
+    for path in paths:
+        diff = read_line_diff(root, state["mode"], state["base"], state["head"], path, env, renames.get(path))
+        hunks = list_diff_hunks(diff)
+        added = {number for _deleted, lines, _head_start in hunks for number, _text in lines}
+        changed = added | {max(head_start, 1) for _deleted, lines, head_start in hunks if not lines}
+        if not changed:
+            continue
+        text = read_head_text(state, path) or ""
+        hash_bracket_is_attribute = reads_hash_bracket_as_attribute(state, path, php_folder_answers)
+        for extent in find_function_extents(path, text, hash_bracket_is_attribute):
+            if any(extent.start <= number <= extent.end for number in changed):
+                functions.append((path, extent, added))
+    return functions
+
+
+def print_changed_functions(functions):
+    print(f"changed functions: {len(functions)}")
+    for path, extent, added in functions:
+        changed = sum(extent.start <= number <= extent.end for number in added)
+        size = extent.end - extent.start + 1
+        print(f"  {format_path(path)}:{extent.start}-{extent.end}  {extent.name}({', '.join(extent.parameters)})  "
+              f"changed {changed} of {size} lines")
+        for number, name, kind in extent.inside:
+            if number not in added:
+                print(f"    {name}  {kind}")
+
+
+def open_review_index(state):
+    """Returns the snapshot index context of a git review outside merge request mode, else a context of None."""
+    if state["root_kind"] == "git" and state["mode"] != "mr":
+        return open_snapshot_index(Path(state["root"]))
+    return contextlib.nullcontext()
+
+
+def print_renamed(renamed, file_renames):
+    """Prints the renamed names and files, nothing when there are none."""
+    if not renamed and not file_renames:
+        return
+    print(f"renamed: {len(renamed)} names, {len(file_renames)} files")
+    for old, (new, places) in renamed.items():
+        print(f"  {old} -> {new}  ({len(places)} lines)  {format_place(*places[0])}")
+    for path, old_path in file_renames.items():
+        print(f"  {format_path(old_path)} -> {format_path(path)}")
+
+
+def print_over_size(left_out):
+    """Prints the "not searched" line for the files over 2 MB only, when the other classes were left out by choice."""
+    print_left_out({label: count for label, count in left_out.items() if label == OVER_SIZE_LABEL})
 
 
 def run_new_names(arguments):
     work = find_work(arguments)
     state = load_state(work)
+    if arguments.nearby and state["mode"] == "whole":
+        raise ReviewError("a whole review has no changed lines; leave out --nearby")
     paths = list_listing_paths(work, state, arguments.group)
+    renamed = {}
+    with open_review_index(state) as env:
+        if arguments.nearby:
+            print_changed_functions(list_changed_functions(state, paths, env))
+            return
+        if state["mode"] == "whole":
+            declared = find_declared_names(state, paths)
+        else:
+            declared = find_changed_declarations(state, paths, "+", env)
+            renamed = find_renamed_names(state, paths, env)
+        unit_names = {name for name, kind in declared if kind in UNIT_KINDS}
+        head_places, head_left_out = find_head_words(state, env, unit_names, GROUPED_CLASSES, with_lines=True)
+    uses = count_uses(declared, head_places)
     if state["mode"] == "whole":
-        declared = find_declared_names(state, paths)
         print(f"declared names: {len(declared)} in {len(paths)} files")
-        for name, places in declared.items():
-            print(f"  {name}  {format_places(places)}")
+        for (name, kind), places in declared.items():
+            print(f"  {name}  {kind}{format_uses(kind, uses.get(name, (0, 0)))}  {format_places(places)}")
+        print_over_size(head_left_out)
         return
-    names = find_changed_names(state, "+", paths)
-    known = find_base_names(state, names) if names else set()
-    new_names = {name: places for name, places in names.items() if name not in known}
-    print(f"new names: {len(new_names)} of {len(names)} names on added lines")
-    for name, places in new_names.items():
-        print(f"  {name}  {format_places(places)}")
+    names = {name for name, _kind in declared}
+    base_places, left_out = find_words(Path(state["root"]), state["base"], names)
+    print(f"new names: {len(declared)} declared on added lines, {len(names - base_places.keys())} new words")
+    for (name, kind), places in declared.items():
+        base_files = len(base_places.get(name, []))
+        mark = f"word in base ({base_files} files)" if base_files else "new word"
+        print(f"  {name}  {kind}  {mark}{format_uses(kind, uses.get(name, (0, 0)))}  {format_places(places)}")
+    print_renamed(renamed, {path: old for path, old in get_rename_sources(state).items() if path in paths})
+    print_left_out(left_out)
 
 
-def find_comment_lines(state, paths):
-    """Returns (path, line number, line text) of each comment line; outside a whole review only on added lines."""
-    root = Path(state["root"])
-    found = []
-    index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
-    with index as env:
-        for path in paths:
-            text = read_head_text(state, path) or ""
-            added = None
-            if state["mode"] != "whole":
-                diff = read_file_diff(root, state["mode"], state["base"], state["head"], path, env, "-U0")
-                added = {number for number, _line in list_diff_lines(diff, "+")}
-            lines = text.split("\n")
-            for number, _code, holds_comment in scan_source_lines(path, text):
-                if holds_comment and (added is None or number in added):
-                    found.append((path, number, lines[number - 1].strip()))
-    return found
+def list_comment_units(path, text, hash_bracket_is_attribute=True):
+    """Returns the CommentUnits of one source file in line order.
+
+    A unit is one block comment or docstring, or a run of consecutive lines that hold only a line comment; a line
+    comment after code is a unit of its own. Its text is the stripped source line of its first line that holds
+    comment text besides markers, or of its first line when none does.
+    """
+    scanner = make_scanner(path, hash_bracket_is_attribute)
+    lines = text.split("\n")
+    units = []
+    open_run = None
+    for number, line in enumerate(lines, 1):
+        code, holds_comment = scanner.scan_line(line)
+        if not holds_comment:
+            open_run = None
+            continue
+        comment = "".join(scanner.comments)
+        is_line_comment = comment.startswith(scanner.syntax.line_markers) if scanner.syntax.line_markers else False
+        is_comment_only = not code.strip()
+        if scanner.starts_in_comment and units:
+            unit = units[-1]
+        elif is_line_comment and is_comment_only and open_run is not None and open_run[1] == number - 1:
+            unit = open_run
+        else:
+            unit = [number, number, [], None]
+            units.append(unit)
+        unit[1] = number
+        unit[2].append(comment)
+        if unit[3] is None and strip_comment_markers(comment):
+            unit[3] = number
+        open_run = unit if is_line_comment and is_comment_only else None
+    return [
+        CommentUnit(path, first, last, categorize_comment(texts, index == 0), lines[(text_line or first) - 1].strip())
+        for index, (first, last, texts, text_line) in enumerate(units)
+    ]
+
+
+def categorize_comment(texts, is_first_unit):
+    """Returns the category of a comment unit from its comment texts, first match winning: directive (one-line
+    lint and compiler controls, or annotations alone such as `@dataProvider cases`), license (copyright, licence
+    or generated-file words in the first unit of a file), code (commented-out code), task, doc (doc comment forms),
+    inline."""
+    joined = "\n".join(texts)
+    content = [line for line in map(strip_comment_markers, texts) if line]
+    if len(texts) == 1 and DIRECTIVE_COMMENT.search(joined):
+        return "directive"
+    if content and all(ANNOTATION_LINE.fullmatch(line) for line in content):
+        return "directive"
+    if is_first_unit and LICENSE_COMMENT.search(joined):
+        return "license"
+    if content and all(map(is_code_comment_line, content)):
+        return "code"
+    if TASK_COMMENT.search(joined):
+        return "task"
+    if texts[0].lstrip().startswith(DOC_COMMENT_OPENINGS):
+        return "doc"
+    return "inline"
+
+
+def strip_comment_markers(text):
+    """Returns a comment text without its opening and closing markers and surrounding whitespace."""
+    return COMMENT_MARKERS.fullmatch(text).group(1)
+
+
+def is_code_comment_line(line):
+    """Tells whether a comment line reads as code: it ends like a statement or a call, or starts with a language
+    word and holds an operator or bracket, and it holds no run of 4 or more plain words."""
+    if PLAIN_WORD_RUN.search(line):
+        return False
+    if line.endswith((";", "{", "}")) or line.endswith(")") and CALL_OPENING.search(line):
+        return True
+    first_word = WORD_TOKEN.match(line)
+    return bool(first_word and first_word.group() in LANGUAGE_WORDS and CODE_PUNCTUATION.search(line))
+
+
+def find_comment_units(state, paths, env):
+    """Returns the CommentUnits of the files under review; outside a whole review only those touching an added
+    line."""
+    php_folder_answers = {}
+    units = []
+    for path in paths:
+        text = read_head_text(state, path) or ""
+        file_units = list_comment_units(path, text, reads_hash_bracket_as_attribute(state, path, php_folder_answers))
+        if state["mode"] != "whole":
+            added = list_added_line_numbers(state, path, env)
+            file_units = [unit for unit in file_units if not added.isdisjoint(range(unit.first, unit.last + 1))]
+        units += file_units
+    return units
+
+
+def format_comment_unit(unit):
+    lines = f"-{unit.last}" if unit.last > unit.first else ""
+    more = f" (+{unit.last - unit.first} lines)" if unit.last > unit.first else ""
+    return f"  {format_path(unit.path)}:{unit.first}{lines}  {unit.category}  {unit.text}{more}"
+
+
+def print_comment_units(state, paths, units, list_all):
+    scope = "" if state["mode"] == "whole" else " on added lines"
+    counts = collections.Counter(unit.category for unit in units)
+    summary = ", ".join(f"{category} {counts[category]}" for category in COMMENT_CATEGORIES)
+    file_count = len({unit.path for unit in units})
+    print(f"comments{scope}: {len(units)} units in {file_count} of {len(paths)} files ({summary})")
+    for category in COMMENT_CATEGORIES:
+        if list_all or category not in COUNTED_ONLY_CATEGORIES:
+            for unit in units:
+                if unit.category == category:
+                    print(format_comment_unit(unit))
+
+
+def print_nearby_comments(state, paths, env):
+    """Prints the comment units off the added lines that sit inside or directly above a changed function; directive
+    and license units are only counted."""
+    functions = list_changed_functions(state, paths, env)
+    php_folder_answers = {}
+    near = []
+    for path in dict.fromkeys(path for path, _extent, _added in functions):
+        text = read_head_text(state, path) or ""
+        units = list_comment_units(path, text, reads_hash_bracket_as_attribute(state, path, php_folder_answers))
+        extents = [(extent, added) for function_path, extent, added in functions if function_path == path]
+        for unit in units:
+            for extent, added in extents:
+                is_inside = extent.start <= unit.first and unit.last <= extent.end
+                is_on_added = not added.isdisjoint(range(unit.first, unit.last + 1))
+                if (is_inside or unit.last == extent.start - 1) and not is_on_added:
+                    near.append(unit)
+                    break
+    listed = [unit for unit in near if unit.category not in COUNTED_ONLY_CATEGORIES]
+    print(f"comments near changed functions: {len(listed)} units in {len(functions)} functions "
+          f"({len(near) - len(listed)} directive or license units not listed)")
+    for unit in listed:
+        print(format_comment_unit(unit))
+
+
+def find_stale_names(state, paths, env):
+    """Returns (names, literals, hits, left out) for the comments of the head source and test files.
+
+    names are the names declared on deleted lines or renamed, and literals the string literals of deleted lines,
+    that no head code line holds, a string literal included. hits are (name or quoted literal, path, line number,
+    line text) of the comment lines that still hold one of them, in the order of names, then literals. left out
+    is that of list_head_sources.
+    """
+    declared = find_changed_declarations(state, paths, "-", env)
+    renamed = find_renamed_names(state, paths, env)
+    names = list(dict.fromkeys([name for name, _kind in declared] + list(renamed)))
+    literals = find_deleted_literals(state, paths, env)
+    keys, word_names, sigil_names = split_name_keys(names)
+    literal_keys = {literal.encode("utf-8", "surrogateescape"): literal for literal in literals}
+    sources, left_out = list_head_sources(state, env, GROUPED_CLASSES)
+    names_in_code = set()
+    literals_in_code = set()
+    # (shown name or literal, path, line number, line text); filtered at the end, when every code use is known.
+    comment_places = []
+    php_folder_answers = {}
+    for path, content in sources:
+        # A file is scanned only for keys that no code line has held so far.
+        found = find_name_tokens(content, word_names, sigil_names) - names_in_code
+        found_words, found_sigils = found & word_names, found & sigil_names
+        found_literals = [key for key in literal_keys.keys() - literals_in_code if key in content]
+        if not found and not found_literals:
+            continue
+        scanner = make_scanner(path, reads_hash_bracket_as_attribute(state, path, php_folder_answers))
+        for number, line in enumerate(content.decode("utf-8", "surrogateescape").split("\n"), 1):
+            code, _holds_comment = scanner.scan_line(line)
+            code_bytes = " ".join([code, *scanner.literals]).encode("utf-8", "surrogateescape")
+            comment_bytes = "".join(scanner.comments).encode("utf-8", "surrogateescape")
+            names_in_code.update(find_name_tokens(code_bytes, found_words, found_sigils))
+            literals_in_code.update(key for key in found_literals if key in code_bytes)
+            for key in find_name_tokens(comment_bytes, found_words, found_sigils):
+                comment_places.append((key, False, path, number, line.strip()))
+            for key in found_literals:
+                if key in comment_bytes:
+                    comment_places.append((key, True, path, number, line.strip()))
+    stale_names = [name for key, name in keys.items() if key not in names_in_code]
+    stale_literals = [literal for key, literal in literal_keys.items() if key not in literals_in_code]
+    order = {(key, False): index for index, key in enumerate(keys)}
+    order.update({(key, True): len(order) + index for index, key in enumerate(literal_keys)})
+    hits = []
+    for key, is_literal, path, number, line_text in sorted(comment_places, key=lambda place: order[place[:2]]):
+        if is_literal and key not in literals_in_code:
+            hits.append((f'"{literal_keys[key]}"', path, number, line_text))
+        elif not is_literal and key not in names_in_code:
+            hits.append((keys[key], path, number, line_text))
+    return stale_names, stale_literals, hits, left_out
+
+
+def print_stale_names(names, literals, hits, left_out):
+    found = len({hit[0] for hit in hits})
+    print(f"stale names: {found} of {len(names) + len(literals)} found in comments ({len(names)} removed or renamed "
+          f"names, {len(literals)} literals)")
+    for shown, path, number, text in hits:
+        print(f"  {shown}  {format_place(path, number)}  {text}")
+    print_over_size(left_out)
 
 
 def run_comments(arguments):
     work = find_work(arguments)
     state = load_state(work)
+    if state["mode"] == "whole" and (arguments.nearby or arguments.stale_names):
+        option = "--nearby" if arguments.nearby else "--stale-names"
+        raise ReviewError(f"a whole review has no changed lines; leave out {option}")
     paths = list_listing_paths(work, state, arguments.group)
-    found = find_comment_lines(state, paths)
-    scope = "" if state["mode"] == "whole" else " on added lines"
-    print(f"comment lines{scope}: {len(found)} in {len({path for path, *_rest in found})} of {len(paths)} files")
-    for path, number, text in found:
-        print(f"  {path}:{number}  {text}")
+    with open_review_index(state) as env:
+        if arguments.stale_names:
+            print_stale_names(*find_stale_names(state, paths, env))
+        elif arguments.nearby:
+            print_nearby_comments(state, paths, env)
+        else:
+            print_comment_units(state, paths, find_comment_units(state, paths, env), arguments.all)
 
 
 def format_places(places):
@@ -1777,45 +4113,365 @@ def format_places(places):
     return places[0] + more
 
 
-def find_head_name_places(state, names):
-    """Returns {name: ["path:line", ...]} of the whole-word occurrences of the names in the reviewed head."""
-    root = Path(state["root"])
-    patterns = "".join(f"{name}\n" for name in names).encode("utf-8")
-    arguments = ["-o", "-n", "--null", "-w", "-F", "-I", "-f", "-"]
-    index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
-    with index as env:
-        if state["mode"] == "diff":
-            lines = run_git_grep(root, *arguments, "--cached", env=env, input_bytes=patterns)
-        else:
-            lines = run_git_grep(root, *arguments, state["head"], input_bytes=patterns)
-    places = {}
-    for line in lines:
-        parts = line.split("\0", 2)
-        if len(parts) == 3:
-            path = parts[0].removeprefix(f"{state['head']}:")
-            places.setdefault(parts[2], []).append(f"{path}:{parts[1]}")
-    return places
-
-
 def run_removed_names(arguments):
     work = find_work(arguments)
     state = load_state(work)
     if state["mode"] == "whole":
         raise ReviewError("a whole review has no base; no name is removed")
-    names = find_changed_names(state, "-", list_listing_paths(work, state, None))
-    head_places = find_head_name_places(state, names) if names else {}
+    root = Path(state["root"])
+    searched = READ_CLASSES | {"data"} if arguments.data else READ_CLASSES
+    paths = list_listing_paths(work, state, None)
+    index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
+    with index as env:
+        declared = find_changed_declarations(state, paths, "-", env)
+        renamed = find_renamed_names(state, paths, env)
+        names = {name for name, _kind in declared}
+        head_places, left_out = find_words(root, get_head_tree(state, env), names, searched, with_lines=True)
     removed = {}
-    for name, places in names.items():
+    for (name, kind), places in declared.items():
         classes = {}
-        for place in head_places.get(name, []):
-            path = place.rsplit(":", 1)[0]
-            classes.setdefault(classify_file(path, False, set()), []).append(place)
+        for path, line_number in head_places.get(name, []):
+            classes.setdefault(classify_file(path, False, set()), []).append(format_place(path, line_number))
         if not classes.keys() & GROUPED_CLASSES:
-            removed[name] = (places, classes.get("docs", []) + classes.get("data", []))
-    print(f"removed names: {len(removed)} of {len(names)} names on deleted lines")
-    for name, (places, references) in removed.items():
+            removed[(name, kind)] = (places, classes.get("docs", []) + classes.get("data", []))
+    print(f"removed names: {len(removed)} of {len(declared)} declared on deleted lines")
+    for (name, kind), (places, references) in removed.items():
+        new_name = f"  renamed to {renamed[name][0]}" if name in renamed else ""
         still_named = f"  still in docs or data: {format_places(references)}" if references else ""
-        print(f"  {name}  {format_places(places)}{still_named}")
+        print(f"  {name}  {kind}  {format_places(places)}{new_name}{still_named}")
+    print_left_out(left_out)
+
+
+def to_review_path(path, roots):
+    """Returns the root-relative POSIX path of a path a tool printed, or None when it lies outside the review.
+
+    A relative path counts as relative to the root; an absolute one is taken relative to the first of roots (the
+    absolute folders of checkouts of the reviewed code) that holds it.
+    """
+    path = path.strip().replace("\\", "/")
+    if not os.path.isabs(path):
+        relative = posixpath.normpath(path)
+        return None if relative == ".." or relative.startswith("../") else relative
+    for root in roots:
+        with contextlib.suppress(ValueError):
+            relative = Path(os.path.relpath(path, root)).as_posix()
+            if relative != ".." and not relative.startswith("../"):
+                return relative
+    return None
+
+
+def get_object(value, key):
+    """Returns value[key] when value is a JSON object and that member is an object too, else an empty object."""
+    member = value.get(key) if isinstance(value, dict) else None
+    return member if isinstance(member, dict) else {}
+
+
+def read_sarif_place(result, base_uris):
+    """Returns (path, line, column) of a SARIF result's first location, or None when it names no file and line.
+
+    base_uris maps the run's originalUriBaseIds to their URIs; a relative URI without a known base stays relative.
+    """
+    locations = result.get("locations")
+    if not isinstance(locations, list) or not locations:
+        return None
+    physical = get_object(locations[0], "physicalLocation")
+    artifact = get_object(physical, "artifactLocation")
+    region = get_object(physical, "region")
+    uri, line = artifact.get("uri"), region.get("startLine")
+    if not isinstance(uri, str) or not isinstance(line, int):
+        return None
+    base = base_uris.get(artifact.get("uriBaseId"), "")
+    parts = urllib.parse.urlsplit(urllib.parse.urljoin(base, uri) if base else uri)
+    column = region.get("startColumn")
+    return urllib.parse.unquote(parts.path), line, column if isinstance(column, int) else None
+
+
+def read_sarif(document, roots):
+    """Returns ([ToolWarning], unread) of a SARIF 2.1.0 document; unread counts results without a file place."""
+    warnings, unread = [], 0
+    for run in document["runs"]:
+        bases = {name: value.get("uri", "") for name, value in get_object(run, "originalUriBaseIds").items()
+                 if isinstance(value, dict)}
+        results = run.get("results") if isinstance(run, dict) else None
+        for result in results if isinstance(results, list) else []:
+            place = read_sarif_place(result, bases) if isinstance(result, dict) else None
+            if place is None:
+                unread += 1
+                continue
+            path, line, column = place
+            rule = result.get("ruleId") or get_object(result, "rule").get("id") or ""
+            message = get_object(result, "message").get("text") or ""
+            warnings.append(ToolWarning(to_review_path(path, roots), line, column, str(rule), str(message)))
+    return warnings, unread
+
+
+def split_warning_text(text):
+    """Returns (rule, message) of a text warning: its first [rule], (rule) or code, and the text without it."""
+    text = MSBUILD_PROJECT_SUFFIX.sub("", text.strip())
+    match = WARNING_RULE.search(text)
+    if not match:
+        return "", text
+    rule = next(group for group in match.groups() if group)
+    rest = " ".join((text[:match.start()] + text[match.end():]).split())
+    return rule, re.sub(r"\s+:", ":", rest).strip(" :")
+
+
+def read_warning_lines(text, roots):
+    """Returns ([ToolWarning], unread) of text warning lines; unread counts the lines of neither form."""
+    warnings, unread = [], 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        match = WARNING_COLON_LINE.match(line) or WARNING_PARENTHESIS_LINE.match(line)
+        if not match:
+            unread += 1
+            continue
+        rule, message = split_warning_text(match.group("text"))
+        column = int(match.group("column")) if match.group("column") else None
+        warnings.append(ToolWarning(to_review_path(match.group("path"), roots), int(match.group("line")), column,
+                                    rule, message))
+    return warnings, unread
+
+
+def read_warning_file(file_path, roots):
+    """Returns ([ToolWarning], unread count, unread label) of a SARIF file or a file of text warning lines."""
+    try:
+        text = Path(file_path).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError as error:
+        raise ReviewError(f"cannot read warning file {file_path}: {error.strerror}") from None
+    if not text.lstrip().startswith("{"):
+        return (*read_warning_lines(text, roots), "unread lines")
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ReviewError(f"{file_path} is not valid JSON: {error}") from None
+    if not isinstance(document, dict) or not isinstance(document.get("runs"), list):
+        raise ReviewError(f"{file_path} is not SARIF: it has no runs list")
+    return (*read_sarif(document, roots), "unplaced results")
+
+
+def make_warning_key(warning, path, line_text):
+    """Returns the key that finds one warning on both sides: path, rule, message without numbers, line text."""
+    return path, warning.rule, re.sub(r"[0-9]+", "#", warning.message), " ".join(line_text.split())
+
+
+class SideLines:
+    """Reads the lines of files on one side of the review, each file once."""
+
+    def __init__(self, read_text):
+        self.read_text = read_text
+        self.files = {}
+
+    def get_line(self, path, number):
+        """Returns line number of the file, or an empty string when the file or the line is missing."""
+        if path not in self.files:
+            self.files[path] = split_text_lines(self.read_text(path) or "")
+        lines = self.files[path]
+        return lines[number - 1] if 0 < number <= len(lines) else ""
+
+
+def list_added_line_numbers(state, path, env):
+    """Returns the head numbers of the added lines of one file under review."""
+    renames = get_rename_sources(state)
+    diff = read_line_diff(Path(state["root"]), state["mode"], state["base"], state["head"], path, env,
+                          renames.get(path))
+    return {number for number, _line in list_diff_lines(diff, "+")}
+
+
+def select_filtered_warnings(state, warnings, filter_name, env):
+    """Returns the warnings that pass the filter: on added lines, or in files under review ("file", whole)."""
+    text_paths = {entry["path"] for entry in state["files"] if not entry["binary"]}
+    kept = [warning for warning in warnings if warning.path in text_paths]
+    if filter_name != "added":
+        return kept
+    added = {}
+    for path in {warning.path for warning in kept}:
+        added[path] = list_added_line_numbers(state, path, env)
+    return [warning for warning in kept if warning.line in added[warning.path]]
+
+
+def run_new_warnings(arguments):
+    work = find_work(arguments)
+    state = load_state(work)
+    is_whole = state["mode"] == "whole"
+    if is_whole and arguments.filter:
+        raise ReviewError("a whole review has no changed lines; leave out --filter")
+    if is_whole and arguments.base:
+        raise ReviewError("a whole review has no base; leave out --base")
+    root = Path(state["root"])
+    snapshot_checkout = (state.get("worktree") or {}).get("path")
+    base_checkout = (state.get("worktree_base") or {}).get("path")
+    head_roots = [str(root)] + ([snapshot_checkout] if snapshot_checkout else [])
+    base_roots = ([base_checkout] if base_checkout else []) + [str(root)]
+    head_warnings, unread, unread_label = read_warning_file(arguments.head, head_roots)
+    base_warnings = read_warning_file(arguments.base, base_roots)[0] if arguments.base else []
+    index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
+    with index as env:
+        kept = select_filtered_warnings(state, head_warnings, "file" if is_whole else arguments.filter or "added", env)
+        head_lines = SideLines(lambda path: read_head_text(state, path))
+        base_lines = SideLines(lambda path: read_blob_text(root, f"{state['base']}:{path}", env))
+        head_paths = {old: new for new, old in get_rename_sources(state).items()}
+        base_keys = collections.Counter(
+            make_warning_key(warning, head_paths.get(warning.path, warning.path),
+                             base_lines.get_line(warning.path, warning.line))
+            for warning in base_warnings if warning.path is not None
+        )
+    new = []
+    for warning in sorted(kept, key=lambda warning: (warning.path, warning.line, warning.column or 0)):
+        key = make_warning_key(warning, warning.path, head_lines.get_line(warning.path, warning.line))
+        if base_keys[key]:
+            base_keys[key] -= 1
+        else:
+            new.append(warning)
+    also_in_base = len(kept) - len(new)
+    print(f"new warnings: {len(new)} of {len(head_warnings)} head entries ({len(head_warnings) - len(kept)} outside "
+          f"the filter, {also_in_base} also in base, {unread} {unread_label})")
+    for warning in new:
+        column = f":{warning.column}" if warning.column else ""
+        print(f"  {format_place(warning.path, warning.line)}{column}  {warning.rule or '-'}  {warning.message}")
+
+
+def normalise_code_line(code, literals, renamed):
+    """Returns the key that compares one scanned line: its code without whitespace and its literal contents.
+
+    renamed drops the literal contents and writes "$" for each identifier and "0" for each number, so code that
+    differs only in names and values compares equal.
+    """
+    if not renamed:
+        exact = "".join(code.split())
+        return f"{exact}\0{literals}" if literals else exact
+    parts = []
+    for token in CODE_TOKEN.findall(code):
+        if token[0].isdigit():
+            parts.append("0")
+        elif WORD_TOKEN.fullmatch(token) and token not in LANGUAGE_WORDS:
+            parts.append("$")
+        else:
+            parts.append(token)
+    return "".join(parts)
+
+
+def list_code_lines(state, path, text, folder_answers, renamed):
+    """Returns a CodeLine per line of a source file that holds code other than imports and namespace or package
+    lines, comments left out; text is the key of normalise_code_line.
+
+    A line is distinctive with 3 or more words or 12 or more code characters without whitespace, so runs of braces
+    and "break;" do not make a copy. words are the code's word tokens as bytes, for the quick check of a file.
+    """
+    name = posixpath.basename(path)
+    import_patterns = [rule.pattern for rule in DEPENDENCY_RULES
+                       if rule.kind in COPY_SKIPPED_DEPENDENCY_KINDS and name.endswith(rule.suffixes)]
+    scanner = make_scanner(path, reads_hash_bracket_as_attribute(state, path, folder_answers))
+    lines = []
+    for number, line in enumerate(text.split("\n"), 1):
+        code, _holds_comment = scanner.scan_line(line)
+        code_characters = len("".join(code.split()))
+        is_import = any(pattern.search(line) for pattern in import_patterns)
+        if not code_characters or is_import or PACKAGE_LINE.match(code):
+            continue
+        words = frozenset(code.encode("utf-8", "surrogateescape").translate(NON_WORD_TO_SPACE).split())
+        is_distinctive = len(WORD_TOKEN.findall(code)) >= 3 or code_characters >= 12
+        if renamed:
+            words = words & LANGUAGE_WORD_BYTES
+        text_key = normalise_code_line(code, "".join(scanner.literals), renamed)
+        lines.append(CodeLine(number, text_key, is_distinctive, words))
+    return lines
+
+
+def list_added_blocks(state, paths, env, renamed):
+    """Returns [(path, [CodeLine])]: each run of 5 or more code lines among consecutive added lines; in a whole
+    review, each file with 5 or more code lines."""
+    blocks = []
+    folder_answers = {}
+    for path in paths:
+        code_lines = list_code_lines(state, path, read_head_text(state, path) or "", folder_answers, renamed)
+        if state["mode"] == "whole":
+            runs = [code_lines]
+        else:
+            added = list_added_line_numbers(state, path, env)
+            runs = []
+            last_added = None
+            for line in code_lines:
+                if line.number not in added:
+                    continue
+                if last_added is None or any(number not in added for number in range(last_added + 1, line.number)):
+                    runs.append([])
+                runs[-1].append(line)
+                last_added = line.number
+        blocks.extend((path, run) for run in runs if len(run) >= COPY_MIN_LINES)
+    return blocks
+
+
+def find_copy_runs(block, block_path, other, other_path):
+    """Returns [(block first, block last, other first, other last, code lines)] of the runs of 5 or more equal code
+    lines, 3 of them distinctive, that a block shares with a file; a run of the block with itself is left out."""
+    positions = {}
+    for index, line in enumerate(other):
+        if line.is_distinctive:
+            positions.setdefault(line.text, []).append(index)
+    covered = set()
+    runs = []
+    for start, line in enumerate(block):
+        for other_start in positions.get(line.text, []) if line.is_distinctive else []:
+            if (start, other_start) in covered:
+                continue
+            first, other_first = start, other_start
+            while first > 0 and other_first > 0 and block[first - 1].text == other[other_first - 1].text:
+                first, other_first = first - 1, other_first - 1
+            length = 0
+            while (first + length < len(block) and other_first + length < len(other)
+                   and block[first + length].text == other[other_first + length].text):
+                covered.add((first + length, other_first + length))
+                length += 1
+            lines = block[first:first + length]
+            numbers = (lines[0].number, lines[-1].number, other[other_first].number,
+                       other[other_first + length - 1].number)
+            is_self = block_path == other_path and numbers[0] <= numbers[3] and numbers[2] <= numbers[1]
+            distinctive = sum(line.is_distinctive for line in lines)
+            if length >= COPY_MIN_LINES and distinctive >= COPY_MIN_DISTINCTIVE_LINES and not is_self:
+                runs.append((*numbers, length))
+    return runs
+
+
+def may_hold_copy(block, words):
+    """Tells whether a file's words cover the words of 3 distinctive block lines, which every copy needs."""
+    covered = sum(line.is_distinctive and line.words <= words for line in block)
+    return covered >= COPY_MIN_DISTINCTIVE_LINES
+
+
+def run_copies(arguments):
+    work = find_work(arguments)
+    state = load_state(work)
+    if state["mode"] == "whole" and arguments.group is None:
+        raise ReviewError("a whole review compares group files: give --group N")
+    paths = list_listing_paths(work, state, arguments.group)
+    root = Path(state["root"])
+    uses_index = state["root_kind"] == "git" and state["mode"] != "mr"
+    index = open_snapshot_index(root) if uses_index else contextlib.nullcontext()
+    copies = {}
+    folder_answers = {}
+    with index as env:
+        blocks = list_added_blocks(state, paths, env, arguments.renamed)
+        sources, left_out = list_head_sources(state, env, GROUPED_CLASSES)
+        for other_path, content in sources if blocks else []:
+            words = set(content.translate(NON_WORD_TO_SPACE).split())
+            candidates = [number for number, (_path, block) in enumerate(blocks) if may_hold_copy(block, words)]
+            if not candidates:
+                continue
+            other = list_code_lines(state, other_path, decode_source(content), folder_answers, arguments.renamed)
+            for number in candidates:
+                block_path, block = blocks[number]
+                for run in find_copy_runs(block, block_path, other, other_path):
+                    copies.setdefault(number, []).append((other_path, run))
+    print(f"copies: {len(copies)} of {len(blocks)} blocks have copies ({COPY_MIN_LINES}+ equal code lines)")
+    for number in sorted(copies):
+        block_path = blocks[number][0]
+        places = sorted(copies[number], key=lambda place: (-place[1][4], place[0], place[1][2]))
+        other_path, (first, last, other_first, other_last, length) = places[0]
+        more = f" +{len(places) - 1} more places" if len(places) > 1 else ""
+        print(f"  {format_path(block_path)}:{first}-{last}  copy at {format_path(other_path)}:{other_first}-"
+              f"{other_last} ({length} lines){more}")
+    print_over_size(left_out)
 
 
 def get_folder(path):
@@ -1868,6 +4524,14 @@ class DependencyLayout:
             if path + extension in self.files:
                 return get_folder(path + extension)
         return path if path in self.folders else None
+
+    def find_script_source(self, path):
+        """Returns the folder of the TypeScript source a compiled name such as `lib/b.js` stands for, or None."""
+        stem, suffix = posixpath.splitext(posixpath.normpath(path))
+        for source_suffix in SCRIPT_SOURCE_SUFFIXES.get(suffix, ()):
+            if stem + source_suffix in self.files:
+                return get_folder(stem + source_suffix)
+        return None
 
     def find_by_suffix(self, path):
         tail = posixpath.normpath(re.sub(r"^(\.\.?/)+", "", path)).lower()
@@ -1960,7 +4624,8 @@ def resolve_dependency(layout, rule, target, source_path):
         return layout.find_by_suffix(prefix + target + suffix) or mark_external(target)
     if rule.kind == "script":
         if target.startswith("."):
-            return layout.find_exact(posixpath.join(folder, target)) or mark_external(target)
+            path = posixpath.join(folder, target)
+            return layout.find_exact(path) or layout.find_script_source(path) or mark_external(target)
         parts = target.split("/")
         return mark_external("/".join(parts[:2]) if target.startswith("@") else parts[0])
     if rule.kind == "python":
@@ -2003,18 +4668,30 @@ def build_dependency_layout(paths, lines):
     return DependencyLayout(paths, declarations)
 
 
-def collect_dependency_edges(layout, lines):
-    """Returns {(source module, target module): ["path:line", ...]} and the count of lines inside one module."""
-    edges = {}
-    inside = 0
+def collect_dependency_edges(layout, lines, type_uses=None):
+    """Returns {(source module, target module): ["path:line", ...]} and the count of dependencies inside one module.
+
+    type_uses, a CSharpTypeUses, adds its type uses as dependencies. A C# `using` of a namespace the tree declares
+    adds none: a C# file depends on the types it names, which type_uses holds, and such a namespace may also hold
+    types of an outside library.
+    """
+    dependencies = []
     for path, line_number, text in lines:
-        source = get_folder(path)
         for rule, target in read_dependency_targets(path, text):
             module = resolve_dependency(layout, rule, target, path)
-            if module == source:
-                inside += 1
-            else:
-                edges.setdefault((source, module), []).append(f"{path}:{line_number}")
+            if rule.pattern is CSHARP_USING and CSHARP_USING_NAMESPACE.match(text) and not is_external(module):
+                continue
+            dependencies.append((path, line_number, module))
+    if type_uses:
+        dependencies.extend(type_uses.uses)
+    edges = {}
+    inside = 0
+    for path, line_number, module in dependencies:
+        source = get_folder(path)
+        if module == source:
+            inside += 1
+        else:
+            edges.setdefault((source, module), []).append(f"{path}:{line_number}")
     return edges, inside
 
 
@@ -2022,43 +4699,280 @@ def count_dependency_edges(edges):
     return collections.Counter({edge: len(places) for edge, places in edges.items()})
 
 
+def select_dependency_lines(path, text, scanned_lines, numbers=None):
+    """Returns the (path, line, text) lines whose code may hold a dependency, among numbers when given.
+
+    The code of a scanned line has no comments and empty string literals, so an import inside a comment or a
+    docstring is left out; the line's text, which keeps the import's string, is what the rules read.
+    """
+    text_lines = text.split("\n")
+    return [
+        (path, number, text_lines[number - 1]) for number, code, _holds_comment in scanned_lines
+        if (numbers is None or number in numbers) and DEPENDENCY_CODE_FILTER.search(code)
+    ]
+
+
+def list_tree_objects(root, commit):
+    """Returns {path: object id} of every entry of the commit tree."""
+    listing = run_git(root, "ls-tree", "-r", "-z", commit).stdout.decode("utf-8", "surrogateescape")
+    object_ids = {}
+    for entry in filter(None, listing.split("\0")):
+        details, path = entry.split("\t", 1)
+        object_ids[path] = details.split()[2]
+    return object_ids
+
+
 def read_base_dependency_lines(root, commit):
     """Returns every file path of the commit tree and the (path, line, text) lines that may hold a dependency."""
-    listing = run_git(root, "ls-tree", "-r", "-z", "--name-only", commit).stdout.decode("utf-8", "replace")
+    object_ids = list_tree_objects(root, commit)
     suffixes = sorted({suffix for rule in DEPENDENCY_RULES + DECLARATION_RULES for suffix in rule.suffixes})
     found = run_git_grep(
         root, "-I", "-n", "--null", "-E", "-e", DEPENDENCY_LINE_FILTER, commit, "--",
         *(f"*{suffix}" for suffix in suffixes),
     )
-    lines = []
+    hit_numbers = {}
     for line in found:
         parts = line.split("\0", 2)
         if len(parts) == 3:
-            lines.append((parts[0].removeprefix(f"{commit}:"), int(parts[1]), parts[2]))
-    return [path for path in listing.split("\0") if path], lines
+            hit_numbers.setdefault(parts[0].removeprefix(f"{commit}:"), set()).add(int(parts[1]))
+    blobs = [(object_ids[path], path) for path in sorted(hit_numbers) if path in object_ids]
+    lines = []
+    for path, content in stream_blobs(root, blobs):
+        text = decode_source_line(content)
+        lines.extend(select_dependency_lines(path, text, scan_source_lines(path, text), hit_numbers[path]))
+    return list(object_ids), lines
 
 
 def read_changed_dependency_lines(state, paths):
-    """Returns the added and the deleted (path, line, text) lines of the given changed files."""
+    """Returns the added and the deleted (path, line, text) lines of the given changed files, and the numbers of
+    all their added and deleted lines as {path: (added numbers, deleted numbers)}.
+
+    Each side's file is scanned whole, so a line keeps the comment and string state of the lines above it.
+    """
     root = Path(state["root"])
     added, deleted = [], []
+    changed_numbers = {}
+    renames = get_rename_sources(state)
+    php_folder_answers = {}
     index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
     with index as env:
         for path in paths:
-            diff = read_file_diff(root, state["mode"], state["base"], state["head"], path, env, "-U0")
-            added.extend((path, number, text) for number, text in list_diff_lines(diff, "+"))
-            deleted.extend((path, number, text) for number, text in list_diff_lines(diff, "-"))
-    return added, deleted
+            diff = read_line_diff(root, state["mode"], state["base"], state["head"], path, env, renames.get(path))
+            added_numbers = {number for number, _line in list_diff_lines(diff, "+")}
+            deleted_numbers = {number for number, _line in list_diff_lines(diff, "-")}
+            changed_numbers[path] = (added_numbers, deleted_numbers)
+            if added_numbers:
+                text = read_head_text(state, path) or ""
+                scanned = scan_head_lines(state, path, text, php_folder_answers)
+                added.extend(select_dependency_lines(path, text, scanned, added_numbers))
+            if deleted_numbers:
+                text = read_blob_text(root, f"{state['base']}:{renames.get(path, path)}", env)
+                scanned = scan_head_lines(state, path, text, php_folder_answers)
+                deleted.extend(select_dependency_lines(path, text, scanned, deleted_numbers))
+    return added, deleted, changed_numbers
 
 
-def read_whole_dependency_lines(root, entries):
+def read_whole_dependency_lines(state, entries):
+    root = Path(state["root"])
+    php_folder_answers = {}
     lines = []
     for entry in entries:
         if entry["binary"] or not has_dependency_rules(entry["path"]):
             continue
-        text = (root / entry["path"]).read_text(encoding="utf-8", errors="replace")
-        lines.extend((entry["path"], number, line) for number, line in enumerate(text.split("\n"), 1))
+        text = decode_source((root / entry["path"]).read_bytes())
+        scanned = scan_head_lines(state, entry["path"], text, php_folder_answers)
+        lines.extend(select_dependency_lines(entry["path"], text, scanned))
     return lines
+
+
+CSharpDeclarations = collections.namedtuple("CSharpDeclarations", "types usings")
+CSharpTypeUses = collections.namedtuple("CSharpTypeUses", "uses ambiguous")
+
+
+def read_csharp_lines(path, text):
+    """Yields (line number, code, code tokens, namespace, is a using or namespace directive) for each line of a C#
+    file.
+
+    The namespace follows file-scoped and block declarations, nested blocks joined with "."; "" is the global
+    namespace.
+    """
+    open_namespaces = []  # [name, brace depth before its block (-1 when file-scoped), block opened]
+    depth = 0
+    for number, code, _holds_comment in scan_source_lines(path, text):
+        tokens = CODE_TOKEN.findall(code)
+        namespace_match = CSHARP_NAMESPACE.match(code)
+        if namespace_match:
+            is_file_scoped = code.rstrip().endswith(";")
+            open_namespaces.append([namespace_match.group(1), -1 if is_file_scoped else depth, False])
+        namespace = ".".join(entry[0] for entry in open_namespaces)
+        yield number, code, tokens, namespace, bool(namespace_match or CSHARP_USING.match(code))
+        depth += tokens.count("{") - tokens.count("}")
+        for entry in open_namespaces:
+            entry[2] = entry[2] or depth > entry[1]
+        while open_namespaces and open_namespaces[-1][2] and depth <= open_namespaces[-1][1]:
+            open_namespaces.pop()
+
+
+def is_delegate_declaration(tokens, name):
+    """Tells whether a line's tokens declare name as a delegate type (`delegate void Done(...)`)."""
+    if "delegate" not in tokens or name not in tokens:
+        return False
+    keyword = tokens.index("delegate")
+    return keyword < tokens.index(name) and tokens[keyword + 1] not in ("(", "{")
+
+
+def read_csharp_declarations(path, text):
+    """Returns the CSharpDeclarations of a C# file: its declared types as (name, namespace), counting class,
+    struct, interface, enum, record and delegate, and the namespaces of its using directives, each taken for the
+    whole file."""
+    reader = DeclarationReader(path)
+    types, usings = [], set()
+    for _number, code, tokens, namespace, _is_directive in read_csharp_lines(path, text):
+        for name, kind in reader.read_line(code):
+            if kind == "type" or (kind in ("function", "method") and is_delegate_declaration(tokens, name)):
+                types.append((name, namespace))
+        using_match = CSHARP_USING_NAMESPACE.match(code)
+        if using_match:
+            usings.add(using_match.group(1))
+    return CSharpDeclarations(types, usings)
+
+
+def read_qualifier(tokens, index):
+    """Returns the dotted words written before the name at index: "A.B" for `A.B.C`, "" when no dot stands before
+    it, None for a member of an expression such as `call().C`."""
+    if index == 0 or tokens[index - 1] != ".":
+        return ""
+    words = []
+    position = index - 1
+    while position >= 1 and tokens[position] == "." and WORD_TOKEN.fullmatch(tokens[position - 1]):
+        words.insert(0, tokens[position - 1])
+        position -= 2
+    if not words or (position >= 0 and tokens[position] == "."):
+        return None
+    return ".".join(words)
+
+
+def list_enclosing_namespaces(namespace):
+    """Returns a namespace and each namespace around it, innermost first: "A.B" gives ["A.B", "A"]."""
+    parts = namespace.split(".") if namespace else []
+    return [".".join(parts[:count]) for count in range(len(parts), 0, -1)]
+
+
+class CSharpTypeIndex:
+    """The C# types declared in one tree: for each type name, its namespaces and their declaring folders."""
+
+    def __init__(self, declarations):
+        self.folders = {}
+        for path, found in declarations.items():
+            for name, namespace in found.types:
+                self.folders.setdefault(name, {}).setdefault(namespace, set()).add(get_folder(path))
+
+    def resolve(self, name, namespace, qualifier, usings):
+        """Returns the folders that declare the type a name stands for.
+
+        namespace is where the name is written, qualifier the dotted words before it ("" for none), usings the
+        file's using namespaces. The lookup follows C# (specification, Basic concepts, "Namespace and type names"):
+        the enclosing namespaces from the innermost out, then the global namespace, then the using namespaces; the
+        first scope that declares the name wins, and a qualifier is looked up through the enclosing namespaces the
+        same way. More than one folder means the name is ambiguous; none means it names no type of the tree.
+        """
+        declared = self.folders.get(name)
+        if not declared:
+            return set()
+        enclosing = list_enclosing_namespaces(namespace)
+        if qualifier:
+            scopes = [[f"{outer}.{qualifier}"] for outer in enclosing] + [[qualifier]]
+        else:
+            scopes = [[outer] for outer in enclosing] + [[""], sorted(usings)]
+        for scope in scopes:
+            found = [declared[candidate] for candidate in scope if candidate in declared]
+            if found:
+                return set().union(*found)
+        return set()
+
+
+def link_csharp_type_uses(index, texts, declarations, numbers=None):
+    """Returns the CSharpTypeUses of C# files against an index of declared types.
+
+    texts is {path: text} and declarations {path: CSharpDeclarations} of the same files. uses are (path, line,
+    declaring folder), each folder once per line; ambiguous the (path, name) pairs whose type more than one folder
+    declares. numbers, {path: line numbers}, keeps both to those lines.
+    """
+    uses, ambiguous = [], set()
+    for path, text in texts.items():
+        kept_numbers = None if numbers is None else numbers.get(path, set())
+        usings = declarations[path].usings
+        for number, _code, tokens, namespace, is_directive in read_csharp_lines(path, text):
+            if is_directive or (kept_numbers is not None and number not in kept_numbers):
+                continue
+            line_folders = set()
+            for position, token in enumerate(tokens):
+                if token not in index.folders:
+                    continue
+                qualifier = read_qualifier(tokens, position)
+                if qualifier is None:
+                    continue
+                folders = index.resolve(token, namespace, qualifier, usings)
+                if len(folders) > 1:
+                    ambiguous.add((path, token))
+                else:
+                    line_folders |= folders
+            uses.extend((path, number, folder) for folder in sorted(line_folders))
+    return CSharpTypeUses(uses, ambiguous)
+
+
+def read_changed_csharp_type_uses(root, state, changed_numbers):
+    """Returns the CSharpTypeUses of the base tree, of the added lines and of the deleted lines of C# files.
+
+    changed_numbers is the {path: (added numbers, deleted numbers)} of read_changed_dependency_lines. Added lines
+    resolve against the types the head declares, base and deleted lines against the base's; deleted lines carry
+    the head path of a renamed file.
+    """
+    object_ids = list_tree_objects(root, state["base"])
+    blobs = [(object_id, path) for path, object_id in object_ids.items() if path.endswith(".cs")]
+    base_texts = {path: decode_source_line(content) for path, content in stream_blobs(root, blobs)}
+    base_declarations = {path: read_csharp_declarations(path, text) for path, text in base_texts.items()}
+    head_declarations = dict(base_declarations)
+    head_texts = {}
+    renames = get_rename_sources(state)
+    for entry in state["files"]:
+        path = entry["path"]
+        if path.endswith(".cs"):
+            head_declarations.pop(renames.get(path, path), None)
+            text = read_head_text(state, path)
+            if text is not None:
+                head_texts[path] = text
+                head_declarations[path] = read_csharp_declarations(path, text)
+    added_texts, deleted_texts, deleted_declarations = {}, {}, {}
+    for path in changed_numbers:
+        if not path.endswith(".cs"):
+            continue
+        base_path = renames.get(path, path)
+        if path in head_texts:
+            added_texts[path] = head_texts[path]
+        if base_path in base_texts:
+            deleted_texts[path] = base_texts[base_path]
+            deleted_declarations[path] = base_declarations[base_path]
+    base_index = CSharpTypeIndex(base_declarations)
+    head_index = CSharpTypeIndex(head_declarations)
+    added_numbers = {path: numbers[0] for path, numbers in changed_numbers.items()}
+    deleted_numbers = {path: numbers[1] for path, numbers in changed_numbers.items()}
+    return (
+        link_csharp_type_uses(base_index, base_texts, base_declarations),
+        link_csharp_type_uses(head_index, added_texts, head_declarations, added_numbers),
+        link_csharp_type_uses(base_index, deleted_texts, deleted_declarations, deleted_numbers),
+    )
+
+
+def read_whole_csharp_type_uses(state):
+    """Returns the CSharpTypeUses of every C# file of the review, against the types those files declare."""
+    root = Path(state["root"])
+    texts = {
+        entry["path"]: decode_source((root / entry["path"]).read_bytes())
+        for entry in state["files"] if entry["path"].endswith(".cs") and not entry["binary"]
+    }
+    declarations = {path: read_csharp_declarations(path, text) for path, text in texts.items()}
+    return link_csharp_type_uses(CSharpTypeIndex(declarations), texts, declarations)
 
 
 def compute_instability(counts):
@@ -2121,29 +5035,44 @@ def print_dependency_edges(edges, counts, instability, label):
         print(f"  {source} -> {target}  {text}  {format_places(places)}")
 
 
-DependencyScan = collections.namedtuple("DependencyScan", "edges inside counts base_counts head_counts")
+DependencyScan = collections.namedtuple("DependencyScan", "edges inside counts base_counts head_counts ambiguous")
+
+
+def count_ambiguous_names(type_uses):
+    return len({name for _path, name in type_uses.ambiguous})
 
 
 def scan_whole_dependencies(root, state, grouped_paths):
-    """Lists the dependency lines of the grouped files, counted against every file of the review."""
-    lines = read_whole_dependency_lines(root, state["files"])
+    """Lists the dependencies of the grouped files, counted against every file of the review."""
+    lines = read_whole_dependency_lines(state, state["files"])
+    type_uses = read_whole_csharp_type_uses(state)
+    grouped_type_uses = type_uses._replace(
+        uses=[use for use in type_uses.uses if use[0] in grouped_paths],
+        ambiguous={pair for pair in type_uses.ambiguous if pair[0] in grouped_paths},
+    )
     layout = build_dependency_layout([entry["path"] for entry in state["files"]], lines)
-    counts = count_dependency_edges(collect_dependency_edges(layout, lines)[0])
-    edges, inside = collect_dependency_edges(layout, [line for line in lines if line[0] in grouped_paths])
-    return DependencyScan(edges, inside, counts, collections.Counter(), counts)
+    counts = count_dependency_edges(collect_dependency_edges(layout, lines, type_uses)[0])
+    grouped_lines = [line for line in lines if line[0] in grouped_paths]
+    edges, inside = collect_dependency_edges(layout, grouped_lines, grouped_type_uses)
+    return DependencyScan(
+        edges, inside, counts, collections.Counter(), counts, count_ambiguous_names(grouped_type_uses),
+    )
 
 
 def scan_new_dependencies(root, state, grouped_paths):
-    """Lists the dependency lines the change adds to the grouped files, counted against the base tree."""
+    """Lists the dependencies the change adds to the grouped files, counted against the base tree."""
     base_paths, base_lines = read_base_dependency_lines(root, state["base"])
-    added, deleted = read_changed_dependency_lines(state, grouped_paths)
+    added, deleted, changed_numbers = read_changed_dependency_lines(state, grouped_paths)
+    base_types, added_types, deleted_types = read_changed_csharp_type_uses(root, state, changed_numbers)
     changed_paths = [entry["path"] for entry in state["files"]]
     layout = build_dependency_layout(base_paths + changed_paths, base_lines + added)
-    base_counts = count_dependency_edges(collect_dependency_edges(layout, base_lines)[0])
-    edges, inside = collect_dependency_edges(layout, added)
-    deleted_counts = count_dependency_edges(collect_dependency_edges(layout, deleted)[0])
+    base_counts = count_dependency_edges(collect_dependency_edges(layout, base_lines, base_types)[0])
+    edges, inside = collect_dependency_edges(layout, added, added_types)
+    deleted_counts = count_dependency_edges(collect_dependency_edges(layout, deleted, deleted_types)[0])
     head_counts = base_counts + count_dependency_edges(edges) - deleted_counts
-    return DependencyScan(edges, inside, base_counts, base_counts, head_counts)
+    return DependencyScan(
+        edges, inside, base_counts, base_counts, head_counts, count_ambiguous_names(added_types),
+    )
 
 
 def run_new_imports(arguments):
@@ -2159,8 +5088,9 @@ def run_new_imports(arguments):
         scan = scan_new_dependencies(root, state, grouped_paths)
     scope = "" if is_whole else "new "
     dependency_count = scan.inside + sum(len(places) for places in scan.edges.values())
+    ambiguous = f"; C# type names declared in several folders, not listed: {scan.ambiguous}" if scan.ambiguous else ""
     print(f"{scope}dependencies: {dependency_count} ({scan.inside} inside one module, not listed), "
-          f"in {len(scan.edges)} module edges")
+          f"in {len(scan.edges)} module edges{ambiguous}")
     print_dependency_edges(scan.edges, scan.counts, compute_instability(scan.counts), "lines" if is_whole else "base")
     cycles = find_module_cycles(scan.edges, scan.base_counts, scan.head_counts)
     print(f"{scope}module cycles: {len(cycles)}")
@@ -2173,7 +5103,7 @@ def read_commit_file_lists(root, commit, since):
     output = run_git(
         root, "log", "-z", "--no-merges", "--no-renames", "--name-only", "--format=%x01", f"--since={since}",
         commit,
-    ).stdout.decode("utf-8", "replace")
+    ).stdout.decode("utf-8", "surrogateescape")
     commits = []
     for token in output.split("\0"):
         token = token.strip("\n")
@@ -2184,7 +5114,11 @@ def read_commit_file_lists(root, commit, since):
     return commits
 
 
-def find_co_change_partners(commits, targets, existing_paths):
+def get_co_change_min_shared(used_commits):
+    return CO_CHANGE_MIN_SHARED_SHORT if used_commits < CO_CHANGE_SHORT_HISTORY else CO_CHANGE_MIN_SHARED
+
+
+def find_co_change_partners(commits, targets, existing_paths, min_shared):
     """Returns (target, partner, shared commits, degree percent) for partners above the co-change thresholds.
 
     Degree is shared commits over the average commit count of both files; commits of more than
@@ -2202,7 +5136,7 @@ def find_co_change_partners(commits, targets, existing_paths):
     partners = []
     for target in targets:
         for partner, count in shared[target].most_common():
-            if count < CO_CHANGE_MIN_SHARED:
+            if count < min_shared:
                 break
             degree = count * 200 / (revisions[target] + revisions[partner])
             if degree >= CO_CHANGE_MIN_DEGREE and partner in existing_paths:
@@ -2222,12 +5156,16 @@ def run_co_change(arguments):
     else:
         targets = [entry["path"] for entry in state["files"]]
     commits = read_commit_file_lists(root, commit, arguments.since)
-    listing = run_git(root, "ls-tree", "-r", "-z", "--name-only", commit).stdout.decode("utf-8", "replace")
-    partners = find_co_change_partners(commits, targets, set(listing.split("\0")))
+    listing = run_git(root, "ls-tree", "-r", "-z", "--name-only", commit).stdout.decode("utf-8", "surrogateescape")
     used = sum(1 for files in commits if len(files) <= CO_CHANGE_MAX_FILES)
+    min_shared = get_co_change_min_shared(used)
+    partners = find_co_change_partners(commits, targets, set(listing.split("\0")), min_shared)
     with_partners = len({target for target, _partner, _count, _degree in partners})
+    threshold = f"shared {min_shared} or more"
+    if min_shared == CO_CHANGE_MIN_SHARED_SHORT:
+        threshold += f" (history under {CO_CHANGE_SHORT_HISTORY} commits)"
     print(f"co-change partners: {len(partners)} for {with_partners} of {len(targets)} files; "
-          f"{used} of {len(commits)} commits since {arguments.since} used")
+          f"{used} of {len(commits)} commits since {arguments.since} used; {threshold}")
     changed = {entry["path"] for entry in state["files"]}
     for target, partner, count, degree in partners:
         mark = "" if is_whole else ("  touched" if partner in changed else "  untouched")
@@ -2253,7 +5191,7 @@ def build_parser():
 
     mark = commands.add_parser("mark", help="record a finished step")
     mark.add_argument("step")
-    mark.set_defaults(handler=run_mark)
+    mark.set_defaults(handler=run_mark, changes_state=True)
 
     check = commands.add_parser("check", help="record or list check results for the current code")
     check.add_argument("action", choices=["record", "list"])
@@ -2263,12 +5201,12 @@ def build_parser():
         "--log", help="reuse a check that ran outside the review: refused when a file is newer than this log "
         "(a file deleted after the log goes unseen)",
     )
-    check.set_defaults(handler=run_check)
+    check.set_defaults(handler=run_check, changes_state=True)
 
     artifact = commands.add_parser("artifact", help="record the published report")
     artifact.add_argument("slug")
     artifact.add_argument("version")
-    artifact.set_defaults(handler=run_artifact)
+    artifact.set_defaults(handler=run_artifact, changes_state=True)
 
     worktree = commands.add_parser("worktree", help="manage the snapshot worktree and the base worktree")
     worktree.add_argument("action", choices=["create", "reset", "link", "remove"])
@@ -2277,16 +5215,16 @@ def build_parser():
         "--base", action="store_true",
         help="create: also a worktree at the base commit, for checks on both sides; remove clears both",
     )
-    worktree.set_defaults(handler=run_worktree)
+    worktree.set_defaults(handler=run_worktree, changes_state=True)
 
     patch = commands.add_parser("patch", help="save the worktree changes as a fix patch")
     patch.add_argument("action", choices=["save"])
     patch.add_argument("id")
-    patch.set_defaults(handler=run_patch)
+    patch.set_defaults(handler=run_patch, changes_state=True)
 
     apply = commands.add_parser("apply", help="apply saved fix patches to the working tree")
     apply.add_argument("ids", nargs="+", metavar="ID")
-    apply.set_defaults(handler=run_apply)
+    apply.set_defaults(handler=run_apply, changes_state=True)
 
     mutate = commands.add_parser("mutate", help="run mutations in the worktree and record caught or survived")
     mutate.add_argument("spec", help="JSON list of {group, path, find, replace, command, note}")
@@ -2298,22 +5236,55 @@ def build_parser():
     test_map.set_defaults(handler=run_test_map)
 
     new_names = commands.add_parser(
-        "new-names", help="list identifiers on added lines that the base tree does not contain; "
+        "new-names", help="list the declarations on added lines, each marked new word or word in base; "
         "in a whole review, the names the files declare",
     )
     new_names.add_argument("--group", type=int, help="only the files of reading group N")
+    new_names.add_argument(
+        "--nearby", action="store_true",
+        help="list instead the functions holding a changed line, with their parameters and untouched names",
+    )
     new_names.set_defaults(handler=run_new_names)
     comments = commands.add_parser(
-        "comments", help="list comment lines: on added lines, or every one in a whole review",
+        "comments", help="list comment units by category: on added lines, or every one in a whole review",
     )
     comments.add_argument("--group", type=int, help="only the files of reading group N")
+    listing = comments.add_mutually_exclusive_group()
+    listing.add_argument("--all", action="store_true", help="also list directive and license comments")
+    listing.add_argument(
+        "--nearby", action="store_true", help="list instead the unchanged comments in and above changed functions",
+    )
+    listing.add_argument(
+        "--stale-names", action="store_true",
+        help="list instead the comments that still name removed or renamed names or removed literals",
+    )
     comments.set_defaults(handler=run_comments)
     commands.add_parser(
         "new-imports", help="list dependency lines the change adds, with module edge counts and new cycles",
     ).set_defaults(handler=run_new_imports)
-    commands.add_parser(
-        "removed-names", help="list identifiers on deleted lines that the head code no longer contains",
-    ).set_defaults(handler=run_removed_names)
+    removed_names = commands.add_parser(
+        "removed-names", help="list the declarations on deleted lines whose name the head code no longer contains",
+    )
+    removed_names.add_argument(
+        "--data", action="store_true", help="also search data files up to 2 MB for the names (slower)",
+    )
+    removed_names.set_defaults(handler=run_removed_names)
+    new_warnings = commands.add_parser(
+        "new-warnings", help="list the warnings of a linter, type checker or analyser run that the base run lacks",
+    )
+    new_warnings.add_argument("--head", required=True, help="SARIF or text warnings of the run on the head")
+    new_warnings.add_argument("--base", help="SARIF or text warnings of the run on the base")
+    new_warnings.add_argument(
+        "--filter", choices=["added", "file"],
+        help="keep warnings on added lines (default) or anywhere in the changed files; refused in a whole review",
+    )
+    new_warnings.set_defaults(handler=run_new_warnings)
+    copies = commands.add_parser(
+        "copies", help="list added code blocks with 5 or more code lines equal to code elsewhere in the head",
+    )
+    copies.add_argument("--group", type=int, help="only the files of reading group N; needed in a whole review")
+    copies.add_argument("--renamed", action="store_true", help="also count copies whose names and numbers differ")
+    copies.set_defaults(handler=run_copies)
     co_change = commands.add_parser(
         "co-change", help="list files that changed together with each changed file in the history",
     )
@@ -2322,15 +5293,38 @@ def build_parser():
     return parser
 
 
+def install_signal_handlers():
+    for signal_number in STOP_SIGNALS:
+        signal.signal(signal_number, stop_on_signal)
+
+
+def end_by_signal(signal_number):
+    """Ends review.py by the signal that stopped it, so its caller sees a death by that signal, not an exit code."""
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(OSError, ValueError):
+            stream.flush()
+    if os.name == "nt":
+        sys.exit(128 + signal_number)
+    signal.signal(signal_number, signal.SIG_DFL)
+    os.kill(os.getpid(), signal_number)
+
+
 def main():
     with contextlib.suppress(AttributeError):
         sys.stdout.reconfigure(errors="replace")
-    arguments = build_parser().parse_args()
+    install_signal_handlers()
     try:
-        arguments.handler(arguments)
+        arguments = build_parser().parse_args()
+        if getattr(arguments, "changes_state", False):
+            with lock_state(find_work(arguments)):
+                arguments.handler(arguments)
+        else:
+            arguments.handler(arguments)
     except ReviewError as error:
         print(f"error: {error}", file=sys.stderr)
         sys.exit(2)
+    except StopSignal as stop:
+        end_by_signal(stop.signal_number)
 
 
 if __name__ == "__main__":

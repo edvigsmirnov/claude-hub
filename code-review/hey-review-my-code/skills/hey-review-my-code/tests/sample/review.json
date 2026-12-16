@@ -1,20 +1,43 @@
 {
   "title": "shop-api session refresh review",
-  "summary": "One open design issue; the session bug is fixed, the naming nit skipped.",
+  "summary": "Mobile refresh is missing and one design issue is open. The session bug is fixed, the log nit skipped.",
   "range": "origin/main...feature/session-refresh (+ uncommitted)",
   "stats": "6 files, +120 -34",
   "date": "2026-12-03",
   "verdict": "fix-first",
   "task": "Sessions refresh their token before it expires.",
   "taskSource": "PROJ-42",
+  "profile": {"kinds": ["fix"], "emergency": false, "stage": "released", "field": "brownfield"},
+  "groups": [
+    {"name": "Session", "files": ["src/auth/session.ts", "src/auth/token.ts"], "risk": "high",
+     "secondPass": "Ran: second reader on token refresh and logout."},
+    {"name": "Admin", "files": ["src/auth/admin.ts"]}
+  ],
   "questions": ["Keep the old /session/renew endpoint for mobile clients?"],
   "verification": [
     {"command": "npm test", "result": "84 passed"},
     {"command": "python3 probe_session.py", "result": "stale token reproduced before the fix, fresh after"}
   ],
   "sections": {
-    "task": {"checked": ["Refresh runs before expiry for web and API clients."], "findings": []},
-    "bugs": {
+    "task": {
+      "checked": ["Refresh runs before expiry for web and API clients."],
+      "findings": [
+        {
+          "id": "T1", "severity": "should-fix",
+          "title": "Mobile clients get no refresh",
+          "location": "src/auth/session.ts:70-76",
+          "problem": "PROJ-42 asks for refresh in every client. The refresh branch only runs for web and API sessions.",
+          "impact": "Mobile users still see the login prompt when their token expires.",
+          "proof": {"method": "code", "exception": "missing-requirement", "command": "rg -n clientKind src/auth/session.ts",
+                    "output": "src/auth/session.ts:71: if (clientKind === 'web' || clientKind === 'api')"},
+          "solutions": [
+            {"title": "Refresh for every client kind", "reason": "The check guards nothing that differs between clients.",
+             "verified": "Not run: depends on the open question about the mobile endpoint."}
+          ]
+        }
+      ]
+    },
+    "correctness": {
       "checked": ["Token refresh, cache invalidation, logout."],
       "findings": [
         {
@@ -32,6 +55,7 @@
         },
         {
           "id": "B2", "severity": "nit", "status": "skipped",
+          "skip": {"kind": "declined", "reason": "The log label changes with the logging rework next sprint."},
           "title": "Log line names the wrong function",
           "location": "src/auth/session.ts:120",
           "problem": "The debug log says renew where the code refreshes.",
@@ -42,7 +66,14 @@
         }
       ]
     },
-    "security": {"applies": false, "reason": "No input parsing, network or file handling changed."},
+    "security": {
+      "checked": ["Token storage and logout clear the old token."], "findings": [],
+      "depth": {"run": "probe_session.py replayed an old token after logout and got 401.",
+                "read": "Token signing in src/auth/sign.ts was only read."}
+    },
+    "performance": {"applies": false, "reason": "No loop, query or cache size changed."},
+    "compatibility": {"applies": false, "reason": "No public route, stored format or setting changed."},
+    "ux": {"applies": false, "reason": "No text or screen changed."},
     "tests": {"checked": ["New tests cover refresh and expiry."], "findings": [], "testCount": 42,
               "mutations": [
                 {"group": "Session", "change": "session.ts:88 drops the refresh call", "command": "npm test",
@@ -52,6 +83,7 @@
               ]},
     "design": {
       "checked": ["Session and cache responsibilities."],
+      "depth": {"run": "review.py structure listed the cache's callers."},
       "findings": [
         {
           "id": "D1", "severity": "should-fix", "origin": "pre-existing",
@@ -69,8 +101,10 @@
         }
       ]
     },
-    "integration": {"checked": ["Route names follow the existing /session prefix."], "findings": []},
-    "simplicity": {"checked": ["No duplicated refresh logic."], "findings": []},
+    "conventions": {"checked": ["Route names follow the existing /session prefix."], "findings": [],
+                    "depth": {"run": "rg listed every /session route."}},
+    "simplicity": {"checked": ["No duplicated refresh logic."], "findings": [],
+                   "depth": {"run": "review.py copies found no copy of the refresh code."}},
     "comments": {"checked": ["New comments are short and current."], "findings": []},
     "naming": {"checked": ["New names say what the session code does."], "findings": []}
   }

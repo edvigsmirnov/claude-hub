@@ -10,12 +10,19 @@ requires: python3, git
 ## What it does
 
 Reviews code changes in the running session and reports only findings proven by a command: a failing test, a
-reproducing script, a build or lint error, a mutation the tests miss, or a counted code search. Each finding
-comes with a fix verified in a separate worktree and saved as a patch that fix mode applies on request.
+reproducing script, a build or lint error, a mutation the tests miss, or, for design and code-quality findings, a
+counted code search. Each finding comes with a fix verified in a separate worktree and saved as a patch that fix
+mode applies on request.
+
+The review checks twelve areas in three groups: what the change does (task fit, correctness), qualities that apply
+only when the change has what they check (security, performance, compatibility, user experience), and the code
+itself (design, reuse and simplicity, conventions and docs, tests, comments, naming). The setup names the kind of
+change (feature, fix, refactor, dependency or configuration), whether the code is released, and which areas are
+skipped and why. Every criterion names its source; `skills/hey-review-my-code/areas/sources.md` lists them.
 
 Every review starts with a short setup: what will be reviewed, the goal it is checked against, and how the review
 goes, with a few questions in the question dialog, each with a recommended answer. The review starts after the
-answers. It ends with a report page and a chat summary whose sections are numbered, so "5.1 fix" or "fix B1"
+answers. It ends with a report page and a chat summary whose sections are numbered, so "7.1 fix" or "fix B1"
 applies one finding. A suspected security hole or data loss that cannot be proven with the tools at hand is asked
 as a question, never listed as a finding.
 
@@ -53,7 +60,7 @@ Optional tools:
 The report names the fallback used for each missing tool.
 
 Each review keeps its report and fix patches in a folder under `.git/hey-review-my-code/`
-(`~/.cache/hey-review-my-code/` outside git). Your files stay untouched until fix mode, and fix mode never stages or
+(`~/.cache/hey-review-my-code/` outside git), and its worktrees under `~/.cache/hey-review-my-code/worktrees/`. Your files stay untouched until fix mode, and fix mode never stages or
 commits. Delete a folder there to drop an old review.
 
 ## Install notes

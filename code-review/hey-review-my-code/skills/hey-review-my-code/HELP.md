@@ -15,8 +15,8 @@ hey-review-my-code: review code changes and report only proven findings.
   changes, all code, src/auth, MR 42. Add task: PROJ-101 to check the
   change against what its ticket asks.
 - finding: a problem the review proved by running code.
-- finding ID: the area letter and a number, such as B1 (bugs) or D2
-  (design).
+- finding ID: the area letter and a number, such as B1 (correctness)
+  or D2 (design).
 - [IDs]: finding IDs such as B1 D2, or all; without them it asks.
 - fix patch: a saved change that fixes one finding. Your files change
   only when it is applied.

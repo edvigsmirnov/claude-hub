@@ -1,5 +1,10 @@
+import base64
+import contextlib
 import json
 import os
+import select
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -88,9 +93,10 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
         return result.stdout
 
-    def read_review_error(self, *args):
+    def read_review_error(self, *args, cwd=None):
         result = subprocess.run(
-            [sys.executable, str(SCRIPT), *args], cwd=self.repo, capture_output=True, text=True, env=self.env,
+            [sys.executable, str(SCRIPT), *args], cwd=cwd or self.repo, capture_output=True, text=True,
+            env=self.env,
         )
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         return result.stderr
@@ -122,6 +128,22 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertEqual((files["src/old name.py"]["added"], files["src/old name.py"]["deleted"]), (0, 1))
         self.assertEqual(files["src/extra file.py"]["added"], 1)
 
+    def test_init_sees_same_size_edit_whose_timestamp_equals_the_index_timestamp(self):
+        racy_path = self.repo / "src/racy.py"
+        recorded_ns = 1_700_000_000 * 10**9
+        self.git(self.repo, "config", "core.trustctime", "false")
+        self.write("src/racy.py", "VALUE = 4\n")
+        os.utime(racy_path, ns=(recorded_ns, recorded_ns))
+        self.commit("racy fixture")
+        self.write("src/racy.py", "VALUE = 5\n")
+        os.utime(racy_path, ns=(recorded_ns, recorded_ns))
+        os.utime(self.repo / ".git/index", ns=(recorded_ns, recorded_ns))
+
+        _work, state = self.init_review("--base", "HEAD", "--path", "src/racy.py")
+
+        self.assertEqual([(entry["path"], entry["added"], entry["deleted"]) for entry in state["files"]],
+                         [("src/racy.py", 1, 1)])
+
     def test_default_base_falls_back_without_origin_head(self):
         self.git(self.repo, "remote", "set-head", "origin", "--delete")
         _work, state = self.init_review()
@@ -151,6 +173,18 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertEqual(classes["icon.png"], "data")
         self.assertEqual(classes["src/latest.py"], "source")
 
+    def test_unity_text_assets_are_data_not_source(self):
+        paths = ["Assets/Intro.playable", "Assets/Day.lighting", "Assets/Water.shadergraph",
+                 "Assets/Grass.terrainlayer", "Assets/Run.overridecontroller", "Assets/Map.rendertexture",
+                 "Assets/Game.asmdef"]
+        for path in paths:
+            self.write(path, "%YAML 1.1\nm_Name: Intro\n")
+        _work, state = self.init_review()
+        classes = {entry["path"]: entry["class"] for entry in state["files"]}
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(classes.get(path), "data")
+
     def test_tree_key_follows_working_state(self):
         before = self.capture_user_state()
         first = self.review("tree-key").strip()
@@ -165,7 +199,7 @@ class ReviewScriptTest(unittest.TestCase):
         self.init_review()
         output = self.review("worktree", "create")
         worktree = Path(output.split("worktree: ", 1)[1].strip())
-        self.assertTrue(str(worktree).startswith(str(self.top / "tmp")))
+        self.assertEqual(worktree.parent, self.top / "home/.cache/hey-review-my-code/worktrees")
         self.assertEqual((worktree / "src/extra file.py").read_text(), "EXTRA = 1\n")
         self.assertEqual((worktree / "README.md").read_text(), "# App\n\nUsage.\n")
         self.assertTrue((worktree / "src/new mod.py").is_file())
@@ -354,8 +388,8 @@ class ReviewScriptTest(unittest.TestCase):
             entry["tokens"] = tokens
         (work / "state.json").write_text(json.dumps(state))
         groups = [{"name": f"part {entry['path']}", "files": [entry["path"]]} for entry in files[:4]]
-        groups[0]["judged"] = {"bugs": [files[0]["path"]]}
-        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["bugs"]}))
+        groups[0]["judged"] = {"correctness": [files[0]["path"]]}
+        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["correctness"]}))
         self.review("mark", "group-1")
         status = self.review("status")
         self.assertIn("groups: 1 of 4 done; sessions planned: 3", status)
@@ -406,8 +440,8 @@ class ReviewScriptTest(unittest.TestCase):
     def test_mark_group_refuses_while_an_area_has_not_judged_every_group_file(self):
         work, _state = self.init_review("--whole")
         files = ["src/app.py", "tests/test_app.py"]
-        group = {"name": "app", "files": files, "judged": {"bugs": files, "naming": ["src/app.py"]}}
-        review = {"groups": [group], "areas": ["bugs", "naming", "comments", "tests"]}
+        group = {"name": "app", "files": files, "judged": {"correctness": files, "naming": ["src/app.py"]}}
+        review = {"groups": [group], "areas": ["correctness", "naming", "comments", "tests"]}
         (work / "review.json").write_text(json.dumps(review))
 
         error = self.read_review_error("mark", "group-1")
@@ -416,7 +450,7 @@ class ReviewScriptTest(unittest.TestCase):
                       error)
         self.assertIn("naming (1):\n  tests/test_app.py", error)
         self.assertIn("comments (2):\n  src/app.py\n  tests/test_app.py", error)
-        self.assertNotIn("bugs (", error)
+        self.assertNotIn("correctness (", error)
         self.assertNotIn("tests (", error)
         self.assertNotIn("group-1", load_steps(work))
 
@@ -424,29 +458,124 @@ class ReviewScriptTest(unittest.TestCase):
         work, _state = self.init_review("--whole")
         files = ["src/app.py", "tests/test_app.py"]
         groups = [
-            {"name": "app", "files": files, "judged": {"bugs": files, "naming": files}},
-            {"name": "extra", "files": ["src/extra file.py"], "judged": {"bugs": ["src/extra file.py"]}},
+            {"name": "app", "files": files, "judged": {"correctness": files, "naming": files}},
+            {"name": "extra", "files": ["src/extra file.py"], "judged": {"correctness": ["src/extra file.py"]}},
         ]
-        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["bugs", "naming", "tests"]}))
+        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["correctness", "naming", "tests"]}))
 
         output = self.review("mark", "group-1")
 
         self.assertIn("steps done: group-1", output)
-        self.assertIn("files judged: bugs 3 of 3, naming 2 of 3\n", self.review("status"))
+        self.assertIn("files judged: correctness 3 of 3, naming 2 of 3\n", self.review("status"))
 
     def test_mark_group_refuses_without_groups_areas_or_the_group(self):
         work, _state = self.init_review("--whole")
-        group = {"name": "app", "files": ["src/app.py"], "judged": {"bugs": ["src/app.py"]}}
+        group = {"name": "app", "files": ["src/app.py"], "judged": {"correctness": ["src/app.py"]}}
         cases = [
-            ({"areas": ["bugs"]}, "group-1", "record the reading groups in review.json before mark group-1"),
+            ({"areas": ["correctness"]}, "group-1", "record the reading groups in review.json before mark group-1"),
             ({"groups": [group]}, "group-1", 'record "areas" in review.json before mark group-1'),
-            ({"groups": [group], "areas": ["bugs"]}, "group-2", "review.json has no group 2; groups recorded: 1"),
+            ({"groups": [group], "areas": ["correctness"]}, "group-2",
+             "review.json has no group 2; groups recorded: 1"),
         ]
         for review, step, message in cases:
             with self.subTest(step=step, message=message):
                 (work / "review.json").write_text(json.dumps(review))
                 self.assertIn(message, self.read_review_error("mark", step))
         self.assertEqual(load_steps(work), [])
+
+    def test_mark_group_refuses_high_risk_group_without_second_pass(self):
+        work, _state = self.init_review("--whole")
+        group = {"name": "app", "files": ["src/app.py"], "judged": {"correctness": ["src/app.py"]}, "risk": "high"}
+        (work / "review.json").write_text(json.dumps({"groups": [group], "areas": ["correctness"]}))
+
+        error = self.read_review_error("mark", "group-1")
+
+        self.assertIn("group 1 is high-risk; record groups[0].secondPass ('Ran: ...' or 'Not run: <reason>') "
+                      "before mark group-1", error)
+        self.assertEqual(load_steps(work), [])
+        group["secondPass"] = "Ran: second reader on the cache code."
+        (work / "review.json").write_text(json.dumps({"groups": [group], "areas": ["correctness"]}))
+        self.assertIn("steps done: group-1", self.review("mark", "group-1"))
+
+    def write_old_review(self, work):
+        """Writes a review recorded with the nine old areas: integration finding I1 with its applied patch."""
+        files = ["src/app.py"]
+        finding = {"id": "I1", "severity": "nit", "solutions": [{"title": "Use the helper", "patch": "fixes/I1.patch"}]}
+        review = {
+            "groups": [{"name": "app", "files": files,
+                        "judged": {"bugs": files, "integration": files, "naming": files}}],
+            "areas": ["task", "bugs", "integration", "naming"],
+            "areasSkipped": {"security": "No input."},
+            "labels": {"sections": {"bugs": "Fehler", "integration": "Einbindung"}},
+            "sections": {
+                "task": {"checked": ["Task."], "findings": []},
+                "bugs": {"checked": ["Cache."], "findings": [{"id": "B1", "severity": "nit"}]},
+                "integration": {"checked": ["Helpers."], "findings": [finding]},
+                "security": {"applies": False, "reason": "No input."},
+            },
+        }
+        (work / "review.json").write_text(json.dumps(review))
+        (work / "fixes").mkdir()
+        (work / "fixes" / "I1.patch").write_text("diff --git a/src/app.py b/src/app.py\n")
+        state = json.loads((work / "state.json").read_text())
+        state["applied"] = ["I1"]
+        (work / "state.json").write_text(json.dumps(state))
+
+    def test_status_upgrades_review_with_old_area_ids(self):
+        work, _state = self.init_review("--whole")
+        self.write_old_review(work)
+
+        status = self.review("status")
+
+        added = "added after this review's triage"
+        self.assertIn("upgrade: area bugs is now correctness\n"
+                      "upgrade: area integration is now conventions\n"
+                      "upgrade: finding I1 is now V1\n"
+                      "upgrade: fixes/I1.patch is now fixes/V1.patch\n"
+                      f"upgrade: performance, compatibility, ux skipped: {added}\n"
+                      "upgrade: conventions holds the old integration findings V1; refile reuse or breaking-change "
+                      "findings by hand\n", status)
+        self.assertIn("patches: V1; applied: V1", status)
+        review = json.loads((work / "review.json").read_text())
+        self.assertEqual(review["areas"], ["task", "correctness", "conventions", "naming"])
+        self.assertEqual(review["areasSkipped"], {"security": "No input.", "performance": added,
+                                                  "compatibility": added, "ux": added})
+        self.assertEqual(review["groups"][0]["judged"], {"correctness": ["src/app.py"], "conventions": ["src/app.py"],
+                                                         "naming": ["src/app.py"]})
+        self.assertEqual(review["labels"]["sections"], {"correctness": "Fehler", "conventions": "Einbindung"})
+        self.assertEqual(list(review["sections"]), ["task", "correctness", "conventions", "security", "performance",
+                                                    "compatibility", "ux"])
+        self.assertEqual(review["sections"]["ux"], {"applies": False, "reason": added})
+        converted = review["sections"]["conventions"]["findings"][0]
+        self.assertEqual((converted["id"], converted["solutions"][0]["patch"]), ("V1", "fixes/V1.patch"))
+        self.assertIs(review["upgradedTriage"], True)
+        self.assertEqual(sorted(path.name for path in (work / "fixes").iterdir()), ["V1.patch"])
+        self.assertEqual(json.loads((work / "state.json").read_text())["applied"], ["V1"])
+
+    def test_status_upgrade_runs_once_and_leaves_current_reviews_alone(self):
+        work, _state = self.init_review("--whole")
+        self.write_old_review(work)
+        self.review("status")
+        upgraded = (work / "review.json").read_bytes()
+
+        status = self.review("status")
+
+        self.assertNotIn("upgrade:", status)
+        self.assertEqual((work / "review.json").read_bytes(), upgraded)
+
+    def test_status_upgrade_leaves_triage_only_review_without_sections(self):
+        work, _state = self.init_review("--whole")
+        review = {"groups": [{"name": "app", "files": ["src/app.py"], "judged": {"bugs": ["src/app.py"]}}],
+                  "areas": ["bugs"]}
+        (work / "review.json").write_text(json.dumps(review))
+
+        status = self.review("status")
+
+        self.assertIn("upgrade: area bugs is now correctness\n", status)
+        self.assertNotIn("conventions holds", status)
+        review = json.loads((work / "review.json").read_text())
+        self.assertNotIn("sections", review)
+        self.assertEqual(sorted(review["areasSkipped"]), ["compatibility", "performance", "ux"])
 
     def test_path_outside_git(self):
         folder = self.top / "plain folder"
@@ -467,7 +596,7 @@ class ReviewScriptTest(unittest.TestCase):
         self.review("artifact", "slug-1", "v1")
         self.review("check", "record", "make test", "3 passed")
         review = {"sections": {
-            "bugs": {"findings": [{"id": "B1", "severity": "blocker"},
+            "correctness": {"findings": [{"id": "B1", "severity": "blocker"},
                                   {"id": "B2", "severity": "nit", "status": "fixed"}]},
         }}
         (work / "review.json").write_text(json.dumps(review))
@@ -487,11 +616,11 @@ class ReviewScriptTest(unittest.TestCase):
         work, _state = self.init_review()
         self.assertTrue(self.review("status").startswith("state: in-progress\n"))
         finding = {"id": "B1", "severity": "blocker"}
-        (work / "review.json").write_text(json.dumps({"sections": {"bugs": {"findings": [finding]}}}))
+        (work / "review.json").write_text(json.dumps({"sections": {"correctness": {"findings": [finding]}}}))
         self.review("mark", "report")
         self.assertTrue(self.review("status").startswith("state: findings-open\n"))
         finding["status"] = "fixed"
-        (work / "review.json").write_text(json.dumps({"sections": {"bugs": {"findings": [finding]}}}))
+        (work / "review.json").write_text(json.dumps({"sections": {"correctness": {"findings": [finding]}}}))
         self.assertTrue(self.review("status").startswith("state: fixed\n"))
 
     def test_mutate_records_results_and_restores_each_file(self):
@@ -527,14 +656,218 @@ class ReviewScriptTest(unittest.TestCase):
             "Not run: command fails without a mutation (log 7-unmutated.log)",
         ])
         self.assertEqual(results[0], {"group": "app", "change": "src/app.py:2 returns 3", "command": check,
-                                      "result": "caught"})
+                                      "result": "caught",
+                                      "mutation": {"path": "src/app.py", "find": "return 2", "replace": "return 3"}})
         self.assertEqual(results[1]["change"], "src/app.py:1 adds spaces")
         self.assertEqual(results[2]["change"], "src/app.py missing text")
         self.assertIn("caught    src/app.py:2 returns 3  [app; log 1.log]", output)
 
-        spec_path.write_text(json.dumps(spec[:1]))
-        self.review("mutate", str(spec_path))
-        self.assertEqual(len(json.loads((work / "mutations.json").read_text())), 8)
+    def create_worktree(self):
+        return Path(self.review("worktree", "create").split("worktree: ", 1)[1].strip())
+
+    def write_mutation_spec(self, work, entries):
+        spec_path = work / "scratch" / "spec.json"
+        spec_path.parent.mkdir(exist_ok=True)
+        spec_path.write_text(json.dumps(entries))
+        return spec_path
+
+    def test_mutate_rerun_replaces_result_of_same_mutation_in_place(self):
+        work, _state = self.init_review()
+        self.create_worktree()
+        check = f'"{sys.executable}" -c "exec(open(\'src/app.py\').read()); raise SystemExit(run() != 2)"'
+        entry = {"group": "app", "path": "src/app.py", "command": check}
+        spec = [
+            dict(entry, find="return 2", replace="return 3", note="returns 3"),
+            dict(entry, find="def run():", replace="def run():  ", note="adds spaces"),
+        ]
+        self.review("mutate", str(self.write_mutation_spec(work, spec)))
+
+        self.review("mutate", str(self.write_mutation_spec(work, [dict(spec[0], note="returns 3 again")])))
+
+        results = json.loads((work / "mutations.json").read_text())
+        self.assertEqual([(result["change"], result["result"]) for result in results], [
+            ("src/app.py:2 returns 3 again", "caught"), ("src/app.py:1 adds spaces", "survived"),
+        ])
+
+    def write_kill_spec(self, work, kill_signal):
+        # The command passes on the unmutated file and stops review.py, its parent, only on the mutated one.
+        command = f"if grep -q 'return 3' src/app.py; then kill -{kill_signal} $PPID; sleep 5; fi"
+        entry = {"group": "app", "path": "src/app.py", "find": "return 2", "replace": "return 3",
+                 "command": command, "note": "returns 3"}
+        return self.write_mutation_spec(work, [entry])
+
+    @unittest.skipIf(os.name == "nt", "kill and $PPID need a POSIX shell")
+    def test_mutate_stopped_by_sigterm_restores_file_and_leaves_no_record(self):
+        work, _state = self.init_review()
+        worktree = self.create_worktree()
+        spec_path = self.write_kill_spec(work, "TERM")
+
+        self.review("mutate", str(spec_path), expect=-signal.SIGTERM)
+
+        self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 2\n")
+        self.assertFalse((work / "mutation-active.json").exists())
+
+    @unittest.skipIf(os.name == "nt", "kill and $PPID need a POSIX shell")
+    def test_mutate_killed_leaves_record_that_next_worktree_command_restores(self):
+        work, _state = self.init_review()
+        worktree = self.create_worktree()
+        self.review("mutate", str(self.write_kill_spec(work, "KILL")), expect=-9)
+        self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 3\n")
+        self.assertIn("unfinished mutation: src/app.py", self.review("status").splitlines())
+
+        output = self.review("patch", "save", "B1", expect=2)
+
+        self.assertIn("restored the unfinished mutation of src/app.py", output)
+        self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 2\n")
+        self.assertFalse((work / "mutation-active.json").exists())
+        self.assertFalse((work / "fixes" / "B1.patch").exists())
+
+    def test_worktree_commands_leave_mutation_of_running_mutate_in_place(self):
+        work, _state = self.init_review()
+        worktree = self.create_worktree()
+        (worktree / "src/app.py").write_text("def run():\n    return 3\n")
+        original = base64.b64encode(b"def run():\n    return 2\n").decode("ascii")
+        # This test process stands in for the mutate run that is still testing the mutation.
+        record = {"path": "src/app.py", "original": original, "pid": os.getpid()}
+        (work / "mutation-active.json").write_text(json.dumps(record))
+        expected = f"mutate (process {os.getpid()}) is still testing a mutation of src/app.py; retry when it ends"
+        for arguments in (["worktree", "create"], ["worktree", "reset"], ["worktree", "remove"],
+                          ["patch", "save", "B1"]):
+            with self.subTest(arguments=arguments):
+                self.assertIn(expected, self.read_review_error(*arguments))
+                self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 3\n")
+                self.assertTrue((work / "mutation-active.json").is_file())
+
+    def test_worktree_commands_stop_when_worktree_folder_is_missing(self):
+        work, _state = self.init_review()
+        worktree = self.create_worktree()
+        shutil.rmtree(worktree)
+        spec_path = self.write_kill_spec(work, "TERM")
+        expected = f"the worktree at {worktree} is missing; run worktree create"
+        for arguments in (["patch", "save", "B1"], ["worktree", "reset"], ["mutate", str(spec_path)]):
+            with self.subTest(arguments=arguments):
+                self.assertIn(expected, self.read_review_error(*arguments))
+        self.assertIn(f"worktree: {worktree} (missing)", self.review("status").splitlines())
+
+    def test_worktree_create_recreates_missing_worktree(self):
+        self.init_review()
+        shutil.rmtree(self.create_worktree())
+
+        output = self.review("worktree", "create")
+
+        worktree = Path(output.split("worktree: ", 1)[1].split(" (", 1)[0].strip())
+        self.assertIn("(recreated: was missing)", output)
+        self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 2\n")
+        self.assertEqual(len(self.git(self.repo, "worktree", "list", "--porcelain").split("\n\n")), 2)
+
+    def test_worktree_create_moves_unedited_worktree_to_current_code(self):
+        self.init_review()
+        worktree = self.create_worktree()
+        self.write("src/app.py", "def run():\n    return 50\n")
+
+        output = self.review("worktree", "create")
+
+        self.assertEqual(output.strip(), f"worktree: {worktree} (updated to the current code)")
+        self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 50\n")
+
+    def test_worktree_create_refuses_to_move_edited_worktree(self):
+        self.init_review()
+        worktree = self.create_worktree()
+        self.write("src/app.py", "def run():\n    return 50\n")
+        self.write("src/app.py", "def run():\n    return 6\n", folder=worktree)
+
+        error = self.read_review_error("worktree", "create")
+
+        self.assertIn("the worktree has unsaved edits and the code changed; patch save or worktree reset first", error)
+        self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 6\n")
+
+    def test_init_removes_clean_worktree_of_earlier_review(self):
+        earlier, _state = self.init_review()
+        worktree = self.create_worktree()
+
+        output = self.review("init")
+
+        self.assertIn(f"removed the unedited worktree of the earlier review {earlier.name}", output)
+        self.assertFalse(worktree.exists())
+        self.assertEqual(len(self.git(self.repo, "worktree", "list", "--porcelain").split("\n\n")), 1)
+        self.assertIsNone(json.loads((earlier / "state.json").read_text())["worktree"])
+
+    def test_init_keeps_edited_worktree_of_earlier_review_and_names_remove_command(self):
+        earlier, _state = self.init_review()
+        worktree = self.create_worktree()
+        self.write("src/app.py", "def run():\n    return 6\n", folder=worktree)
+
+        output = self.review("init")
+
+        self.assertIn(f"kept the worktree of the earlier review {earlier.name}, it has unsaved edits: "
+                      f"review.py --work {earlier} worktree remove", output)
+        self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 6\n")
+
+    def save_calc_fixes(self, first_line, second_line):
+        """Saves B1 and B2, each replacing one line of a 12-line file in the worktree."""
+        lines = [f"VALUE_{number} = {number}\n" for number in range(1, 13)]
+        self.write("src/calc.py", "".join(lines))
+        self.init_review()
+        worktree = self.create_worktree()
+        for finding_id, (index, text) in (("B1", first_line), ("B2", second_line)):
+            edited = list(lines)
+            edited[index] = text
+            self.write("src/calc.py", "".join(edited), folder=worktree)
+            self.review("patch", "save", finding_id)
+        return lines
+
+    def test_apply_merges_fix_whose_context_earlier_fix_changed(self):
+        lines = self.save_calc_fixes((4, "VALUE_5 = 50\n"), (7, "VALUE_8 = 80\n"))
+
+        output = self.review("apply", "all")
+
+        expected = list(lines)
+        expected[4], expected[7] = "VALUE_5 = 50\n", "VALUE_8 = 80\n"
+        self.assertEqual(output.splitlines()[0], "applied: B1 B2")
+        self.assertEqual((self.repo / "src/calc.py").read_text(), "".join(expected))
+
+    def test_apply_reports_conflicting_fix_and_keeps_earlier_fix(self):
+        lines = self.save_calc_fixes((4, "VALUE_5 = 50\n"), (4, "VALUE_5 = 500\n"))
+        staged_before = self.capture_user_state()[1]
+
+        output = self.review("apply", "all", expect=1)
+
+        expected = list(lines)
+        expected[4] = "VALUE_5 = 50\n"
+        self.assertEqual(output.splitlines(), [
+            "applied: B1", "failed: B2: conflicts with an earlier fix; apply by hand",
+        ])
+        self.assertEqual((self.repo / "src/calc.py").read_text(), "".join(expected))
+        self.assertEqual(self.capture_user_state()[1], staged_before)
+
+    def test_apply_rerun_skips_applied_fix(self):
+        self.init_review()
+        worktree = self.create_worktree()
+        self.write("src/app.py", "def run():\n    return 3\n", folder=worktree)
+        self.review("patch", "save", "B1")
+        self.review("apply", "all")
+
+        output = self.review("apply", "all")
+
+        self.assertEqual(output.splitlines(), ["applied: none", "already applied: B1"])
+        self.assertEqual((self.repo / "src/app.py").read_text(), "def run():\n    return 3\n")
+
+    def test_status_removes_snapshot_index_copies_older_than_one_hour(self):
+        self.init_review()
+        two_hours_ago = int(time.time()) - 2 * 3600
+        git_dir = self.repo / ".git"
+        old_copy = git_dir / f"review-index-{two_hours_ago}-old"
+        recent_copy = git_dir / f"review-index-{int(time.time())}-recent"
+        unnamed_old_copy = git_dir / "review-index-unnamed"
+        for copy in (old_copy, recent_copy, unnamed_old_copy):
+            copy.write_bytes(b"index")
+        # A copy keeps the timestamp of the index it copies, so its age comes from its name.
+        os.utime(recent_copy, (two_hours_ago, two_hours_ago))
+        os.utime(unnamed_old_copy, (two_hours_ago, two_hours_ago))
+
+        self.review("status")
+
+        self.assertEqual(sorted(path.name for path in git_dir.glob("review-index-*")), [recent_copy.name])
 
     def test_mutate_refuses_bad_spec_and_missing_worktree(self):
         work, _state = self.init_review()
@@ -661,6 +994,95 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("  unreferenced src/until.py\n", output)
         self.assertIn("  referenced   src/app.py  <- tests/test_app.py (import+name)\n", output)
 
+    def test_test_map_compares_names_by_one_key_and_links_sources_via_linked_sources(self):
+        self.write("application/controllers/achievement_controller.php", "<?php\n")
+        self.write("tests/AchievementControllerTest.php", "<?php\n")
+        self.write("src/cart.py", "from prices import PRICE\n")
+        self.write("src/prices.py", "PRICE = 2\n")
+        self.write("tests/test_cart.py", "from cart import total\n")
+        work, state = self.init_review("--whole")
+        self.group_all_source_files(work, state)
+
+        output = self.review("test-map")
+
+        entries = self.read_test_map(work)
+        self.assertEqual(entries["application/controllers/achievement_controller.php"]["tests"],
+                         [{"path": "tests/AchievementControllerTest.php", "signals": ["name"]}])
+        self.assertEqual(entries["src/cart.py"]["tests"],
+                         [{"path": "tests/test_cart.py", "signals": ["import", "name"]}])
+        self.assertEqual(entries["src/prices.py"]["tests"],
+                         [{"path": "tests/test_cart.py", "signals": ["via src/cart.py"]}])
+        self.assertIn("  referenced   src/prices.py  <- tests/test_cart.py (via src/cart.py)\n", output)
+
+    def test_test_map_adds_via_links_to_source_that_has_its_own_tests(self):
+        self.write("src/cart.py", "from prices import PRICE\n")
+        self.write("src/prices.py", "PRICE = 2\n")
+        self.write("tests/test_cart.py", "from cart import total\n")
+        self.write("tests/test_prices.py", "from prices import PRICE\n")
+        work, state = self.init_review("--whole")
+        self.group_all_source_files(work, state)
+
+        self.review("test-map")
+
+        entries = self.read_test_map(work)
+        self.assertEqual(entries["src/prices.py"]["tests"], [
+            {"path": "tests/test_prices.py", "signals": ["import", "name"]},
+            {"path": "tests/test_cart.py", "signals": ["via src/cart.py"]},
+        ])
+
+    def test_test_map_links_nothing_through_a_stem_of_more_than_three_files(self):
+        for folder in ("a", "b", "c", "d"):
+            self.write(f"{folder}/utils.py", "VALUE = 1\n")
+        self.write("src/cart.py", "import utils\n")
+        self.write("tests/test_cart.py", "import cart\n")
+        work, state = self.init_review("--whole")
+        self.group_all_source_files(work, state)
+
+        self.review("test-map")
+
+        entries = self.read_test_map(work)
+        self.assertEqual([entries[f"{folder}/utils.py"]["tests"] for folder in "abcd"], [[], [], [], []])
+
+    def test_init_classes_compound_test_folders_as_tests(self):
+        paths = {
+            "functionaltests/helpers/Request.php": "test",
+            "Assets/EditorTests/Spawn.cs": "test",
+            "app/unit_tests/check.py": "test",
+            "web/e2e/login.ts": "test",
+            "application/helpers/url_helper.php": "source",
+            "maps/map_ydtest/Loader.cs": "source",
+            "Assets/Latests/Spawn.cs": "source",
+        }
+        for path in paths:
+            self.write(path, "x\n")
+
+        _work, state = self.init_review("--whole")
+
+        classes = {entry["path"]: entry["class"] for entry in state["files"]}
+        self.assertEqual({path: classes.get(path) for path in paths}, paths)
+
+    def test_test_map_links_many_sources_and_tests_each_by_its_own_signals(self):
+        count = 200
+        for number in range(count):
+            self.write(f"src/unit{number}.py", f"VALUE = {number}\n")
+            self.write(f"checks/test_case{number}.py", f"import unit{number}\nDATA = 'unit{(number + 1) % count}.py'\n")
+        work, state = self.init_review("--whole")
+        self.group_all_source_files(work, state)
+
+        self.review("test-map")
+
+        entries = self.read_test_map(work)
+        self.assertEqual(entries["src/unit0.py"]["tests"], [
+            {"path": "checks/test_case0.py", "signals": ["import"]},
+            {"path": "checks/test_case199.py", "signals": ["path"]},
+        ])
+        self.assertEqual(entries["src/unit57.py"]["tests"], [
+            {"path": "checks/test_case56.py", "signals": ["path"]},
+            {"path": "checks/test_case57.py", "signals": ["import"]},
+        ])
+        linked = [len(entries[f"src/unit{number}.py"]["tests"]) for number in range(count)]
+        self.assertEqual(linked, [2] * count)
+
     def test_test_map_reads_lcov_and_cobertura_coverage(self):
         self.write("src/until.py", "LIMIT = 3\n")
         lcov = self.top / "lcov.info"
@@ -704,47 +1126,178 @@ class ReviewScriptTest(unittest.TestCase):
         broken.write_text("<coverage><unclosed></coverage>")
         self.assertIn("is not valid Cobertura XML", self.read_review_error("test-map", "--coverage", str(broken)))
 
-    def test_new_names_lists_added_identifiers_missing_from_base_tree(self):
-        self.write(
-            "src/app.py",
-            "def run():\n    return compute_größe(OLD, 0xFF)\n\n\ndef compute_größe(value, limit):\n    return value\n",
-        )
-        self.write("README.md", "# App\n\nUsage with documented_word.\n")
-        self.init_review()
+    def test_new_names_lists_declarations_on_added_lines_with_base_mark(self):
+        self.commit_files({"src/store.py": "data = {}\ncount = 0\n"})
+        self.write("src/app.py", (
+            "def run():\n    return 2\n# prose_words in a comment\ndata = 1\nlabel = 'string_word\\tsecond_word'\n"
+            "\n\ndef fresh_helper(count):\n    return count\n"
+        ))
+        self.init_review("--base", "HEAD", "--path", "src/app.py")
 
         output = self.review("new-names")
 
         self.assertEqual(output.splitlines(), [
-            "new names: 5 of 8 names on added lines",
-            "  compute_größe  src/app.py:2 (+1 more)",
-            "  value  src/app.py:5 (+1 more)",
-            "  limit  src/app.py:5",
-            "  EXTRA  src/extra file.py:1",
-            "  NEW  src/new mod.py:1",
+            "new names: 4 declared on added lines, 2 new words",
+            "  data  variable  word in base (1 files)  src/app.py:4",
+            "  label  variable  new word  src/app.py:5",
+            "  fresh_helper  function  new word  uses 0  src/app.py:8",
+            "  count  parameter  word in base (1 files)  src/app.py:8",
+        ])
+
+    def test_new_names_marks_exactly_new_words_among_thousands(self):
+        self.commit_files({"src/base_names.py": "".join(f"BASE_{number} = {number}\n" for number in range(3000))})
+        self.write("src/added.py", "".join(f"BASE_{number} = 1\nADDED_{number} = 2\n" for number in range(3000)))
+        self.init_review("--base", "HEAD", "--path", "src/added.py")
+
+        output = self.review("new-names").splitlines()
+
+        new_words = {line.split()[0] for line in output if "  new word  " in line}
+        self.assertEqual(output[0], "new names: 6000 declared on added lines, 3000 new words")
+        self.assertEqual(new_words, {f"ADDED_{number}" for number in range(3000)})
+
+    def test_new_names_word_rule_matches_git_grep_word_search(self):
+        base_text = (
+            "alphabet = 1\nbeta = 1\ngamma_ray and gammas\nx.delta()\ncall(_eps)\necho $zeta;\necho x$theta;\n"
+            "$iota\n"
+        )
+        self.commit_files({"notes/base_words.txt": base_text})
+        self.write("src/names.py", "alpha = 1\nbetamax = 1\ngamma = 1\ndelta = 1\n_eps = 1\niota = 1\n")
+        self.write("src/names.php", "<?php\n$zeta = 1;\n$theta = 1;\n")
+        self.init_review("--base", "HEAD", "--path", "src/names.py", "src/names.php")
+        expected = {
+            "alpha": "new word", "betamax": "new word", "gamma": "new word", "delta": "word in base (1 files)",
+            "_eps": "word in base (1 files)", "iota": "word in base (1 files)", "$zeta": "word in base (1 files)",
+            "$theta": "new word",
+        }
+
+        output = self.review("new-names").splitlines()
+
+        marks = {line.split("  ")[1]: line.split("  ")[3] for line in output[1:]}
+        self.assertEqual(marks, expected)
+        for name, mark in expected.items():
+            with self.subTest(name=name):
+                grep = subprocess.run(["git", "-C", str(self.repo), "grep", "-q", "-w", "-F", "-e", name, "HEAD"],
+                                      env=self.env)
+                self.assertEqual(grep.returncode == 0, mark != "new word")
+
+    def test_new_names_reports_data_and_large_files_it_did_not_search(self):
+        self.commit_files({
+            "config/app.yaml": "handler: data_only_name\n",
+            "art/scan.tif": "data_only_name\n",
+            "src/large.py": "# large_only_name\n" + "X = 1\n" * 360_000,
+        })
+        self.write("src/app.py", "def run():\n    return 2\n\n\ndata_only_name = 1\nlarge_only_name = 1\n")
+        self.init_review("--base", "HEAD", "--path", "src/app.py")
+
+        output = self.review("new-names")
+
+        self.assertEqual(output.splitlines(), [
+            "new names: 2 declared on added lines, 2 new words",
+            "  data_only_name  variable  new word  src/app.py:5",
+            "  large_only_name  variable  new word  src/app.py:6",
+            "not searched: data files (2), files over 2 MB (1)",
         ])
 
     def test_new_names_in_merge_request_mode_reads_pushed_head_only(self):
-        self.write("src/app.py", "def run():\n    return pushed_total\n")
+        self.write("src/app.py", "def run():\n    pushed_total = 2\n    return pushed_total\n")
         self.git(self.repo, "commit", "--quiet", "-m", "pushed change", "--", "src/app.py")
         self.git(self.repo, "push", "--quiet", "origin", "feature:refs/merge-requests/7/head")
-        self.write("src/app.py", "def run():\n    return local_total\n")
+        self.write("src/app.py", "def run():\n    local_total = 2\n    return local_total\n")
         self.init_review("--mr", "7")
 
         output = self.review("new-names")
 
         self.assertEqual(output.splitlines(), [
-            "new names: 1 of 2 names on added lines",
-            "  pushed_total  src/app.py:2",
+            "new names: 1 declared on added lines, 1 new words",
+            "  pushed_total  variable  new word  src/app.py:2",
         ])
 
-    def test_new_names_skips_letters_of_escape_sequences(self):
-        self.write("src/app.py", "def run():\n    return 'first_word\\tsecond_word\\n'\n")
-        self.init_review()
+    def write_blocking_git(self):
+        """Puts a git first on PATH whose cat-file --batch writes its PID to a FIFO and blocks; returns the FIFO."""
+        real_git = shutil.which("git", path=self.env["PATH"])
+        self.assertIsNotNone(real_git, "git is not on PATH")
+        folder = self.top / "blocking git"
+        folder.mkdir()
+        fifo = self.top / "git.pid"
+        os.mkfifo(fifo)
+        wrapper = folder / "git"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'for argument in "$@"; do\n'
+            '  if [ "$argument" = --batch ]; then echo $$ > "$PID_FIFO"; exec sleep 300; fi\n'
+            "done\n"
+            f'exec "{real_git}" "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        self.env.update(PATH=f"{folder}{os.pathsep}{self.env['PATH']}", PID_FIFO=str(fifo))
+        return fifo
 
-        output = self.review("new-names")
+    def start_blocked_new_names(self):
+        """Starts new-names with the blocking git; returns (review process, PID of the blocked git child)."""
+        self.write("src/app.py", "def run():\n    blocked_name = 2\n    return blocked_name\n")
+        self.init_review("--base", "HEAD", "--path", "src/app.py")
+        fifo = self.write_blocking_git()
+        reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, reader)
+        # A writer of the test's own keeps the FIFO from reading as ended before the git child opens it.
+        idle_writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, idle_writer)
+        process = subprocess.Popen([sys.executable, str(SCRIPT), "new-names"], cwd=self.repo, env=self.env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(process.stderr.close)
+        ready, _writable, _failed = select.select([reader, process.stderr], [], [])
+        if reader not in ready:
+            process.wait()
+            self.fail(f"review.py ended before git cat-file --batch started: {process.stderr.read().decode()}")
+        child = int(os.read(reader, 64).decode().strip())
+        self.addCleanup(self.kill_if_running, child)
+        return process, child
 
-        self.assertIn("  first_word  src/app.py:2", output.splitlines())
-        self.assertNotIn("tsecond_word", output)
+    @staticmethod
+    def kill_if_running(pid):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+    @staticmethod
+    def is_ended_or_killed(pid):
+        """Tells whether a process on Linux is gone, a zombie, or holds a pending SIGKILL that ends it."""
+        try:
+            status = dict(line.split(":\t", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines()
+                          if ":\t" in line)
+        except FileNotFoundError:
+            return True
+        kill_bit = 1 << (signal.SIGKILL - 1)
+        pending = int(status["SigPnd"], 16) | int(status["ShdPnd"], 16)
+        return status["State"].startswith(("Z", "X")) or bool(pending & kill_bit)
+
+    @unittest.skipIf(os.name == "nt", "the test git is a POSIX shell script")
+    def test_new_names_stopped_by_sigterm_stops_its_git_child_and_ends_by_sigterm(self):
+        process, child = self.start_blocked_new_names()
+
+        process.send_signal(signal.SIGTERM)
+
+        self.assertEqual(process.wait(), -signal.SIGTERM)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
+    @unittest.skipIf(os.name == "nt", "the test git is a POSIX shell script")
+    def test_new_names_stopped_by_sigint_stops_its_git_child_and_ends_by_sigint(self):
+        process, child = self.start_blocked_new_names()
+
+        process.send_signal(signal.SIGINT)
+
+        self.assertEqual(process.wait(), -signal.SIGINT)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux kills a child when its parent dies")
+    def test_new_names_killed_stops_its_git_child(self):
+        process, child = self.start_blocked_new_names()
+
+        process.kill()
+
+        self.assertEqual(process.wait(), -signal.SIGKILL)
+        self.assertTrue(self.is_ended_or_killed(child), f"git child {child} runs on after review.py was killed")
 
     def test_new_names_in_whole_review_lists_names_the_group_files_declare(self):
         self.write("src/Dispatch.cs", (
@@ -765,49 +1318,335 @@ class ReviewScriptTest(unittest.TestCase):
 
         self.assertEqual(output.splitlines(), [
             "declared names: 13 in 2 files",
-            "  Dispatcher  src/Dispatch.cs:1",
-            "  speed  src/Dispatch.cs:4",
-            "  Send  src/Dispatch.cs:5",
-            "  call  src/Dispatch.cs:5",
-            "  slots  src/Dispatch.cs:5",
-            "  url  src/Dispatch.cs:7",
-            "  LIMIT  tools/calc.py:1",
-            "  scale  tools/calc.py:4",
-            "  value  tools/calc.py:4",
-            "  rest  tools/calc.py:4",
-            "  factor  tools/calc.py:4",
-            "  item  tools/calc.py:6",
-            "  extra  tools/calc.py:8",
+            "  Dispatcher  type  uses 0  src/Dispatch.cs:1",
+            "  speed  field  uses 1, 0 in tests  src/Dispatch.cs:4",
+            "  Send  method  uses 0  src/Dispatch.cs:5",
+            "  call  parameter  src/Dispatch.cs:5",
+            "  slots  parameter  src/Dispatch.cs:5",
+            "  url  variable  src/Dispatch.cs:7",
+            "  LIMIT  constant  uses 0  tools/calc.py:1",
+            "  scale  function  uses 0  tools/calc.py:4",
+            "  value  parameter  tools/calc.py:4",
+            "  rest  parameter  tools/calc.py:4",
+            "  factor  parameter  tools/calc.py:4",
+            "  item  variable  tools/calc.py:6",
+            "  extra  parameter  tools/calc.py:8",
         ])
+
+    def list_whole_declared_names(self, path, text):
+        """Returns the name lines `new-names` prints for one file in a whole review, without the header and without
+        the uses column, which other tests cover."""
+        self.write(path, text)
+        work, _state = self.init_review("--whole", "--path", path)
+        output = self.review("--work", str(work), "new-names").splitlines()
+        self.assertTrue(output and output[0].startswith("declared names: "), output)
+        return ["  ".join(field for field in line.split("  ") if not field.startswith("uses ")) for line in output[1:]]
+
+    def test_new_names_in_whole_review_gives_each_declaration_its_kind(self):
+        cases = {
+            "python": ("src/cart.py", (
+                "import json as codec\n"
+                "MAX_SIZE = 3\n"
+                "\n"
+                "\n"
+                "class Cart:\n"
+                "    limit = 2\n"
+                "\n"
+                "    def total(self, items):\n"
+                "        self.count = len(items)\n"
+                "        first, *rest = items\n"
+                "        squares = [value * value for value in rest]\n"
+                "        with open('a') as handle:\n"
+                "            match = handle.read()\n"
+                "        try:\n"
+                "            pass\n"
+                "        except ValueError as error:\n"
+                "            pass\n"
+                "        for key, (entry, [low, high]), cache[slot] in pairs:\n"
+                "            pass\n"
+                "        result = compute(\n"
+                "            retry=True,\n"
+                "        )\n"
+                "        return squares\n"
+                "\n"
+                "\n"
+                "def helper(amount):\n"
+                "    return amount\n"
+            ), [
+                "  codec  variable  src/cart.py:1",
+                "  MAX_SIZE  constant  src/cart.py:2",
+                "  Cart  type  src/cart.py:5",
+                "  limit  field  src/cart.py:6",
+                "  total  method  src/cart.py:8",
+                "  items  parameter  src/cart.py:8",
+                "  count  field  src/cart.py:9",
+                "  first  variable  src/cart.py:10",
+                "  rest  variable  src/cart.py:10",
+                "  squares  variable  src/cart.py:11",
+                "  value  variable  src/cart.py:11",
+                "  handle  variable  src/cart.py:12",
+                "  match  variable  src/cart.py:13",
+                "  error  variable  src/cart.py:16",
+                "  key  variable  src/cart.py:18",
+                "  entry  variable  src/cart.py:18",
+                "  low  variable  src/cart.py:18",
+                "  high  variable  src/cart.py:18",
+                "  result  variable  src/cart.py:20",
+                "  helper  function  src/cart.py:26",
+                "  amount  parameter  src/cart.py:26",
+            ]),
+            "typescript": ("src/client.ts", (
+                "const LIMIT = 3;\n"
+                "interface Options {\n"
+                "    retries?: number;\n"
+                "    timeout: number;\n"
+                "}\n"
+                "class Client {\n"
+                "    #controller: AbortController;\n"
+                "    private cache = new Map();\n"
+                "    constructor(base: string) {}\n"
+                "    fetch(path: string): Promise<Response> {\n"
+                "        const { headers, body: content } = this.read(path);\n"
+                "        const settings = {\n"
+                "            method: 'GET',\n"
+                "            mode: 'cors',\n"
+                "        };\n"
+                "        let count = 0;\n"
+                "        const parse = (input: string): number => input.length;\n"
+                "        return settings;\n"
+                "    }\n"
+                "}\n"
+                "export function build(options: Options) {}\n"
+                "export const load = (source: string): string | undefined => {\n"
+                "    const trimmed = source.trim();\n"
+                "    return trimmed;\n"
+                "};\n"
+                "export default {\n"
+                "    retry: true,\n"
+                "};\n"
+                "export { load, type Options };\n"
+            ), [
+                "  LIMIT  constant  src/client.ts:1",
+                "  Options  type  src/client.ts:2",
+                "  retries  field  src/client.ts:3",
+                "  timeout  field  src/client.ts:4",
+                "  Client  type  src/client.ts:6",
+                "  #controller  field  src/client.ts:7",
+                "  cache  field  src/client.ts:8",
+                "  base  parameter  src/client.ts:9",
+                "  fetch  method  src/client.ts:10",
+                "  path  parameter  src/client.ts:10",
+                "  headers  variable  src/client.ts:11",
+                "  content  variable  src/client.ts:11",
+                "  settings  variable  src/client.ts:12",
+                "  count  variable  src/client.ts:16",
+                "  parse  variable  src/client.ts:17",
+                "  input  parameter  src/client.ts:17",
+                "  build  function  src/client.ts:21",
+                "  options  parameter  src/client.ts:21",
+                "  load  constant  src/client.ts:22",
+                "  source  parameter  src/client.ts:22",
+                "  trimmed  variable  src/client.ts:23",
+            ]),
+            "csharp": ("src/Dispatcher.cs", (
+                "namespace Game.Units\n"
+                "{\n"
+                "    public class Dispatcher\n"
+                "    {\n"
+                "        private const int MaxUnits = 4;\n"
+                "        private float speed = 1f;\n"
+                "        public event Action Finished;\n"
+                "        public int Count { get; set; }\n"
+                "        public bool Send(Call call, int[] slots)\n"
+                "        {\n"
+                "            var order = new Order { Target = call, Units = slots };\n"
+                "            foreach (KeyValuePair<string, int> entry in pairs) { }\n"
+                "            return Ready(order, out var ready);\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
+            ), [
+                "  Dispatcher  type  src/Dispatcher.cs:3",
+                "  MaxUnits  constant  src/Dispatcher.cs:5",
+                "  speed  field  src/Dispatcher.cs:6",
+                "  Finished  field  src/Dispatcher.cs:7",
+                "  Count  field  src/Dispatcher.cs:8",
+                "  Send  method  src/Dispatcher.cs:9",
+                "  call  parameter  src/Dispatcher.cs:9",
+                "  slots  parameter  src/Dispatcher.cs:9",
+                "  order  variable  src/Dispatcher.cs:11",
+                "  entry  variable  src/Dispatcher.cs:12",
+                "  ready  variable  src/Dispatcher.cs:13",
+            ]),
+            "php": ("src/Order.php", (
+                "<?php\n"
+                "namespace App\\Models;\n"
+                "use App\\Support\\Category;\n"
+                "\n"
+                "class Order\n"
+                "{\n"
+                "    const LIMIT = 5;\n"
+                "    private $items = [];\n"
+                "\n"
+                "    public function total($rate, ...$extras)\n"
+                "    {\n"
+                "        $sum = 0;\n"
+                "        foreach ($this->items as $key => $item) {\n"
+                "            $sum += $item;\n"
+                "        }\n"
+                "        if (($cached = $this->read())) {\n"
+                "            return $cached;\n"
+                "        }\n"
+                "        $map = [Category::BUILDING => 1];\n"
+                "        return $sum * $rate;\n"
+                "    }\n"
+                "}\n"
+            ), [
+                "  Order  type  src/Order.php:5",
+                "  LIMIT  constant  src/Order.php:7",
+                "  $items  field  src/Order.php:8",
+                "  total  method  src/Order.php:10",
+                "  $rate  parameter  src/Order.php:10",
+                "  $extras  parameter  src/Order.php:10",
+                "  $sum  variable  src/Order.php:12",
+                "  $key  variable  src/Order.php:13",
+                "  $item  variable  src/Order.php:13",
+                "  $cached  variable  src/Order.php:16",
+                "  $map  variable  src/Order.php:19",
+            ]),
+        }
+        for case, (path, text, expected) in cases.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.list_whole_declared_names(path, text), expected)
 
     def test_new_names_with_group_refuses_without_recorded_groups(self):
         self.init_review()
         self.assertIn("record the reading groups in review.json before --group 1",
                       self.read_review_error("new-names", "--group", "1"))
 
-    def test_comments_in_whole_review_lists_every_comment_line(self):
+    def test_new_names_counts_head_uses_of_new_functions_split_by_tests(self):
+        self.write("src/app.py", (
+            "def run():\n    return 2\n\n\ndef helper():\n    return 1\n\n\ndef unused(limit):\n"
+            "    total = helper()\n    return total + helper()\n"
+        ))
+        self.write("tests/test_app.py", "from app import run\n\n\ndef test_helper():\n    assert helper() == 1\n")
+        self.init_review("--base", "HEAD", "--path", "src/app.py")
+
+        output = self.review("new-names")
+
+        self.assertEqual(output.splitlines(), [
+            "new names: 4 declared on added lines, 4 new words",
+            "  helper  function  new word  uses 3, 1 in tests  src/app.py:5",
+            "  unused  function  new word  uses 0  src/app.py:9",
+            "  limit  parameter  new word  src/app.py:9",
+            "  total  variable  new word  src/app.py:10",
+        ])
+
+    def test_new_names_pairs_renamed_names_and_lists_renamed_files(self):
+        self.commit_files({
+            "src/calc.py": (
+                "def compute(items):\n    count = len(items)\n    if count > 2:\n        return count\n    return 0\n"
+                "\n\ndef pair(a, b):\n    return a + b\n"
+            ),
+            "src/shapes.py": "".join(f"SHAPE_{number} = {number}\n" for number in range(10)),
+        })
+        self.write("src/calc.py", (
+            "def compute(items):\n    total = len(items)\n    if total > 2:\n        return total\n    return 0\n"
+            "\n\ndef pair(x, y):\n    return x + y\n"
+        ))
+        self.git(self.repo, "mv", "src/shapes.py", "src/forms.py")
+        self.init_review("--base", "HEAD", "--path", "src")
+
+        output = self.review("new-names")
+
+        self.assertEqual(output.splitlines(), [
+            "new names: 4 declared on added lines, 3 new words",
+            "  total  variable  new word  src/calc.py:2",
+            "  pair  function  word in base (1 files)  uses 0  src/calc.py:8",
+            "  x  parameter  new word  src/calc.py:8",
+            "  y  parameter  new word  src/calc.py:8",
+            "renamed: 1 names, 1 files",
+            "  count -> total  (3 lines)  src/calc.py:2",
+            "  src/shapes.py -> src/forms.py",
+        ])
+
+    def test_new_names_leaves_out_old_name_that_becomes_two_new_names(self):
+        self.commit_files({"src/calc.py": "count = 1\nvalue = count\nother = count\n"})
+        self.write("src/calc.py", "count = 1\nvalue = amount\nother = total\n")
+        self.init_review("--base", "HEAD", "--path", "src/calc.py")
+
+        output = self.review("new-names")
+
+        self.assertEqual(output.splitlines(), [
+            "new names: 2 declared on added lines, 0 new words",
+            "  value  variable  word in base (1 files)  src/calc.py:2",
+            "  other  variable  word in base (1 files)  src/calc.py:3",
+        ])
+
+    def test_new_names_nearby_lists_changed_functions_with_parameters_and_untouched_locals(self):
+        self.commit_files({
+            "src/flow.py": (
+                "def plan(orders, limit):\n    ready = []\n    for order in orders:\n        size = order.size\n"
+                "        if size > limit:\n            continue\n        ready.append(order)\n    return ready\n"
+                "\n\ndef other():\n    return 1\n"
+            ),
+            "src/Router.cs": (
+                "public class Router\n{\n    public int Route(Call call, int depth)\n    {\n        var hops = 0;\n"
+                "        if (call == null)\n        {\n            return hops;\n        }\n"
+                "        return hops + depth;\n    }\n}\n"
+            ),
+        })
+        self.write("src/flow.py", (
+            "def plan(orders, limit):\n    ready = []\n    for order in orders:\n        size = order.size\n"
+            "        if size > limit:\n            continue\n        ready.append(order.id)\n    return ready\n"
+            "\n\ndef other():\n    return 1\n"
+        ))
+        self.write("src/Router.cs", (
+            "public class Router\n{\n    public int Route(Call call, int depth)\n    {\n        var hops = 0;\n"
+            "        if (call == null)\n        {\n            return hops;\n        }\n"
+            "        return hops + depth + 1;\n    }\n}\n"
+        ))
+        self.init_review("--base", "HEAD", "--path", "src/flow.py", "src/Router.cs")
+
+        output = self.review("new-names", "--nearby")
+
+        self.assertEqual(output.splitlines(), [
+            "changed functions: 2",
+            "  src/Router.cs:3-11  Route(call, depth)  changed 1 of 9 lines",
+            "    hops  variable",
+            "  src/flow.py:1-8  plan(orders, limit)  changed 1 of 8 lines",
+            "    ready  variable",
+            "    order  variable",
+            "    size  variable",
+        ])
+
+    def test_new_names_nearby_refuses_whole_review(self):
+        self.init_review("--whole")
+        self.assertIn("a whole review has no changed lines", self.read_review_error("new-names", "--nearby"))
+
+    def test_comments_in_whole_review_lists_every_comment_unit_with_its_first_text_line(self):
         self.write("src/Dispatch.cs", (
             "class Dispatcher\n{\n    /* Sends units\n       to calls. */\n"
             "    string url = \"http://x\"; // default\n}\n"
         ))
         self.write("tools/calc.py", (
             "LIMIT = 3  # max\nTEXT = \"\"\"not # a comment\"\"\"\n\n\ndef scale():\n    \"\"\"Scale it.\"\"\"\n"
-            "    return \"#\"\n"
+            "    return \"#\"\n\n\ndef shrink():\n    \"\"\"\n    Shrink it.\n    \"\"\"\n"
         ))
         self.init_review("--whole", "--path", "src/Dispatch.cs", "tools/calc.py")
 
         output = self.review("comments")
 
         self.assertEqual(output.splitlines(), [
-            "comment lines: 5 in 2 of 2 files",
-            "  src/Dispatch.cs:3  /* Sends units",
-            "  src/Dispatch.cs:4  to calls. */",
-            "  src/Dispatch.cs:5  string url = \"http://x\"; // default",
-            "  tools/calc.py:1  LIMIT = 3  # max",
-            "  tools/calc.py:6  \"\"\"Scale it.\"\"\"",
+            "comments: 5 units in 2 of 2 files (code 0, task 0, doc 2, inline 3, directive 0, license 0)",
+            "  tools/calc.py:6  doc  \"\"\"Scale it.\"\"\"",
+            "  tools/calc.py:11-13  doc  Shrink it. (+2 lines)",
+            "  src/Dispatch.cs:3-4  inline  /* Sends units (+1 lines)",
+            "  src/Dispatch.cs:5  inline  string url = \"http://x\"; // default",
+            "  tools/calc.py:1  inline  LIMIT = 3  # max",
         ])
 
-    def test_comments_in_diff_review_lists_comment_lines_on_added_lines_only(self):
+    def test_comments_in_diff_review_lists_comment_units_on_added_lines_only(self):
         self.commit_files({"src/app.py": "# Old note.\ndef run():\n    return 2\n"})
         self.write("src/app.py", "# Old note.\ndef run():\n    # New note.\n    return 3  # three\n")
         self.init_review("--base", "HEAD", "--path", "src/app.py")
@@ -815,10 +1654,171 @@ class ReviewScriptTest(unittest.TestCase):
         output = self.review("comments")
 
         self.assertEqual(output.splitlines(), [
-            "comment lines on added lines: 2 in 1 of 1 files",
-            "  src/app.py:3  # New note.",
-            "  src/app.py:4  return 3  # three",
+            "comments on added lines: 2 units in 1 of 1 files (code 0, task 0, doc 0, inline 2, directive 0, "
+            "license 0)",
+            "  src/app.py:3  inline  # New note.",
+            "  src/app.py:4  inline  return 3  # three",
         ])
+
+    def test_comments_sort_units_by_category_and_count_directives_and_licenses_only(self):
+        self.write("src/job.py", (
+            "# Copyright 2026 Example Ltd.\nimport os  # noqa: F401\n\n\ndef job(y):\n    \"\"\"Run the job.\"\"\"\n"
+            "    # x = compute(y)\n    total = os.sep\n    # TODO(ana): retry\n    total += y\n"
+            "    # Keeps the total small.\n    return total\n"
+        ))
+        self.init_review("--base", "HEAD", "--path", "src/job.py")
+        header = "comments on added lines: 6 units in 1 of 1 files (code 1, task 1, doc 1, inline 1, directive 1, " \
+                 "license 1)"
+        listed = [
+            "  src/job.py:7  code  # x = compute(y)",
+            "  src/job.py:9  task  # TODO(ana): retry",
+            "  src/job.py:6  doc  \"\"\"Run the job.\"\"\"",
+            "  src/job.py:11  inline  # Keeps the total small.",
+        ]
+        counted_only = [
+            "  src/job.py:2  directive  import os  # noqa: F401",
+            "  src/job.py:1  license  # Copyright 2026 Example Ltd.",
+        ]
+        cases = {"default": ([], listed), "all": (["--all"], listed + counted_only)}
+        for case, (options, expected) in cases.items():
+            with self.subTest(case=case):
+                output = self.review("comments", *options)
+
+                self.assertEqual(output.splitlines(), [header, *expected])
+
+    def test_comments_count_annotation_only_doc_blocks_as_directives(self):
+        self.write("src/SlotTest.php", (
+            "<?php\nclass SlotTest\n{\n    /**\n     * @dataProvider cases\n     */\n    public function testA() {}\n"
+            "\n    /** @return int the count of free slots */\n    public function count() {}\n}\n"
+        ))
+        self.init_review("--whole", "--path", "src/SlotTest.php")
+
+        output = self.review("comments")
+
+        self.assertEqual(output.splitlines(), [
+            "comments: 2 units in 1 of 1 files (code 0, task 0, doc 1, inline 0, directive 1, license 0)",
+            "  src/SlotTest.php:9  doc  /** @return int the count of free slots */",
+        ])
+
+    def test_comments_nearby_lists_unchanged_units_in_and_above_changed_functions(self):
+        self.commit_files({"src/app.py": (
+            "# Runs the job.\ndef run(items):\n    # Sum first.\n    total = sum(items)  # type: ignore\n"
+            "    return total\n\n\n# Other helper.\ndef other():\n    # Untouched.\n    return 1\n"
+        )})
+        self.write("src/app.py", (
+            "# Runs the job.\ndef run(items):\n    # Sum first.\n    total = sum(items)  # type: ignore\n"
+            "    return total + 1\n\n\n# Other helper.\ndef other():\n    # Untouched.\n    return 1\n"
+        ))
+        self.init_review("--base", "HEAD", "--path", "src/app.py")
+
+        output = self.review("comments", "--nearby")
+
+        self.assertEqual(output.splitlines(), [
+            "comments near changed functions: 2 units in 1 functions (1 directive or license units not listed)",
+            "  src/app.py:1  inline  # Runs the job.",
+            "  src/app.py:3  inline  # Sum first.",
+        ])
+
+    def test_comments_stale_names_lists_removed_names_and_literals_left_in_comments(self):
+        self.commit_files({
+            "src/calc.py": (
+                "def old_total(items):\n    return sum(items)\n\n\nRETRY = \"retry_limit\"\n"
+                "DEFAULT = \"fast_mode\"\nMESSAGE = \"retry later\"\n\n\ndef keep():\n    return 1\n"
+            ),
+            "src/notes.py": (
+                "# old_total sums the list.\n# Reads retry_limit from config.\ndef show():\n"
+                "    return keep()  # keep is used\n\n\nmode = \"fast_mode\"  # fast_mode is default\n"
+                "# Then retry later.\n"
+            ),
+        })
+        self.write("src/calc.py", "def keep():\n    return 1\n")
+        self.init_review("--base", "HEAD", "--path", "src/calc.py")
+
+        output = self.review("comments", "--stale-names")
+
+        self.assertEqual(output.splitlines(), [
+            "stale names: 2 of 6 found in comments (5 removed or renamed names, 1 literals)",
+            "  old_total  src/notes.py:1  # old_total sums the list.",
+            "  \"retry_limit\"  src/notes.py:2  # Reads retry_limit from config.",
+        ])
+
+    def test_comments_nearby_and_stale_names_refuse_whole_review(self):
+        self.init_review("--whole")
+        for option in ("--nearby", "--stale-names"):
+            with self.subTest(option=option):
+                self.assertIn("a whole review has no changed lines", self.read_review_error("comments", option))
+
+    def list_whole_comment_lines(self, path, text, extra_files=None):
+        """Returns the line numbers of the comment units `comments` lists for one file in a whole review."""
+        for extra_path, extra_text in (extra_files or {}).items():
+            self.write(extra_path, extra_text)
+        self.write(path, text)
+        work, _state = self.init_review("--whole", "--path", path)
+        output = self.review("--work", str(work), "comments", "--all").splitlines()
+        self.assertTrue(output and output[0].startswith("comments: "), output)
+        prefix = f"  {path}:"
+        numbers = []
+        for line in output[1:]:
+            self.assertTrue(line.startswith(prefix), line)
+            first, _dash, last = line.removeprefix(prefix).split()[0].partition("-")
+            numbers += range(int(first), int(last or first) + 1)
+        return sorted(numbers)
+
+    def test_comments_follow_string_forms_of_each_language(self):
+        cases = {
+            "csharp verbatim string ending in a backslash": (
+                "src/Paths.cs", 'class Paths\n{\n    string root = @"C:\\dir\\"; // real\n    int depth = 1;\n}\n',
+                [3],
+            ),
+            "csharp raw string over three lines": (
+                "src/Raw.cs", 'var text = """\n    // not a comment\n    """;\n// real\n', [4],
+            ),
+            "typescript template literal over lines": (
+                "src/template.ts", "const text = `first\n// not a comment\nlast`; // real\nconst next = 1;\n", [3],
+            ),
+            "typescript template literal with an interpolation": (
+                "src/interpolated.ts", "const text = `a ${items.map((item) => `<${item}>`)} b`; // real\n", [1],
+            ),
+            "typescript regex literal holding a slash and a star": (
+                "src/pattern.ts", "const pattern = /\\/*/g;\nconst next = 1;\n// real\n", [3],
+            ),
+            "typescript division is not a regex literal": (
+                "src/ratio.ts", "const ratio = total / count; // real\nconst half = ratio / 2;\n", [1],
+            ),
+            "php heredoc": (
+                "src/query.php", "<?php\n$sql = <<<SQL\nSELECT 1 # not a comment\nSQL;\n# real\n", [5],
+            ),
+            "php string over lines": (
+                "src/multi.php", "<?php\n$sql = \"SELECT a\n  # not a comment\n  FROM t\";\n// real\n", [5],
+            ),
+            "python f-string holding a hash": (
+                "src/fstring.py", "value = f\"{'#'}\"  # real\n", [1],
+            ),
+            "line holding only a block opening": (
+                "src/Block.cs", "/*\n text\n */\nint depth = 1;\n", [1, 2, 3],
+            ),
+            "css url holding two slashes": (
+                "src/site.css", "a { background: url(http://x/y.png); }\n/* real */\n", [2],
+            ),
+            "nested rust block comment": (
+                "src/lib.rs", "/* outer\n/* inner */\nstill outer */\nfn main() {}\n", [1, 2, 3],
+            ),
+        }
+        for case, (path, text, expected) in cases.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.list_whole_comment_lines(path, text), expected)
+
+    def test_php_hash_bracket_is_a_comment_only_below_php_8(self):
+        cases = {
+            "php 8 attribute": ('{"require": {"php": "^8.1"}}', []),
+            "php 7 comment": ('{"require": {"php": "^7.1"}}', [3]),
+            "no composer file: attribute": (None, []),
+        }
+        for case, (composer, expected) in cases.items():
+            with self.subTest(case=case):
+                extra = {f"{case}/composer.json": composer} if composer else {}
+                text = "<?php\nclass Routes {\n    #[Route('/x')]\n    public function show() {}\n}\n"
+                self.assertEqual(self.list_whole_comment_lines(f"{case}/src/Routes.php", text, extra), expected)
 
     def commit_renamed_function(self):
         self.commit_files({
@@ -833,15 +1833,46 @@ class ReviewScriptTest(unittest.TestCase):
             "src/calc.py", "def sum_items(items):\n    return sum(items)\n\n\ndef keep_me():\n    return sum_items([])\n",
         )
 
-    def test_removed_names_lists_names_gone_from_head_code_with_docs_and_data_hits(self):
+    def test_removed_names_lists_declarations_gone_from_head_code_with_docs_hits(self):
         self.commit_renamed_function()
         self.init_review("--base", "HEAD")
 
         output = self.review("removed-names")
 
         self.assertEqual(output.splitlines(), [
-            "removed names: 1 of 4 names on deleted lines",
-            "  compute_total  src/calc.py:1 (+1 more)  still in docs or data: docs/usage.md:1 (+1 more)",
+            "removed names: 1 of 2 declared on deleted lines",
+            "  compute_total  function  src/calc.py:1  renamed to sum_items  still in docs or data: docs/usage.md:1",
+            "not searched: data files (1)",
+        ])
+
+    def test_removed_names_with_data_option_also_names_data_files(self):
+        self.commit_renamed_function()
+        self.init_review("--base", "HEAD")
+
+        output = self.review("removed-names", "--data")
+
+        self.assertEqual(output.splitlines(), [
+            "removed names: 1 of 2 declared on deleted lines",
+            "  compute_total  function  src/calc.py:1  renamed to sum_items  still in docs or data: docs/usage.md:1 "
+            "(+1 more)",
+        ])
+
+    def test_removed_names_skips_comment_words_and_removed_uses(self):
+        self.commit_files({
+            "src/tools.py": (
+                "import json\n\n\ndef old_helper():\n    return 1\n\n\n# Widget handles drawing\ndef keep():\n"
+                "    return json.dumps({})\n"
+            ),
+            "README.md": "# App\n\nCall old_helper first.\n",
+        })
+        self.write("src/tools.py", "import json\n\n\ndef keep():\n    return 0\n")
+        self.init_review("--base", "HEAD", "--path", "src/tools.py")
+
+        output = self.review("removed-names")
+
+        self.assertEqual(output.splitlines(), [
+            "removed names: 1 of 1 declared on deleted lines",
+            "  old_helper  function  src/tools.py:4  still in docs or data: README.md:3",
         ])
 
     def test_removed_names_in_merge_request_mode_reads_pushed_head_only(self):
@@ -856,12 +1887,313 @@ class ReviewScriptTest(unittest.TestCase):
 
         output = self.review("removed-names")
 
-        self.assertEqual(output.splitlines()[0], "removed names: 1 of 4 names on deleted lines")
+        self.assertEqual(output.splitlines()[0], "removed names: 1 of 2 declared on deleted lines")
         self.assertNotIn("keep_me", output)
 
     def test_removed_names_refuses_whole_review(self):
         self.init_review("--whole")
         self.assertIn("a whole review has no base", self.read_review_error("removed-names"))
+
+    def write_warning_file(self, name, form, entries):
+        """Writes (path, line, column, rule, message) entries outside the repository as SARIF or as text lines.
+
+        form "sarif" gives paths relative to a base id, "sarif-absolute" file:// URIs, "colon" lines
+        path:line:col: rule message, "parenthesis" lines path(line,col): warning rule: message.
+        """
+        warning_path = self.top / name
+        if form.startswith("sarif"):
+            results = []
+            for path, line, column, rule, message in entries:
+                location = {"uri": (self.repo / path).as_uri()} if form == "sarif-absolute" else {
+                    "uri": path, "uriBaseId": "SRC"}
+                region = {"startLine": line, "startColumn": column}
+                results.append({"ruleId": rule, "message": {"text": message}, "locations": [
+                    {"physicalLocation": {"artifactLocation": location, "region": region}}]})
+            run = {"originalUriBaseIds": {"SRC": {"uri": self.repo.as_uri() + "/"}}, "results": results}
+            warning_path.write_text(json.dumps({"version": "2.1.0", "runs": [run]}))
+        elif form == "colon":
+            warning_path.write_text("".join(f"{p}:{l}:{c}: {r} {m}\n" for p, l, c, r, m in entries))
+        else:
+            warning_path.write_text("".join(f"{p}({l},{c}): warning {r}: {m}\n" for p, l, c, r, m in entries))
+        return warning_path
+
+    # Per form: the message prefix the listing keeps and the header label of entries it cannot read.
+    WARNING_FORMS = {
+        "sarif": ("", "unplaced results"), "sarif-absolute": ("", "unplaced results"),
+        "colon": ("", "unread lines"), "parenthesis": ("warning: ", "unread lines"),
+    }
+
+    def review_moved_line(self):
+        """Reviews src/calc.py, where line 2 is added, line 3 moved from base line 9 and line 7 unchanged."""
+        self.commit_files({"src/calc.py": (
+            "import os\n\n\ndef total(items):\n    unused = 1\n    return sum(items)\n\n\nvalue = compute(1)\n"
+        )})
+        self.write("src/calc.py", (
+            "import os\nimport sys\nvalue = compute(1)\n\n\ndef total(items):\n    unused = 1\n    return sum(items)\n"
+        ))
+        self.init_review("--base", "HEAD", "--path", "src/calc.py")
+
+    def write_moved_line_warnings(self, form):
+        """Returns (head file, base file) for review_moved_line: head warns on lines 2, 3 and 7, base on line 9."""
+        head = self.write_warning_file(f"head-{form}.txt", form, [
+            ("src/calc.py", 2, 1, "F401", "'sys' imported but unused"),
+            ("src/calc.py", 3, 9, "F821", "undefined name 'compute'"),
+            ("src/calc.py", 7, 5, "F841", "local variable 'unused' is assigned to but never used"),
+        ])
+        base = self.write_warning_file(f"base-{form}.txt", form, [
+            ("src/calc.py", 9, 9, "F821", "undefined name 'compute'"),
+        ])
+        return head, base
+
+    def test_new_warnings_on_added_lines_lists_entries_base_lacks_after_line_moves(self):
+        self.review_moved_line()
+        for form, (prefix, unread_label) in self.WARNING_FORMS.items():
+            with self.subTest(form=form):
+                head, base = self.write_moved_line_warnings(form)
+
+                output = self.review("new-warnings", "--head", str(head), "--base", str(base), "--filter", "added")
+
+                self.assertEqual(output.splitlines(), [
+                    f"new warnings: 1 of 3 head entries (1 outside the filter, 1 also in base, 0 {unread_label})",
+                    f"  src/calc.py:2:1  F401  {prefix}'sys' imported but unused",
+                ])
+
+    def test_new_warnings_in_changed_files_lists_entries_on_unchanged_lines_too(self):
+        self.review_moved_line()
+        for form, (prefix, unread_label) in self.WARNING_FORMS.items():
+            with self.subTest(form=form):
+                head, base = self.write_moved_line_warnings(form)
+
+                output = self.review("new-warnings", "--head", str(head), "--base", str(base), "--filter", "file")
+
+                self.assertEqual(output.splitlines(), [
+                    f"new warnings: 2 of 3 head entries (0 outside the filter, 1 also in base, 0 {unread_label})",
+                    f"  src/calc.py:2:1  F401  {prefix}'sys' imported but unused",
+                    f"  src/calc.py:7:5  F841  {prefix}local variable 'unused' is assigned to but never used",
+                ])
+
+    def test_new_warnings_matches_base_entry_by_line_text_and_message_without_numbers(self):
+        self.review_moved_line()
+        head = self.write_warning_file("head.txt", "colon", [("src/calc.py", 7, 5, "E501", "line too long (82 > 79)")])
+        cases = {
+            "same line text at another number": ((5, "line too long (82 > 79)"), "0 of 1", "1 also in base"),
+            "other line text": ((6, "line too long (82 > 79)"), "1 of 1", "0 also in base"),
+            "message differs in numbers only": ((5, "line too long (91 > 88)"), "0 of 1", "1 also in base"),
+        }
+        for name, ((base_line, base_message), listed, in_base) in cases.items():
+            with self.subTest(name):
+                base_entry = ("src/calc.py", base_line, 5, "E501", base_message)
+                base = self.write_warning_file("base.txt", "colon", [base_entry])
+
+                output = self.review("new-warnings", "--head", str(head), "--base", str(base), "--filter", "file")
+
+                self.assertEqual(
+                    output.splitlines()[0],
+                    f"new warnings: {listed} head entries (0 outside the filter, {in_base}, 0 unread lines)",
+                )
+
+    def test_new_warnings_matches_base_entry_under_old_path_of_renamed_file(self):
+        self.commit_files({"src/legacy.py": "def total(items):\n    unused = 1\n    return sum(items)\n"})
+        self.git(self.repo, "mv", "src/legacy.py", "src/modern.py")
+        self.init_review("--base", "HEAD", "--path", "src")
+        message = "local variable 'unused' is assigned to but never used"
+        head = self.write_warning_file("head.txt", "colon", [("src/modern.py", 2, 5, "F841", message)])
+        base = self.write_warning_file("base.txt", "colon", [("src/legacy.py", 2, 5, "F841", message)])
+
+        output = self.review("new-warnings", "--head", str(head), "--base", str(base), "--filter", "file")
+
+        self.assertEqual(output.splitlines(), [
+            "new warnings: 0 of 1 head entries (0 outside the filter, 1 also in base, 0 unread lines)",
+        ])
+
+    def test_new_warnings_counts_lines_it_cannot_read(self):
+        self.review_moved_line()
+        head, _base = self.write_moved_line_warnings("colon")
+        head.write_text(head.read_text() + "Found 3 errors.\n\nsrc/calc.py has no line number\n")
+
+        output = self.review("new-warnings", "--head", str(head))
+
+        self.assertEqual(output.splitlines()[0],
+                         "new warnings: 2 of 3 head entries (1 outside the filter, 0 also in base, 2 unread lines)")
+
+    def test_new_warnings_in_whole_review_lists_head_entries_of_reviewed_files(self):
+        self.write("tools/calc.py", "import sys\n")
+        self.init_review("--whole", "--path", "tools")
+        head = self.write_warning_file("head.txt", "colon", [
+            ("tools/calc.py", 1, 1, "F401", "'sys' imported but unused"),
+            ("/elsewhere/other.py", 1, 1, "F401", "'os' imported but unused"),
+        ])
+
+        output = self.review("new-warnings", "--head", str(head))
+
+        self.assertEqual(output.splitlines(), [
+            "new warnings: 1 of 2 head entries (1 outside the filter, 0 also in base, 0 unread lines)",
+            "  tools/calc.py:1:1  F401  'sys' imported but unused",
+        ])
+
+    def test_new_warnings_rejects_unreadable_input(self):
+        cases = {
+            "missing file": (None, "cannot read warning file"),
+            "broken JSON": ('{"runs": [', "is not valid JSON"),
+            "SARIF without runs": ('{"version": "2.1.0"}', "is not SARIF: it has no runs list"),
+        }
+        self.init_review()
+        for name, (content, reason) in cases.items():
+            with self.subTest(name):
+                warning_path = self.top / f"{name}.json"
+                if content is not None:
+                    warning_path.write_text(content)
+
+                error = self.read_review_error("new-warnings", "--head", str(warning_path))
+
+                self.assertIn(reason, error)
+
+    def test_new_warnings_in_whole_review_refuses_base_and_filter(self):
+        head = self.top / "head.txt"
+        head.write_text("")
+        self.init_review("--whole")
+        cases = {
+            "filter": (["--filter", "file"], "a whole review has no changed lines"),
+            "base": (["--base", str(head)], "a whole review has no base"),
+        }
+        for name, (options, reason) in cases.items():
+            with self.subTest(name):
+                self.assertIn(reason, self.read_review_error("new-warnings", "--head", str(head), *options))
+
+    SHIP_ORDER = (
+        "def ship_order(order, carrier):\n"
+        "    weight = sum(item.weight for item in order.items)\n"
+        "    if weight > carrier.limit:\n"
+        "        raise ValueError(\"too heavy\")\n"
+        "    label = carrier.make_label(order.address, weight)\n"
+        "    order.mark_shipped(label)\n"
+        "    return label\n"
+    )
+
+    def test_copies_lists_added_block_equal_to_existing_code_after_whitespace_and_comments(self):
+        self.commit_files({
+            "src/orders.py": self.SHIP_ORDER,
+            "src/Other.cs": "class Other { void Pick(int kind) { Run(kind);\n"
+                            "        break;\n    }\n\n    {\n        break;\n    }\n}\n}\n",
+        })
+        self.write("src/returns.py", (
+            "def handle_return(order, carrier):\n"
+            "    # Same steps as shipping.\n"
+            "    weight = sum( item.weight for item in order.items )\n"
+            "    if weight > carrier.limit:\n"
+            "        raise ValueError(\"too heavy\")  # guard\n"
+            "    label = carrier.make_label(order.address, weight)\n"
+            "    order.mark_shipped(label)\n"
+            "    return label\n"
+        ))
+        self.write("src/Switch.cs", "class Switcher { void Choose(int mode) { Stop(mode);\n"
+                                    "        break;\n    }\n\n    {\n        break;\n    }\n}\n}\n")
+        self.init_review("--base", "HEAD", "--path", "src/returns.py", "src/Switch.cs")
+
+        output = self.review("copies")
+
+        self.assertEqual(output.splitlines(), [
+            "copies: 1 of 2 blocks have copies (5+ equal code lines)",
+            "  src/returns.py:3-8  copy at src/orders.py:2-7 (6 lines)",
+        ])
+
+    def test_copies_leave_out_equal_import_and_namespace_lines(self):
+        cases = {
+            "csharp": ("src/{}.cs", "using System;\nusing System.Linq;\nusing UnityEngine;\nusing UnityEngine.UI;\n\n"
+                       "namespace Game.Ui\n{\n", "    public class {0}\n    {{\n        int {0}Count;\n"
+                       "        string {0}Name;\n        float {0}Size;\n    }}\n}}\n"),
+            "python": ("src/{}.py", "import os\nimport sys\nfrom collections import OrderedDict\n"
+                       "from pathlib import Path, PurePath\nimport json, logging\n\n",
+                       "{0}_count = 0\n{0}_name = ''\n{0}_size = 1\n{0}_kind = 2\n{0}_mode = 3\n"),
+        }
+        for name, (path_form, header, body_form) in cases.items():
+            with self.subTest(name):
+                self.commit_files({path_form.format("first"): header + body_form.format("first")})
+                self.write(path_form.format("second"), header + body_form.format("second"))
+                work, _state = self.init_review("--base", "HEAD", "--path", path_form.format("second"))
+
+                output = self.review("--work", str(work), "copies")
+
+                self.assertEqual(output.splitlines(), ["copies: 0 of 1 blocks have copies (5+ equal code lines)"])
+
+    def test_copies_compare_string_contents_unless_renamed(self):
+        def make_checks(prefixes):
+            lines = "".join(f'        type_id.startswith("{prefix}") or\n' for prefix in prefixes)
+            return f"def is_depot(type_id):\n    return (\n{lines}        False\n    )\n"
+        self.commit_files({"src/depots.py": make_checks(["B_CAR_A", "B_CAR_B", "B_CAR_C", "B_CAR_D", "B_CAR_E"])})
+        self.write("src/more_depots.py", make_checks(["B_TRUCK_A", "B_TRUCK_B", "B_TRUCK_C", "B_TRUCK_D", "B_TRUCK_E"]))
+        self.init_review("--base", "HEAD", "--path", "src/more_depots.py")
+        cases = {
+            "exact": ([], ["copies: 0 of 1 blocks have copies (5+ equal code lines)"]),
+            "renamed": (["--renamed"], [
+                "copies: 1 of 1 blocks have copies (5+ equal code lines)",
+                "  src/more_depots.py:1-9  copy at src/depots.py:1-9 (9 lines)",
+            ]),
+        }
+        for name, (options, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.review("copies", *options).splitlines(), expected)
+
+    def test_copies_with_renamed_option_also_lists_copies_with_renamed_identifiers(self):
+        self.commit_files({"src/orders.py": self.SHIP_ORDER})
+        self.write("src/returns.py", self.SHIP_ORDER.replace("ship_order", "handle_return")
+                   .replace("weight", "mass").replace("label", "tag"))
+        self.init_review("--base", "HEAD", "--path", "src/returns.py")
+        cases = {
+            "exact": ([], ["copies: 0 of 1 blocks have copies (5+ equal code lines)"]),
+            "renamed": (["--renamed"], [
+                "copies: 1 of 1 blocks have copies (5+ equal code lines)",
+                "  src/returns.py:1-7  copy at src/orders.py:1-7 (7 lines)",
+            ]),
+        }
+        for name, (options, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.review("copies", *options).splitlines(), expected)
+
+    def test_copies_leaves_out_files_over_2_mb(self):
+        self.commit_files({"src/large.py": self.SHIP_ORDER + "X = 1\n" * 360_000})
+        self.write("src/returns.py", self.SHIP_ORDER.replace("ship_order", "handle_return"))
+        self.init_review("--base", "HEAD", "--path", "src/returns.py")
+
+        output = self.review("copies")
+
+        self.assertEqual(output.splitlines(), [
+            "copies: 0 of 1 blocks have copies (5+ equal code lines)",
+            "not searched: files over 2 MB (1)",
+        ])
+
+    def test_copies_in_whole_review_compares_each_group_file_whole(self):
+        self.commit_files({"src/orders.py": self.SHIP_ORDER, "src/returns.py": self.SHIP_ORDER.replace(
+            "ship_order", "handle_return")})
+        work, _state = self.init_review("--whole", "--path", "src")
+        groups = [{"name": "returns", "files": ["src/returns.py"]}, {"name": "rest", "files": ["src/orders.py"]}]
+        (work / "review.json").write_text(json.dumps({"groups": groups}))
+
+        output = self.review("copies", "--group", "1")
+
+        self.assertEqual(output.splitlines(), [
+            "copies: 1 of 1 blocks have copies (5+ equal code lines)",
+            "  src/returns.py:2-7  copy at src/orders.py:2-7 (6 lines)",
+        ])
+
+    def test_copies_in_whole_folder_review_reads_files_from_disk(self):
+        folder = self.top / "plain folder"
+        self.write("orders.py", self.SHIP_ORDER, folder=folder)
+        self.write("returns.py", self.SHIP_ORDER.replace("ship_order", "handle_return"), folder=folder)
+        work, _state = self.init_review(cwd=folder)
+        groups = [{"name": "returns", "files": ["returns.py"]}, {"name": "rest", "files": ["orders.py"]}]
+        (work / "review.json").write_text(json.dumps({"groups": groups}))
+
+        output = self.review("copies", "--group", "1", cwd=folder)
+
+        self.assertEqual(output.splitlines(), [
+            "copies: 1 of 1 blocks have copies (5+ equal code lines)",
+            "  returns.py:2-7  copy at orders.py:2-7 (6 lines)",
+        ])
+
+    def test_copies_in_whole_review_refuses_without_group(self):
+        self.init_review("--whole")
+        self.assertIn("a whole review compares group files: give --group N", self.read_review_error("copies"))
 
     def commit_together(self, paths, times, extra_paths=()):
         for _number in range(times):
@@ -872,11 +2204,55 @@ class ReviewScriptTest(unittest.TestCase):
 
     def build_co_change_history(self):
         self.commit_together(["src/a.py", "src/b.py"], 5)
-        self.commit_together(["src/a.py", "src/c.py"], 4)
+        self.commit_together(["src/a.py", "src/c.py"], 2)
+        self.commit_together(["src/a.py"], 2)
         self.commit_together(["src/a.py", "src/d.py"], 5)
         self.commit_together(["src/d.py"], 30)
-        self.commit_together(["src/a.py", "src/e.py"], 4)
+        self.commit_together(["src/a.py", "src/e.py"], 2)
+        self.commit_together(["src/a.py"], 2)
         self.commit_together(["src/a.py", "src/e.py"], 1, extra_paths=[f"bulk/f{number}.txt" for number in range(30)])
+
+    def commit_filler(self, count):
+        """Adds count commits that each change only filler.txt, through one git fast-import run."""
+        branch = self.git(self.repo, "symbolic-ref", "HEAD")
+        head = self.git(self.repo, "rev-parse", "HEAD")
+        stream = []
+        for number in range(count):
+            content = f"FILLER = {number}\n"
+            parent = f"from {head}\n" if number == 0 else ""
+            stream.append(
+                f"commit {branch}\ncommitter Test <test@example.com> now\ndata 6\nfiller\n{parent}"
+                f"M 100644 inline filler.txt\ndata {len(content)}\n{content}\n"
+            )
+        result = subprocess.run(
+            ["git", "-C", str(self.repo), "fast-import", "--quiet", "--date-format=now"], input="".join(stream),
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.git(self.repo, "reset", "--quiet", "--hard")
+
+    def test_co_change_threshold_is_three_shared_commits_in_history_under_200_commits(self):
+        self.commit_together(["src/a.py", "src/b.py"], 3)
+        self.commit_together(["src/a.py"], 3)
+        self.write("src/a.py", "CHANGED = 1\n")
+        self.init_review("--base", "HEAD")
+
+        self.assertEqual(self.review("co-change").splitlines(), [
+            "co-change partners: 1 for 1 of 1 files; 8 of 8 commits since 2 years ago used; "
+            "shared 3 or more (history under 200 commits)",
+            "  src/a.py -> src/b.py  shared 3, degree 67 %  untouched",
+        ])
+
+    def test_co_change_threshold_is_five_shared_commits_from_200_commits_on(self):
+        self.commit_together(["src/a.py", "src/b.py"], 3)
+        self.commit_together(["src/a.py"], 3)
+        self.commit_filler(250)
+        self.write("src/a.py", "CHANGED = 1\n")
+        self.init_review("--base", "HEAD")
+
+        self.assertEqual(self.review("co-change").splitlines(), [
+            "co-change partners: 0 for 0 of 1 files; 258 of 258 commits since 2 years ago used; shared 5 or more",
+        ])
 
     def test_co_change_lists_partners_above_thresholds_with_touched_mark(self):
         self.build_co_change_history()
@@ -884,7 +2260,8 @@ class ReviewScriptTest(unittest.TestCase):
         self.init_review("--base", "HEAD")
 
         self.assertEqual(self.review("co-change").splitlines(), [
-            "co-change partners: 1 for 1 of 1 files; 50 of 51 commits since 2 years ago used",
+            "co-change partners: 1 for 1 of 1 files; 50 of 51 commits since 2 years ago used; "
+            "shared 3 or more (history under 200 commits)",
             "  src/a.py -> src/b.py  shared 5, degree 43 %  untouched",
         ])
 
@@ -892,7 +2269,8 @@ class ReviewScriptTest(unittest.TestCase):
         self.init_review("--base", "HEAD")
 
         self.assertEqual(self.review("co-change").splitlines(), [
-            "co-change partners: 2 for 2 of 2 files; 50 of 51 commits since 2 years ago used",
+            "co-change partners: 2 for 2 of 2 files; 50 of 51 commits since 2 years ago used; "
+            "shared 3 or more (history under 200 commits)",
             "  src/a.py -> src/b.py  shared 5, degree 43 %  touched",
             "  src/b.py -> src/a.py  shared 5, degree 43 %  touched",
         ])
@@ -905,7 +2283,8 @@ class ReviewScriptTest(unittest.TestCase):
         self.init_review("--base", "HEAD")
 
         self.assertEqual(self.review("co-change").splitlines(), [
-            "co-change partners: 0 for 0 of 1 files; 51 of 52 commits since 2 years ago used",
+            "co-change partners: 0 for 0 of 1 files; 51 of 52 commits since 2 years ago used; "
+            "shared 3 or more (history under 200 commits)",
         ])
 
     def test_co_change_in_merge_request_mode_marks_pushed_changes_only(self):
@@ -1019,41 +2398,98 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertTrue(edges["application/controllers -> application/libraries"].endswith("Shop.php:3 (+1 more)"))
         self.assertEqual(edges["svc/api -> fmt (external)"], "base: 0 forward  svc/api/handler.go:3")
 
-    def test_new_imports_counts_base_edges_and_reports_new_cycle(self):
+    def test_new_imports_resolves_typescript_js_specifiers_to_their_sources(self):
         self.commit_files({
-            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\n",
-            "game/Util/Helper.cs": "namespace Game.Util;\n",
+            "lib/b.ts": "export const b = 1;\n",
+            "src/c.mts": "export const c = 1;\n",
+            "src/d.d.ts": "export declare const d: number;\n",
+            "src/a.ts": "",
         })
-        self.write("game/Util/Helper.cs", "using Game.Core;\nusing System.Linq;\nnamespace Game.Util;\n")
+        self.write("src/a.ts", (
+            "import { b } from '../lib/b.js';\n"
+            "import { c } from './c.mjs';\n"
+            "import { d } from './d.js';\n"
+        ))
+        self.init_review("--base", "HEAD")
+
+        output = self.review("new-imports")
+
+        self.assertEqual(output.splitlines(), [
+            "new dependencies: 3 (2 inside one module, not listed), in 1 module edges",
+            "  src -> lib  base: 0 forward, 0 back; I 0.00 -> -  src/a.ts:1",
+            "new module cycles: 0",
+        ])
+
+    def test_new_imports_skips_imports_inside_comments_and_docstrings(self):
+        self.commit_files({
+            "web/lib/y.ts": "export default 1;\n",
+            "web/lib/z.ts": "// import view from '../src/view';\nexport default 2;\n",
+            "web/src/view.ts": "",
+            "py/pkg/mod.py": "",
+        })
+        self.write("web/src/view.ts", (
+            "/**\n"
+            "Example:\n"
+            "import x from '../lib/y';\n"
+            "*/\n"
+            "import z from '../lib/z';\n"
+        ))
+        self.write("py/pkg/mod.py", '"""Usage:\n\nimport os\n"""\nimport json\n')
         self.init_review("--base", "HEAD")
 
         output = self.review("new-imports")
 
         self.assertEqual(output.splitlines(), [
             "new dependencies: 2 (0 inside one module, not listed), in 2 module edges",
-            "  game/Util -> game/Core  base: 0 forward, 1 back; I 0.00 -> 1.00  game/Util/Helper.cs:1",
+            "  py/pkg -> json (external)  base: 0 forward  py/pkg/mod.py:5",
+            "  web/src -> web/lib  base: 0 forward, 0 back; I - -> -  web/src/view.ts:5",
+            "new module cycles: 0",
+        ])
+
+    def test_new_imports_counts_base_edges_and_reports_new_cycle(self):
+        self.commit_files({
+            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\npublic class Service { Helper helper; }\n",
+            "game/Util/Helper.cs": "namespace Game.Util;\npublic class Helper {}\n",
+        })
+        self.write("game/Util/Helper.cs", (
+            "using Game.Core;\nusing System.Linq;\nnamespace Game.Util;\npublic class Helper { Service service; }\n"
+        ))
+        self.init_review("--base", "HEAD")
+
+        output = self.review("new-imports")
+
+        self.assertEqual(output.splitlines(), [
+            "new dependencies: 3 (1 inside one module, not listed), in 2 module edges",
             "  game/Util -> System.Linq (external)  base: 0 forward  game/Util/Helper.cs:2",
+            "  game/Util -> game/Core  base: 0 forward, 1 back; I 0.00 -> 1.00  game/Util/Helper.cs:4",
             "new module cycles: 1",
             "  game/Util -> game/Core -> game/Util",
         ])
 
     def test_new_imports_reports_no_cycle_the_base_already_had(self):
         self.commit_files({
-            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\n",
-            "game/Util/Helper.cs": "using Game.Core;\nnamespace Game.Util;\n",
+            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\npublic class Service { Helper helper; }\n",
+            "game/Util/Helper.cs": "using Game.Core;\nnamespace Game.Util;\npublic class Helper { Service first; }\n",
         })
-        self.write("game/Util/Helper.cs", "using Game.Core;\nusing static Game.Core.Service;\nnamespace Game.Util;\n")
+        self.write("game/Util/Helper.cs", (
+            "using Game.Core;\nusing static Game.Core.Service;\nnamespace Game.Util;\n"
+            "public class Helper { Service first; }\n"
+        ))
         self.init_review("--base", "HEAD")
 
-        self.assertEqual(self.review("new-imports").splitlines()[-1], "new module cycles: 0")
+        output = self.review("new-imports")
+
+        self.assertIn("  game/Util -> game/Core  base: 1 forward, 1 back", output)
+        self.assertEqual(output.splitlines()[-1], "new module cycles: 0")
 
     def test_new_imports_reports_no_cycle_when_change_deletes_the_way_back(self):
         self.commit_files({
-            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\n",
-            "game/Util/Helper.cs": "namespace Game.Util;\n",
+            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\npublic class Service { Helper helper; }\n",
+            "game/Util/Helper.cs": "namespace Game.Util;\npublic class Helper {}\n",
         })
-        self.write("game/Core/Service.cs", "namespace Game.Core;\n")
-        self.write("game/Util/Helper.cs", "using Game.Core;\nnamespace Game.Util;\n")
+        self.write("game/Core/Service.cs", "namespace Game.Core;\npublic class Service {}\n")
+        self.write("game/Util/Helper.cs",
+                   "using Game.Core;\nnamespace Game.Util;\npublic class Helper { Service service; }\n")
         self.init_review("--base", "HEAD")
 
         output = self.review("new-imports")
@@ -1063,22 +2499,533 @@ class ReviewScriptTest(unittest.TestCase):
 
     def test_new_imports_in_whole_review_lists_all_dependency_lines(self):
         self.commit_files({
-            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\n",
-            "game/Util/Helper.cs": "using Game.Core;\nnamespace Game.Util;\n",
-            "game/Util/Extra.cs": "using Game.Util;\nnamespace Game.Util;\n",
+            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\npublic class Service { Helper helper; }\n",
+            "game/Util/Helper.cs": "using Game.Core;\nnamespace Game.Util;\npublic class Helper { Service service; }\n",
+            "game/Util/Extra.cs": "using Game.Util;\nnamespace Game.Util;\npublic class Extra { Helper helper; }\n",
         })
         self.init_review("--whole")
 
         output = self.review("new-imports")
 
         self.assertEqual(output.splitlines(), [
-            "dependencies: 4 (1 inside one module, not listed), in 3 module edges",
-            "  game/Core -> game/Util  lines: 1 forward, 1 back; I 0.50 -> 0.50  game/Core/Service.cs:1",
-            "  game/Util -> game/Core  lines: 1 forward, 1 back; I 0.50 -> 0.50  game/Util/Helper.cs:1",
+            "dependencies: 6 (3 inside one module, not listed), in 3 module edges",
             "  tests -> src  lines: 1 forward, 0 back; I 1.00 -> 0.00  tests/test_app.py:1",
+            "  game/Core -> game/Util  lines: 1 forward, 1 back; I 0.50 -> 0.50  game/Core/Service.cs:3",
+            "  game/Util -> game/Core  lines: 1 forward, 1 back; I 0.50 -> 0.50  game/Util/Helper.cs:3",
             "module cycles: 1",
             "  game/Core -> game/Util -> game/Core",
         ])
+
+    def test_new_imports_links_csharp_type_uses_to_their_declaring_folders(self):
+        self.commit_files({
+            "A/Foo.cs": "namespace N\n{\n    public class Foo {}\n}\n",
+            "C/G.cs": "public static class G {}\n",
+            "D/X.cs": "namespace N2;\npublic class X {}\n",
+            "E/Y.cs": "namespace N2;\npublic struct Y {}\n",
+            "B/Bar.cs": "namespace N;\npublic class Bar {}\n",
+        })
+        self.write("B/Bar.cs", (
+            "using N2;\n"
+            "namespace N;\n"
+            "public class Bar\n"
+            "{\n"
+            "    // X is not used here\n"
+            "    private Foo foo = new Foo();\n"
+            "    private Y y;\n"
+            "    public void Run() { G.Call(); }\n"
+            "}\n"
+        ))
+        self.init_review("--base", "HEAD")
+
+        output = self.review("new-imports")
+
+        self.assertEqual(output.splitlines(), [
+            "new dependencies: 4 (1 inside one module, not listed), in 3 module edges",
+            "  B -> A  base: 0 forward, 0 back; I - -> -  B/Bar.cs:6",
+            "  B -> E  base: 0 forward, 0 back; I - -> -  B/Bar.cs:7",
+            "  B -> C  base: 0 forward, 0 back; I - -> -  B/Bar.cs:8",
+            "new module cycles: 0",
+        ])
+
+    def test_new_imports_lists_csharp_using_only_for_namespace_outside_tree(self):
+        self.commit_files({
+            "A/Foo.cs": "namespace N;\npublic class Foo {}\n",
+            "B/Bar.cs": "namespace M;\npublic class Bar {}\n",
+        })
+        self.write("B/Bar.cs", "using N;\nusing UnityEngine;\nnamespace M;\npublic class Bar {}\n")
+        self.init_review("--base", "HEAD")
+
+        output = self.review("new-imports")
+
+        self.assertEqual(output.splitlines(), [
+            "new dependencies: 1 (0 inside one module, not listed), in 1 module edges",
+            "  B -> UnityEngine (external)  base: 0 forward  B/Bar.cs:2",
+            "new module cycles: 0",
+        ])
+
+    def test_new_imports_counts_csharp_type_name_of_several_folders_as_ambiguous(self):
+        self.commit_files({
+            "P/Item.cs": "public class Item {}\n",
+            "Q/Item.cs": "public class Item {}\n",
+            "B/Bar.cs": "public class Bar {}\n",
+        })
+        self.write("B/Bar.cs", "public class Bar\n{\n    private Item item;\n}\n")
+        self.init_review("--base", "HEAD")
+
+        output = self.review("new-imports")
+
+        self.assertEqual(output.splitlines(), [
+            "new dependencies: 1 (1 inside one module, not listed), in 0 module edges; "
+            "C# type names declared in several folders, not listed: 1",
+            "new module cycles: 0",
+        ])
+
+    def test_new_imports_resolves_csharp_type_in_enclosing_namespace_before_global_one(self):
+        self.commit_files({
+            "A/Foo.cs": "namespace N;\npublic class Foo {}\n",
+            "G/Foo.cs": "public class Foo {}\n",
+            "B/Bar.cs": "namespace N.Sub;\npublic class Bar {}\n",
+        })
+        self.write("B/Bar.cs", "namespace N.Sub;\npublic class Bar {}\npublic class Baz : Foo {}\n")
+        self.init_review("--base", "HEAD")
+
+        edges = self.read_dependency_edges(self.review("new-imports"))
+
+        self.assertEqual(edges, {"B -> A": "base: 0 forward, 0 back; I - -> -  B/Bar.cs:3"})
+
+    def test_new_imports_resolves_namespace_qualified_csharp_type_without_using(self):
+        self.commit_files({
+            "D/X.cs": "namespace N2;\npublic class Y {}\n",
+            "E/Y.cs": "namespace N3;\npublic class Y {}\n",
+            "B/Bar.cs": "public class Bar {}\n",
+        })
+        self.write("B/Bar.cs", "public class Bar {}\npublic class Baz : N3.Y {}\n")
+        self.init_review("--base", "HEAD")
+
+        edges = self.read_dependency_edges(self.review("new-imports"))
+
+        self.assertEqual(edges, {"B -> E": "base: 0 forward, 0 back; I - -> -  B/Bar.cs:2"})
+
+    def test_new_imports_links_csharp_delegate_type_to_its_folder(self):
+        self.commit_files({
+            "A/Events.cs": "namespace N;\npublic delegate void Done(int code);\n",
+            "B/Bar.cs": "namespace N;\npublic class Bar {}\n",
+        })
+        self.write("B/Bar.cs", "namespace N;\npublic class Bar {}\npublic class Baz { public Done done; }\n")
+        self.init_review("--base", "HEAD")
+
+        edges = self.read_dependency_edges(self.review("new-imports"))
+
+        self.assertEqual(edges, {"B -> A": "base: 0 forward, 0 back; I - -> -  B/Bar.cs:3"})
+
+    def test_new_imports_counts_csharp_type_uses_the_base_already_had(self):
+        self.commit_files({
+            "A/Foo.cs": "namespace N;\npublic class Foo {}\n",
+            "B/Bar.cs": "namespace N;\npublic class Bar { Foo first; }\n",
+        })
+        self.write("B/Bar.cs", "namespace N;\npublic class Bar { Foo first; }\npublic class Baz { Foo second; }\n")
+        self.init_review("--base", "HEAD")
+
+        edges = self.read_dependency_edges(self.review("new-imports"))
+
+        self.assertEqual(edges, {"B -> A": "base: 1 forward, 0 back; I 1.00 -> 0.00  B/Bar.cs:3"})
+
+    def test_new_imports_in_whole_review_lists_csharp_type_uses(self):
+        self.commit_files({
+            "A/Foo.cs": "namespace N;\npublic class Foo {}\n",
+            "B/Bar.cs": "namespace N;\npublic class Bar { Foo first; }\n",
+        })
+        self.init_review("--whole")
+
+        edges = self.read_dependency_edges(self.review("new-imports"))
+
+        self.assertEqual(edges["B -> A"], "lines: 1 forward, 0 back; I 1.00 -> 0.00  B/Bar.cs:2")
+
+    def test_user_output_settings_change_no_listing_or_patch(self):
+        self.commit_files({
+            "src/calc.py": "def compute_total(items):\n    return sum(items)\n",
+            "src/report.py": "KEPT_NAME = 1\n",
+        })
+        changed = "import report\n\n\ndef sum_items(items):\n    return sum(items) + report.KEPT_NAME\n"
+        fixed = "import report\n\n\ndef sum_items(items):\n    return sum(items)\n"
+        self.write("src/calc.py", changed)
+        settings = [
+            ("color.ui", "always"), ("color.diff", "always"), ("color.grep", "always"),
+            ("grep.lineNumber", "true"), ("grep.column", "true"),
+            ("diff.external", "false"), ("diff.noprefix", "true"),
+        ]
+        for key, value in settings:
+            with self.subTest(setting=f"{key}={value}"):
+                self.git(self.repo, "config", key, value)
+                try:
+                    _work, state = self.init_review("--base", "HEAD")
+                    self.assertEqual([entry["path"] for entry in state["files"]], ["src/calc.py"])
+                    self.assertEqual(self.review("new-names").splitlines(), [
+                        "new names: 2 declared on added lines, 1 new words",
+                        "  sum_items  function  new word  uses 0  src/calc.py:4",
+                        "  items  parameter  word in base (1 files)  src/calc.py:4",
+                        "renamed: 1 names, 0 files",
+                        "  compute_total -> sum_items  (1 lines)  src/calc.py:4",
+                    ])
+                    self.assertEqual(self.review("removed-names").splitlines(), [
+                        "removed names: 1 of 2 declared on deleted lines",
+                        "  compute_total  function  src/calc.py:1  renamed to sum_items",
+                    ])
+                    self.assertEqual(self.review("new-imports").splitlines(), [
+                        "new dependencies: 1 (1 inside one module, not listed), in 0 module edges",
+                        "new module cycles: 0",
+                    ])
+                    worktree = Path(self.review("worktree", "create").split("worktree: ", 1)[1].strip())
+                    self.write("src/calc.py", fixed, folder=worktree)
+                    self.review("patch", "save", "B1")
+                    self.review("worktree", "remove")
+                    self.assertIn("applied: B1", self.review("apply", "B1"))
+                    self.assertEqual((self.repo / "src/calc.py").read_text(), fixed)
+                finally:
+                    self.git(self.repo, "config", "--unset", key)
+                    self.write("src/calc.py", changed)
+
+    def clone_feature(self, name, *options):
+        self.git(self.repo, "push", "--quiet", "origin", "feature")
+        clone = self.top / name
+        self.git(self.top, "clone", "--quiet", *options, "--branch", "feature", f"file://{self.origin}", str(clone))
+        self.git(clone, "remote", "set-head", "origin", "feature")
+        return clone
+
+    def test_init_stops_when_no_base_shares_history_in_shallow_clone(self):
+        clone = self.clone_feature("shallow", "--depth", "1")
+        self.write("src/app.py", "def run():\n    return 5\n", folder=clone)
+
+        error = self.read_review_error("init", cwd=clone)
+
+        self.assertIn("pass --base REF, or --base HEAD for the uncommitted changes only", error)
+        self.assertIn("this is a shallow clone: git fetch --unshallow", error)
+
+    def test_init_skips_remote_ref_of_current_feature_branch(self):
+        clone = self.clone_feature("wide")
+
+        _work, state = self.init_review(cwd=clone)
+
+        self.assertEqual((state["base_ref"], state["base"]), ("origin/main", self.base))
+        self.assertEqual([entry["path"] for entry in state["files"]], ["src/app.py"])
+
+    def test_init_on_mainline_branch_takes_its_remote_ref(self):
+        self.git(self.repo, "stash", "--quiet", "--include-untracked")
+        self.git(self.repo, "checkout", "--quiet", "main")
+        main_head = self.git(self.repo, "rev-parse", "HEAD")
+        self.commit_files({"local.py": "LOCAL = 1\n"})
+
+        _work, state = self.init_review()
+
+        self.assertEqual((state["base_ref"], state["base"]), ("origin/HEAD", main_head))
+        self.assertEqual([entry["path"] for entry in state["files"]], ["local.py"])
+
+    def test_base_option_without_merge_base_stops(self):
+        clone = self.clone_feature("shallow wide", "--depth", "1", "--no-single-branch")
+
+        error = self.read_review_error("init", "--base", "origin/main", cwd=clone)
+
+        self.assertIn("no merge base with origin/main", error)
+        self.assertNotIn("work dir", error)
+
+    def add_linked_checkout(self):
+        self.commit("feature work")
+        linked = self.top / "linked"
+        self.git(self.repo, "worktree", "add", "--quiet", "--detach", str(linked), "HEAD")
+        return linked
+
+    def test_review_of_linked_checkout_survives_its_removal(self):
+        linked = self.add_linked_checkout()
+        work, _state = self.init_review("--base", "main", cwd=linked)
+
+        self.git(self.repo, "worktree", "remove", "--force", str(linked))
+
+        self.assertTrue((work / "state.json").is_file())
+        self.assertEqual(json.loads((work / "state.json").read_text())["root"], str(linked))
+
+    def test_checks_are_shared_between_checkouts_with_the_same_content(self):
+        linked = self.add_linked_checkout()
+        main_work, _state = self.init_review("--base", "main")
+        self.review("check", "record", "make test", "3 passed")
+        self.init_review("--base", "main", cwd=linked)
+
+        output = self.review("check", "list", cwd=linked)
+
+        self.assertIn("make test  ->  3 passed", output)
+        self.assertIn(f"work dir: {main_work}", self.review("status"))
+
+    def test_inherited_git_dir_of_other_repository_is_ignored(self):
+        other = self.top / "other"
+        self.git(self.top, "init", "--quiet", str(other))
+        self.write("other.py", "OTHER = 1\n", folder=other)
+        self.git(other, "add", "-A")
+        self.git(other, "commit", "--quiet", "-m", "other")
+        self.env["GIT_DIR"] = str(other / ".git")
+
+        work, state = self.init_review()
+
+        self.assertEqual({entry["path"] for entry in state["files"]},
+                         {"src/app.py", "README.md", "src/new mod.py", "src/extra file.py", "src/old name.py"})
+        self.assertTrue(str(work).startswith(str(self.repo / ".git" / "hey-review-my-code")))
+
+    def save_merge_request_fix(self):
+        self.git(self.repo, "stash", "--quiet", "--include-untracked")
+        self.git(self.repo, "push", "--quiet", "origin", "feature:refs/merge-requests/7/head")
+        self.init_review("--mr", "7")
+        worktree = Path(self.review("worktree", "create").split("worktree: ", 1)[1].strip())
+        self.write("src/app.py", "def run():\n    return 3\n", folder=worktree)
+        self.review("patch", "save", "B1")
+        self.review("worktree", "remove")
+
+    def test_apply_in_merge_request_review_refuses_other_checkout(self):
+        self.save_merge_request_fix()
+        self.git(self.repo, "checkout", "--quiet", "main")
+
+        error = self.read_review_error("apply", "all")
+
+        self.assertIn(f"apply needs the merge request head {self.feature_head[:7]} checked out", error)
+        self.assertEqual((self.repo / "src/app.py").read_text(), "def run():\n    return 1\n")
+
+    def test_apply_in_merge_request_review_applies_on_request_head(self):
+        self.save_merge_request_fix()
+        self.git(self.repo, "checkout", "--quiet", "--detach", self.feature_head)
+
+        output = self.review("apply", "all")
+
+        self.assertIn("applied: B1", output)
+        self.assertEqual((self.repo / "src/app.py").read_text(), "def run():\n    return 3\n")
+
+    def test_status_of_merge_request_review_does_not_compare_code(self):
+        self.git(self.repo, "push", "--quiet", "origin", "feature:refs/merge-requests/7/head")
+        self.init_review("--mr", "7")
+
+        output = self.review("status")
+
+        self.assertIn("code since init: not compared (merge request; run init --mr again after new pushes)", output)
+
+    def write_undecodable_name(self, folder):
+        name = os.fsdecode(b"caf\xe9.py")
+        content = "".join(f"CAFE_NAME_{number} = {number}\n" for number in range(1, 9))
+        try:
+            (folder / name).write_text(content)
+        except OSError as error:
+            self.skipTest(f"the file system refuses a name that is not UTF-8: {error}")
+        return name
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux keeps file name bytes that are not UTF-8")
+    def test_name_listing_reads_file_whose_name_is_not_utf8(self):
+        name = self.write_undecodable_name(self.repo)
+        self.init_review("--base", "HEAD", "--path", name)
+
+        output = self.review("new-names")
+
+        self.assertEqual(output.splitlines()[:3], [
+            "new names: 8 declared on added lines, 8 new words",
+            '  CAFE_NAME_1  constant  new word  uses 0  "caf\\351.py":1',
+            '  CAFE_NAME_2  constant  new word  uses 0  "caf\\351.py":2',
+        ])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux keeps file name bytes that are not UTF-8")
+    def test_whole_and_folder_reviews_list_file_whose_name_is_not_utf8(self):
+        plain = self.top / "plain folder"
+        plain.mkdir()
+        for folder, option in ((self.repo, "--whole"), (plain, "--path")):
+            with self.subTest(review=option):
+                name = self.write_undecodable_name(folder)
+                arguments = [option] if option == "--whole" else [option, str(folder / name)]
+
+                _work, state = self.init_review(*arguments, cwd=folder)
+
+                self.assertIn((name, 8), [(entry["path"], entry["added"]) for entry in state["files"]])
+
+    def test_path_with_leading_colon_is_a_literal_path(self):
+        self.write(":colon.py", "COLON = 1\n")
+
+        _work, state = self.init_review("--base", "main", "--path", ":colon.py")
+
+        self.assertEqual([entry["path"] for entry in state["files"]], [":colon.py"])
+
+    def test_path_of_folder_lists_its_changed_files(self):
+        _work, state = self.init_review("--base", "main", "--path", "src")
+
+        self.assertEqual({entry["path"] for entry in state["files"]},
+                         {"src/app.py", "src/new mod.py", "src/extra file.py", "src/old name.py"})
+
+    def test_file_name_with_newline_is_printed_quoted_on_one_line(self):
+        self.write("new\nline.py", "NEWLINE = 1\n")
+
+        output = self.review("init", "--base", "HEAD", "--path", "new\nline.py")
+
+        self.assertEqual(output.splitlines()[-1], '  source    +1 -0  ~0.0k  "new\\nline.py"')
+
+    def test_submodule_pointer_is_its_own_class_and_needs_no_group(self):
+        sub = self.repo / "sub"
+        self.git(self.top, "init", "--quiet", str(sub))
+        self.write("lib.py", "LIB = 1\n", folder=sub)
+        self.git(sub, "add", "-A")
+        self.git(sub, "commit", "--quiet", "-m", "one")
+        self.commit("work with submodule")
+        self.write("lib.py", "LIB = 2\n", folder=sub)
+        self.git(sub, "commit", "--quiet", "-am", "two")
+        self.write("src/app.py", "def run():\n    return 7\n")
+        work, state = self.init_review("--base", "HEAD")
+        (work / "review.json").write_text(json.dumps({"groups": [{"name": "app", "files": ["src/app.py"]}]}))
+
+        self.assertEqual({entry["path"]: entry["class"] for entry in state["files"]},
+                         {"sub": "submodule", "src/app.py": "source"})
+        self.assertIn("files read: 1 of 1 source and test", self.review("mark", "triage"))
+        self.assertEqual(self.review("new-names").splitlines(), ["new names: 0 declared on added lines, 0 new words"])
+
+    def test_file_over_two_megabytes_is_unread_data_in_every_mode(self):
+        self.write("src/large.py", "X = 1\n" * 360_000)
+        for arguments in (["--base", "HEAD"], ["--whole", "--path", "src/large.py"]):
+            with self.subTest(arguments=arguments):
+                output = self.review("init", *arguments)
+                work = Path(output.splitlines()[0].removeprefix("work dir: "))
+                files = {entry["path"]: entry for entry in json.loads((work / "state.json").read_text())["files"]}
+
+                self.assertEqual((files["src/large.py"]["class"], files["src/large.py"]["binary"]), ("data", True))
+                self.assertIn("  src/large.py  (over 2 MB, not read)", output)
+
+    def test_text_file_marked_minus_diff_is_read_as_source(self):
+        self.write(".gitattributes", "hidden.py -diff\n")
+        self.write("hidden.py", "HIDDEN_DIFF_NAME = 1\n")
+        _work, state = self.init_review("--base", "HEAD", "--path", "hidden.py")
+
+        output = self.review("new-names")
+
+        self.assertEqual([(entry["class"], entry["added"], entry["binary"]) for entry in state["files"]],
+                         [("source", 1, False)])
+        self.assertEqual(output.splitlines(), [
+            "new names: 1 declared on added lines, 1 new words",
+            "  HIDDEN_DIFF_NAME  constant  new word  uses 0  hidden.py:1",
+        ])
+
+    def commit_commented_module(self):
+        text = "".join(f"# Note {number}.\nVALUE_{number} = {number}\n" for number in range(1, 21))
+        self.commit_files({"src/legacy.py": text})
+        self.git(self.repo, "mv", "src/legacy.py", "src/modern.py")
+        return text
+
+    def test_pure_move_lists_no_comment_lines(self):
+        self.commit_commented_module()
+        _work, state = self.init_review("--base", "HEAD", "--path", "src")
+
+        output = self.review("comments")
+
+        self.assertEqual([(entry["path"], entry.get("renamed_from"), entry["added"]) for entry in state["files"]],
+                         [("src/modern.py", "src/legacy.py", 0)])
+        self.assertEqual(output.splitlines(), [
+            "comments on added lines: 0 units in 0 of 1 files (code 0, task 0, doc 0, inline 0, directive 0, "
+            "license 0)",
+        ])
+
+    def test_move_with_one_edit_lists_only_the_edited_comment(self):
+        text = self.commit_commented_module()
+        self.write("src/modern.py", text.replace("# Note 1.", "# Note one."))
+        self.init_review("--base", "HEAD", "--path", "src")
+
+        output = self.review("comments")
+
+        self.assertEqual(output.splitlines(), [
+            "comments on added lines: 1 units in 1 of 1 files (code 0, task 0, doc 0, inline 1, directive 0, "
+            "license 0)",
+            "  src/modern.py:1  inline  # Note one.",
+        ])
+
+    def test_latin1_source_gives_whole_names(self):
+        (self.repo / "src/legacy.py").write_bytes("Größe = 1\n".encode("latin-1"))
+        self.init_review("--base", "HEAD", "--path", "src/legacy.py")
+
+        output = self.review("new-names")
+
+        self.assertEqual(output.splitlines(), [
+            "new names: 1 declared on added lines, 1 new words",
+            "  Größe  variable  new word  src/legacy.py:1",
+        ])
+
+    def test_utf16_source_with_byte_order_mark_is_source(self):
+        (self.repo / "src/wide.cs").write_bytes("class Wide {}\n".encode("utf-16"))
+        for arguments in (["--base", "HEAD", "--path", "src/wide.cs"], ["--whole", "--path", "src/wide.cs"]):
+            with self.subTest(arguments=arguments):
+                _work, state = self.init_review(*arguments)
+
+                self.assertEqual([(entry["class"], entry["added"], entry["binary"]) for entry in state["files"]],
+                                 [("source", 1, False)])
+
+    def test_utf16_source_change_lists_names_of_decoded_added_line(self):
+        (self.repo / "src/wide.cs").write_bytes("class Wide {}\n// WideCount\n".encode("utf-16"))
+        self.commit("fixture")
+        (self.repo / "src/wide.cs").write_bytes("class Wide {}\n// WideCount\nint WideCount;\n".encode("utf-16"))
+        _work, state = self.init_review("--base", "HEAD", "--path", "src/wide.cs")
+
+        output = self.review("new-names")
+
+        self.assertEqual([(entry["added"], entry["deleted"]) for entry in state["files"]], [(1, 0)])
+        self.assertEqual(output.splitlines(), [
+            "new names: 1 declared on added lines, 0 new words",
+            "  WideCount  variable  word in base (1 files)  src/wide.cs:3",
+        ])
+
+    def test_utf16_source_added_in_merge_request_lists_decoded_names(self):
+        (self.repo / "src/wide.cs").write_bytes("class Wide {}\n".encode("utf-16"))
+        self.git(self.repo, "add", "src/wide.cs")
+        self.git(self.repo, "commit", "--quiet", "-m", "wide")
+        self.git(self.repo, "push", "--quiet", "origin", "HEAD:refs/merge-requests/7/head")
+        _work, state = self.init_review("--mr", "7")
+
+        output = self.review("new-names")
+
+        added = {entry["path"]: entry["added"] for entry in state["files"]}
+        self.assertEqual(added["src/wide.cs"], 1)
+        self.assertEqual([line for line in output.splitlines() if "src/wide.cs" in line],
+                         ["  Wide  type  new word  uses 0  src/wide.cs:1"])
+
+    def test_init_stops_on_unmerged_files(self):
+        self.commit("feature work")
+        self.git(self.repo, "checkout", "--quiet", "-b", "other", self.base)
+        self.write("src/app.py", "def run():\n    return 8\n")
+        self.commit("other change")
+        self.git(self.repo, "checkout", "--quiet", "feature")
+        merge = subprocess.run(["git", "-C", str(self.repo), "merge", "--quiet", "other"], capture_output=True,
+                               env=self.env)
+        self.assertEqual(merge.returncode, 1, merge.stderr)
+
+        error = self.read_review_error("init")
+
+        self.assertIn("unmerged files: src/app.py; finish the merge or rebase first", error)
+
+    @unittest.skipIf(sys.platform == "win32", "symlinks need Developer Mode on Windows")
+    def test_symlink_is_its_own_class_in_every_mode(self):
+        os.symlink("app.py", self.repo / "src/app link.py")
+        for arguments in (["--base", "HEAD", "--path", "src/app link.py"], ["--whole", "--path", "src/app link.py"]):
+            with self.subTest(arguments=arguments):
+                _work, state = self.init_review(*arguments)
+
+                self.assertEqual([(entry["path"], entry["class"]) for entry in state["files"]],
+                                 [("src/app link.py", "link")])
+
+    def test_damaged_state_file_stops_commands_with_message(self):
+        work, _state = self.init_review()
+        (work / "state.json").write_text('{"version": 1, "root": ')
+
+        error = self.read_review_error("status")
+
+        self.assertIn(f"state.json in {work} is damaged", error)
+        self.assertNotIn("Traceback", error)
+
+    def test_parallel_check_records_are_all_kept(self):
+        self.init_review()
+        processes = [
+            subprocess.Popen([sys.executable, str(SCRIPT), "check", "record", f"check {number}", "pass"],
+                             cwd=self.repo, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for number in range(20)
+        ]
+        results = [(process.wait(timeout=60), process.communicate()[1]) for process in processes]
+
+        self.assertEqual(results, [(0, "")] * 20)
+        listed = self.review("check", "list").splitlines()
+        self.assertEqual(sorted(line.split("  ")[1] for line in listed), sorted(f"check {n}" for n in range(20)))
 
 
 if __name__ == "__main__":

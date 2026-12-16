@@ -94,6 +94,9 @@ article.finding.closed > .block { opacity: 0.75; }
 .location { display: grid; gap: 2px; color: var(--accent); overflow-wrap: anywhere; }
 .location .also { color: var(--muted); }
 .patch { color: var(--muted); }
+.skip { margin: 0; color: var(--muted); }
+.depth { margin: 6px 0 0; color: var(--muted); }
+.depth.advice { color: var(--should); font-weight: 600; }
 .block { display: grid; gap: 6px; min-width: 0; }
 pre {
   margin: 0; background: var(--code-bg); border: 1px solid var(--line); border-radius: 6px;
@@ -129,6 +132,9 @@ const SECTIONS = SCHEMA.sections.map((section) => [section.id, section.title]);
 const SEVERITIES = Object.entries(SCHEMA.severities);
 const VERDICTS = SCHEMA.verdicts;
 const PROOF_LABELS = SCHEMA.proofLabels;
+const PROOF_EXCEPTIONS = SCHEMA.proofExceptions;
+const PROFILE = SCHEMA.profile;
+const SPECIALIST = new Set(SCHEMA.sections.filter((section) => section.specialist).map((section) => section.id));
 const ORIGINS = SCHEMA.origins;
 const STATUSES = SCHEMA.statuses;
 const PAGE = SCHEMA.page;
@@ -187,6 +193,11 @@ function renderHeader() {
     task.append(make("h4", null, PAGE.task + (data.taskSource ? " · " + data.taskSource : "")), make("p", "task-text", data.task));
     header.append(task);
   }
+  if (data.profile) header.append(makeListBlock(PAGE.profile, [describeProfile(data.profile)], "p"));
+  const followUp = data.followUp || [];
+  if (followUp.length) header.append(makeListBlock(PAGE.followUp, followUp.map((finding) => finding.id + ": " + finding.title)));
+  const highRisk = (data.groups || []).filter((group) => group.risk === "high");
+  if (highRisk.length) header.append(makeListBlock(PAGE.highRisk, highRisk.map((group) => group.name + ": " + describeSecondPass(group.secondPass))));
   const excluded = Object.entries((data.coverage && data.coverage.excluded) || {});
   if (excluded.length) {
     const block = make("div", "block");
@@ -207,6 +218,33 @@ function renderHeader() {
     header.append(block);
   }
   return header;
+}
+
+function makeListBlock(title, lines, tag) {
+  const block = make("div", "block");
+  block.append(make("h4", null, title));
+  if (tag === "p") {
+    block.append(make("p", null, lines[0]));
+    return block;
+  }
+  const list = make("ul");
+  for (const line of lines) list.append(make("li", null, line));
+  block.append(list);
+  return block;
+}
+
+function describeProfile(profile) {
+  const parts = profile.kinds.map((kind) => PROFILE[kind]);
+  if (profile.emergency) parts.push(PROFILE.emergency);
+  parts.push(PROFILE[profile.stage], PROFILE[profile.field]);
+  if (profile.greenfieldPaths) parts.push(fill(PROFILE.greenfieldPaths, { paths: profile.greenfieldPaths.join(", ") }));
+  if (data.reviewMode) parts.push(PROFILE[data.reviewMode]);
+  return parts.join(", ");
+}
+
+function describeSecondPass(text) {
+  if (/^Not run:/.test(text)) return fill(PAGE.notRun, { reason: getNotRunReason(text) });
+  return fill(PAGE.depthRun, { text: text.replace(/^Ran:\s*/, "") });
 }
 
 function renderMatrix() {
@@ -293,6 +331,10 @@ function renderFinding(finding, chatNumber) {
   location.append(make("div", null, finding.location));
   for (const extra of finding.also || []) location.append(make("div", "also", fill(PAGE.also, { location: extra })));
   card.append(head, location);
+  if (status === "skipped" && finding.skip) {
+    const skipText = finding.skip.kind === "wrong" ? PAGE.skippedWrong : PAGE.skippedDeclined;
+    card.append(makeProse("p", "skip", fill(skipText, { reason: finding.skip.reason })));
+  }
 
   for (const [label, text] of [[PAGE.problem, finding.problem], [PAGE.impact, finding.impact]]) {
     const block = make("div", "block");
@@ -320,7 +362,8 @@ function renderEvidence(finding) {
   const evidence = make("details", "evidence");
   evidence.append(make("summary", null, PAGE.evidence));
   const proof = make("div", "block");
-  proof.append(make("h4", null, fill(PAGE.proof, { method: PROOF_LABELS[finding.proof.method] })));
+  const exception = finding.proof.exception ? ", " + PROOF_EXCEPTIONS[finding.proof.exception] : "";
+  proof.append(make("h4", null, fill(PAGE.proof, { method: PROOF_LABELS[finding.proof.method] + exception })));
   proof.append(makeCode(finding.proof.command, "command"), makeCode(finding.proof.output, "output"));
   evidence.append(proof);
   finding.solutions.forEach((solution, index) => {
@@ -388,12 +431,22 @@ function renderRecord() {
     for (const item of content.checked) list.append(make("li", null, item));
     checked.append(list);
     area.append(checked);
+    if (content.depth) area.append(...renderDepth(id, content.depth));
     if (content.mutations) area.append(renderMutations(content));
     if (content.testMap) area.append(renderTestMap(content.testMap));
     if (content.criteria) area.append(renderCriteria(content.criteria));
     record.append(area);
   });
   return record;
+}
+
+function renderDepth(id, depth) {
+  const lines = [make("p", "depth", fill(PAGE.depthRun, { text: depth.run }))];
+  if (depth.read) {
+    lines.push(make("p", "depth", fill(PAGE.depthRead, { text: depth.read })));
+    if (SPECIALIST.has(id)) lines.push(make("p", "depth advice", PAGE.qualifiedReviewer));
+  }
+  return lines;
 }
 
 function renderTestMap(entries) {
