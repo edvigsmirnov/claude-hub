@@ -79,6 +79,13 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
     UserPromptSubmit never shows in the tab.
   - Tests run from inside a Claude Code session inherit `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID`; tests that read
     them unset them in setup.
+- Host facts probed on Claude Code 2.1.348:
+  - The desktop app runs each chat as its own `claude --input-format stream-json` process and keeps it running
+    after the user moves to another chat; process liveness says nothing about whether a chat is in use.
+  - In a stream-json host, `$.session.load` rejects ("this session's conversation is its host's to swap");
+    `$.command.run({ command: 'clear' })` clears in the same process (new session id, a `conversation_reset`
+    message to the host), and later `$.command.run` and `$.prompt.submit` calls run in the cleared session.
+    `$.session.surfaces()` is empty under `claude -p`.
 - Commit messages: one line, `<type>: <subject>`, types `dev`, `feat`, `fix`, `misc`.
 - One commit per plugin (`<item>/plugins/<name>/` and its README lines), one per item's skill changes, one for
   hub-level files (`CLAUDE.md`, `.gitignore`, `tools/`); a README with hunks of several kinds is split by hunk.
