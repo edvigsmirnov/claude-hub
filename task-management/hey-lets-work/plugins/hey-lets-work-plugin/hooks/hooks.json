@@ -23,6 +23,28 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" hook stop",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" hook stop",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

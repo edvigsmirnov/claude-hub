@@ -23,8 +23,8 @@ main checkout, each Claude Code session keeps the task it was given whatever oth
 it runs a turn; one that waits for your prompt, such as an older chat in the desktop app, holds nothing.
 
 The plugin `hey-lets-work-plugin` adds the session's task `STATUS.md` to the context at every session start, clear
-and compaction, names the terminal tab after the task unless you named the session, and adds the command
-`/hey-lets-work-fresh-session`.
+and compaction, names the terminal tab after the task once the session takes it unless you named the session,
+marks whether the session runs a turn, and adds the command `/hey-lets-work-fresh-session`.
 
 ## How to use
 
