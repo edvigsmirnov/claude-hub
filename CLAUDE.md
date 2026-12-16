@@ -86,6 +86,10 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
     `$.command.run({ command: 'clear' })` clears in the same process (new session id, a `conversation_reset`
     message to the host), and later `$.command.run` and `$.prompt.submit` calls run in the cleared session.
     `$.session.surfaces()` is empty under `claude -p`.
+  - The desktop app writes its generated chat title into the session as a custom title (`custom-title` lines in the
+    transcript, seen on 2.1.345), so hook input `session_title` is set from the first prompt on and does not tell
+    a generated title from one the user set. `mcp__ccd_session_mgmt__get_session` with `self` does: its `label`
+    marks a generated title.
 - Commit messages: one line, `<type>: <subject>`, types `dev`, `feat`, `fix`, `misc`.
 - One commit per plugin (`<item>/plugins/<name>/` and its README lines), one per item's skill changes, one for
   hub-level files (`CLAUDE.md`, `.gitignore`, `tools/`); a README with hunks of several kinds is split by hunk.
