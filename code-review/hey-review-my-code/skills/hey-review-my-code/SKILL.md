@@ -223,13 +223,24 @@ python3 "${CLAUDE_SKILL_DIR}/build_report.py" "<work>/review.json" "<work>/repor
 ```
 **<title>**: <verdict label>. Report: <link or local path>
 
-**1. Task fit**
-1. `T1` [<severity label: Blocker | Should fix | Minor>] <title>: `path:line`
-   Why: <impact in one sentence>. Fix: <solution title> (patch saved).
+### 1. Task fit
 
-**7. Design and architecture**
-1. `D1` [Should fix] <title>: `path:line`
-   Why: <impact in one sentence>. Fix: <solution title> (patch saved).
+1. `T1` **<title>**
+   - <severity label: Blocker | Should fix | Minor>: `path:line`
+   - Why: <impact in one sentence>.
+   - Fix: <solution title> (patch saved).
+
+### 7. Design and architecture
+
+1. `D1` **<title>**
+   - Should fix: `path:line`
+   - Why: <impact in one sentence>.
+   - Fix: <solution title> (patch saved).
+
+2. `D2` **<title>**
+   - Minor: `path:line`
+   - Why: <impact in one sentence>.
+   - Fix: <solution title> (patch saved).
 
 No findings in: 2. Correctness, 3. Security, 4. Performance and resources (not applicable: <reason>), ...
 Only read, not run: <section>: <read part>. A qualified reviewer is advised.
@@ -238,7 +249,7 @@ Follow-up review: <n> findings in sections 7 to 12 do not block this emergency f
 Fix: `/hey-review-my-code-fix all` or `/hey-review-my-code-fix <open IDs>`
 ```
 
-Leave out the "No findings in" line when every section has findings, and the Fix line when no finding is open. The "Only read, not run" line appears once per specialist section (Correctness, Security, User experience) whose `depth` has a `read` part; the Follow-up review line only for an emergency fix with open group C findings. After the summary, ask each entry of `questions` through the question dialog: options with their consequences, the recommended one first; no question list in chat. Run `mark report`. Apply no fix unless the user asks.
+Keep the layout in every host: sections as `###` headings, the title alone in bold, severity, Why and Fix as nested bullets, and a blank line between findings so they do not run together. Leave out the "No findings in" line when every section has findings, and the Fix line when no finding is open. The "Only read, not run" line appears once per specialist section (Correctness, Security, User experience) whose `depth` has a `read` part; the Follow-up review line only for an emergency fix with open group C findings. After the summary, ask each entry of `questions` through the question dialog: options with their consequences, the recommended one first; no question list in chat. Run `mark report`. Apply no fix unless the user asks.
 
 ## 7. Fix mode
 
