@@ -21,11 +21,22 @@ export const register: Register = on => {
 }
 
 async function clearAndContinue($: EngineInterface) {
+  await clearContext($)
+  await $.command.run({ command: 'hey-review-my-code', args: 'continue' })
+}
+
+// $.session.load refuses where a host such as the desktop app owns the conversation; there the built-in /clear
+// runs instead, which such a host lists.
+async function clearContext($: EngineInterface) {
+  const surfaces = await $.session.surfaces()
+  if (!surfaces.includes('terminal')) {
+    await $.command.run({ command: 'clear' })
+    return
+  }
   const loaded = await $.session.load({ messages: [] })
   if (loaded.skip !== undefined) {
     $.ui.toast(`${COMMAND_NAME}: clear skipped: ${loaded.skip}`)
   }
-  await $.command.run({ command: 'hey-review-my-code', args: 'continue' })
 }
 
 // The engine refuses these calls while a turn or command still runs, so retry until it is idle.
