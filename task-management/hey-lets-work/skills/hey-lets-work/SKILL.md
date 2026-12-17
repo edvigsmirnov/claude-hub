@@ -52,7 +52,9 @@ idle. Only another session's busy pin holds the task (`Held by:`); a session tha
 which matters in the desktop app, where every chat keeps its process running. When a session gets a prompt after
 another took its task, the prompt hook adds a `Taken over:` line: name it in one line and run
 `taskview.py resume --status` before editing. A pin whose process has ended is deleted by the next read. Never edit
-pins by hand.
+pins by hand. The session names the hooks and the desktop rule set are also recorded per session id in
+`~/.cache/hey-lets-work/titles/` for 30 days, so a session that takes a task of another repository, or continues in
+a new process, still replaces the old task's name.
 
 Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `Worktree:`, `State:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`, `Sessions:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
 

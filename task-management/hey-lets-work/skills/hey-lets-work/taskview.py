@@ -59,6 +59,7 @@ SESSIONS_LINE = re.compile(r"^Sessions:\s*(auto|manual)\b(?:.*\bmax\s+(\d+))?")
 AUTO_SESSIONS_MAX = 20
 SESSIONS_FILE = "sessions.json"
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
+TITLE_RECORD_DAYS = 30
 # Background task states that no longer run; any other state, known or not, holds the handoff.
 FINISHED_TASK_STATES = {"completed", "failed", "killed", "stopped"}
 
@@ -188,11 +189,15 @@ def is_desktop_session():
     return os.environ.get("CLAUDE_CODE_ENTRYPOINT") == DESKTOP_ENTRYPOINT
 
 
-def describe_session_name(slug):
+def describe_session_name(slug, recorded_title):
     """The desktop app sends its generated title to the hooks as the session name, so only the model can replace it,
-    through the app's session tools, which tell a generated title from one the user set."""
+    through the app's session tools, which tell a generated title from one the user set. A title this rule set
+    before counts as set by the user in the app, so the line names it."""
+    earlier = ""
+    if recorded_title and recorded_title != slug:
+        earlier = f", or the title is `{recorded_title}`, which this rule set,"
     return (f"Session name: do this first. Run mcp__ccd_session_mgmt__get_session with `self`; when its label marks"
-            f" the title as auto-generated and the title is not `{slug}`, run"
+            f" the title as auto-generated{earlier} and the title is not `{slug}`, run"
             f" mcp__ccd_session_mgmt__set_session_title with `self` and `{slug}`.")
 
 
@@ -521,10 +526,10 @@ def describe_notes_file(path):
     return f"  notes/{path.name}  {format_size(measure(lines))}  {title}"
 
 
-def build_resume(folder, holders, directory, with_status, in_desktop_app=False):
+def build_resume(folder, holders, directory, with_status, session_name_line=None):
     out = [f"Task: {folder}", *(describe_holder(pin) for pin in holders), describe_git(directory)]
-    if in_desktop_app:
-        out.append(describe_session_name(folder.name))
+    if session_name_line:
+        out.append(session_name_line)
     if with_status:
         out += ["", "# STATUS.md", *read_lines(folder / "STATUS.md")[:STATUS_LINES]]
 
@@ -1333,9 +1338,44 @@ def describe_checkout(folder, directory):
     return [f"Checkout: this session runs in {root}; task `{folder.name}` works in {worktree}. Edit files there."]
 
 
-def may_set_title(session_title, title_set, slug):
-    """A session name that this hook did not set is the user's choice and is kept."""
-    return not session_title or session_title in (title_set, slug)
+def get_title_path(session_id):
+    """Return the file that records the name the hooks or the desktop rule gave a session, or None for an id that is
+    no file name. It lives outside the task stores, so a pin of any store or process recognises the name."""
+    if not isinstance(session_id, str) or not SESSION_ID_PATTERN.match(session_id):
+        return None
+    return get_cache_folder() / "titles" / f"{session_id}.json"
+
+
+def read_recorded_title(session_id):
+    path = get_title_path(session_id)
+    if path is None:
+        return None
+    try:
+        title = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return title if isinstance(title, str) else None
+
+
+def record_title(session_id, title):
+    """Record `title` as the session's name that a hook or the desktop rule set; delete records older than
+    TITLE_RECORD_DAYS. Does nothing for a missing session id or title."""
+    path = get_title_path(session_id)
+    if path is None or not title:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    oldest = (get_utc_now() - datetime.timedelta(days=TITLE_RECORD_DAYS)).timestamp()
+    for record in path.parent.glob("*.json"):
+        with contextlib.suppress(OSError):
+            if record.stat().st_mtime < oldest:
+                record.unlink()
+    write_json_file(path, title)
+
+
+def may_set_title(session_title, hook_titles, slug):
+    """A session name that is neither the slug nor one of `hook_titles`, the names a hook or the desktop rule set, is
+    the user's choice and is kept."""
+    return not session_title or session_title == slug or session_title in hook_titles
 
 
 def build_session_start_hook(hook_input):
@@ -1351,12 +1391,14 @@ def build_session_start_hook(hook_input):
     tasks = resolution.folder.parent
     own_pin = read_live_pins(tasks).get(get_session_pid())
     if own_pin and hook_input.get("source") in ("startup", "resume"):
+        session_id = hook_input.get("session_id") or own_pin.get("session_id")
         title_set = own_pin.get("title_set")
-        if may_set_title(hook_input.get("session_title"), title_set, slug):
+        hook_titles = (title_set, read_recorded_title(session_id))
+        if may_set_title(hook_input.get("session_title"), hook_titles, slug):
             output["sessionTitle"] = slug
             title_set = slug
-        write_pin(tasks, {**own_pin, "title_set": title_set,
-                          "session_id": hook_input.get("session_id") or own_pin.get("session_id")})
+            record_title(session_id, slug)
+        write_pin(tasks, {**own_pin, "title_set": title_set, "session_id": session_id})
     context = [
         *(describe_holder(pin) for pin in resolution.holders),
         *describe_checkout(resolution.folder, directory),
@@ -1400,11 +1442,18 @@ def build_prompt_hook(hook_input):
     if own_pin is None:
         return []
     slug = own_pin["slug"]
+    session_id = hook_input.get("session_id") or own_pin.get("session_id")
     output = {"hookEventName": "UserPromptSubmit"}
     title_set = own_pin.get("title_set")
-    if slug != title_set and may_set_title(hook_input.get("session_title"), title_set, slug):
+    session_title = hook_input.get("session_title")
+    recorded_title = read_recorded_title(session_id)
+    if slug != title_set and may_set_title(session_title, (title_set, recorded_title), slug):
         output["sessionTitle"] = slug
         title_set = slug
+        record_title(session_id, slug)
+    elif session_title and session_title == title_set and session_title != recorded_title:
+        # After /clear the session has a new id, so the name the hook set is recorded again under that id.
+        record_title(session_id, session_title)
     takeovers = describe_takeovers(own_pin, read_live_pins(tasks))
     if takeovers:
         output["additionalContext"] = "\n".join(takeovers)
@@ -1413,7 +1462,7 @@ def build_prompt_hook(hook_input):
         "title_set": title_set,
         "busy": True,
         "turn_start": format_utc(get_utc_now()),
-        "session_id": hook_input.get("session_id") or own_pin.get("session_id"),
+        "session_id": session_id,
         "transcript": hook_input.get("transcript_path") or own_pin.get("transcript"),
     })
     if len(output) == 1:
@@ -1509,7 +1558,13 @@ def main(argv=None):
     elif args.command == "resume":
         resolution = resolve_or_exit(directory, args.task)
         take_resolved_task(directory, resolution.folder)
-        out = build_resume(resolution.folder, resolution.holders, directory, args.status, is_desktop_session())
+        session_name_line = None
+        if is_desktop_session():
+            slug = resolution.folder.name
+            session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+            session_name_line = describe_session_name(slug, read_recorded_title(session_id))
+            record_title(session_id, slug)
+        out = build_resume(resolution.folder, resolution.holders, directory, args.status, session_name_line)
     elif args.command == "split":
         folder = resolve_or_exit(directory, args.task).folder
         out = build_split(folder, args.source, args.map.resolve(), args.write)

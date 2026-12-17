@@ -414,6 +414,29 @@ class ResolveTest(SessionTaskTest):
             " the title as auto-generated and the title is not `requested`, run"
             " mcp__ccd_session_mgmt__set_session_title with `self` and `requested`."))
 
+    def test_resume_in_desktop_app_names_title_it_asked_for_before(self):
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "claude-desktop"
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "session-1"
+        run_main("resume", "--dir", str(self.root), "--task", "requested")
+        _, out, _ = run_main("resume", "--dir", str(self.root), "--task", "pinned")
+        self.assertEqual(out.splitlines()[2], (
+            "Session name: do this first. Run mcp__ccd_session_mgmt__get_session with `self`; when its label marks"
+            " the title as auto-generated, or the title is `requested`, which this rule set, and the title is not"
+            " `pinned`, run mcp__ccd_session_mgmt__set_session_title with `self` and `pinned`."))
+
+    def test_title_records_older_than_their_keeping_time_are_deleted_at_the_next_record(self):
+        taskview.record_title("old", "old-task")
+        taskview.record_title("recent", "recent-task")
+        titles = self.home / ".cache" / "hey-lets-work" / "titles"
+        for name, days in (("old", 31), ("recent", 29)):
+            moment = (PIN_TIME - datetime.timedelta(days=days)).timestamp()
+            os.utime(titles / f"{name}.json", (moment, moment))
+
+        taskview.record_title("new", "new-task")
+
+        self.assertEqual([taskview.read_recorded_title(session) for session in ("old", "recent", "new")],
+                         [None, "recent-task", "new-task"])
+
     def test_resume_outside_desktop_app_prints_no_session_name_line(self):
         os.environ["CLAUDE_CODE_ENTRYPOINT"] = "cli"
         _, out, _ = run_main("resume", "--dir", str(self.root), "--task", "requested")
@@ -642,6 +665,60 @@ class HookTest(SessionTaskTest):
         self.assertEqual(output, {"hookEventName": "UserPromptSubmit", "sessionTitle": "pinned"})
         self.assertEqual(self.own_pin()["title_set"], "pinned")
         self.assertIsNone(self.run_hook("prompt", session_title="pinned"))
+
+    def pin_in_other_repository(self, slug):
+        """Pin this session to task `slug` in a new repository of its own; return that repository's root."""
+        other_root = Path(tempfile.mkdtemp(dir=self.root.parent)).resolve()
+        self.addCleanup(shutil.rmtree, other_root, ignore_errors=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(other_root)], check=True)
+        other_tasks = other_root / ".claude" / "tasks"
+        write_task(other_tasks, slug)
+        other_pin = taskview.take_task(other_tasks, slug, self.session.pid, "session-1", other_root, None)
+        self.assertIsNotNone(other_pin, "the stand-in process does not run")
+        return other_root
+
+    def test_prompt_after_pickup_in_another_repository_renames_title_hook_set_there(self):
+        other_root = self.pin_in_other_repository("other-task")
+        self.act_as(self.session)
+        self.assertEqual(self.run_hook("prompt", cwd=str(other_root))["sessionTitle"], "other-task")
+        self.pin(self.session, "pinned")
+
+        output = self.run_hook("prompt", session_title="other-task")
+
+        self.assertEqual(output, {"hookEventName": "UserPromptSubmit", "sessionTitle": "pinned"})
+
+    def test_prompt_after_clear_records_name_under_new_session_id(self):
+        self.pin(self.session, "pinned", title_set="pinned")
+        self.act_as(self.session)
+        self.assertIsNone(self.run_hook("prompt", session_id="session-10", session_title="pinned"))
+        other_root = self.pin_in_other_repository("other-task")
+
+        output = self.run_hook("prompt", session_id="session-10", session_title="pinned", cwd=str(other_root))
+
+        self.assertEqual(output, {"hookEventName": "UserPromptSubmit", "sessionTitle": "other-task"})
+
+    def test_resume_of_pinned_session_renames_title_hook_set_in_another_repository(self):
+        other_root = self.pin_in_other_repository("other-task")
+        self.act_as(self.session)
+        self.run_hook("prompt", cwd=str(other_root))
+        self.pin(self.session, "pinned")
+
+        output = self.run_hook("session-start", source="resume", session_title="other-task")
+
+        self.assertEqual(output["sessionTitle"], "pinned")
+
+    def test_prompt_in_new_process_resuming_session_named_after_task_renames_it(self):
+        earlier = start_process(self)
+        self.pin(earlier, "feature-x")
+        self.act_as(earlier)
+        self.assertEqual(self.run_hook("prompt")["sessionTitle"], "feature-x")
+        stop_process(earlier)
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+
+        output = self.run_hook("prompt", session_title="feature-x")
+
+        self.assertEqual(output, {"hookEventName": "UserPromptSubmit", "sessionTitle": "pinned"})
 
     def test_prompt_after_switch_keeps_name_user_chose(self):
         self.pin(self.session, "pinned", title_set="feature-x")
