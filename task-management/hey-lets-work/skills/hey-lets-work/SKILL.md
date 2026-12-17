@@ -182,4 +182,4 @@ Run at the end of a step or phase, when a context-size note appears, or before `
 
 `/hey-lets-work-fresh-session` is a command of the `hey-lets-work-plugin` plugin: it saves when the task files are behind the work, clears the context and runs `/hey-lets-work continue` in the fresh session. Without the plugin: `/hey-lets-work-save`, `/clear`, `/hey-lets-work-pickup`. In a session that starts fresh, such as after a restart, `/hey-lets-work-pickup` resumes the task directly.
 
-**Context-size note:** when a note about the context size appears, finish the current edit, run its check if it is short, run § Save, and stop.
+**Context-size note:** when a note about the context size asks to finish the current step, finish the step and its check, run § Save, and stop. On any other note about the context size, finish the current edit, run its check if it is short, run § Save, and stop.
