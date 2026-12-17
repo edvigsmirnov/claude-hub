@@ -96,7 +96,7 @@ A tool line is a lead to check, never a finding by itself (`common.md` § Leads)
 ## Proof
 
 Executed only (`exploit`, `test`, `script`, `run`) against local code, never a shared or production
-system; `code` refused (the current `code` fallback is gone). Oracle: the action succeeds or data comes back for
+system; `code` refused. Oracle: the action succeeds or data comes back for
 an actor the rules deny; the rules from the documented policy or sibling guards, named [ASVS 8.1.1]. One line per
 class: access control (two probe users, B's session on A's id or a call without the role); server-owned values and
 business logic (the changed value changes stored state the honest flow would not); authenticity (tampered or
