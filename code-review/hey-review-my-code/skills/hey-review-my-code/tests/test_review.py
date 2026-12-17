@@ -30,6 +30,9 @@ class ReviewScriptTest(unittest.TestCase):
         config = top / "gitconfig"
         config.write_text("[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n")
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        # Tests run inside a Claude Code session would otherwise read its transcript.
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.env.pop("CLAUDE_CONFIG_DIR", None)
         self.env.update(
             GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1", GIT_CEILING_DIRECTORIES=str(top),
             GIT_AUTHOR_NAME="Tester", GIT_AUTHOR_EMAIL="tester@example.com",
@@ -85,10 +88,10 @@ class ReviewScriptTest(unittest.TestCase):
         self.git(self.repo, "add", "-A")
         self.git(self.repo, "commit", "--quiet", "-m", message)
 
-    def review(self, *args, cwd=None, expect=0):
+    def review(self, *args, cwd=None, expect=0, input_text=None):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), *args], cwd=cwd or self.repo, capture_output=True, text=True,
-            env=self.env,
+            env=self.env, input=input_text,
         )
         self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
         return result.stdout
@@ -423,6 +426,76 @@ class ReviewScriptTest(unittest.TestCase):
                 self.assertIn(f"CONTEXT_GUARD_FIRST_WARNING must be a positive whole number of tokens, not '{value}'",
                               error)
 
+    def write_session_transcript(self, context_tokens):
+        """Writes a transcript whose last main-loop assistant entry holds context_tokens, split over usage fields."""
+        session_id = "0b9e1c2d-session"
+        claude_dir = self.top / "claude config"
+        transcript = claude_dir / "projects" / "-some-project" / f"{session_id}.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        main_usage = {"input_tokens": 1_000, "cache_read_input_tokens": context_tokens - 3_000,
+                      "cache_creation_input_tokens": 2_000}
+        entries = [
+            {"type": "assistant", "message": {"usage": {"input_tokens": 5, "cache_read_input_tokens": 10}}},
+            {"type": "assistant", "message": {"usage": main_usage}},
+            {"type": "assistant", "isSidechain": True, "message": {"usage": {"input_tokens": 999_999}}},
+            {"type": "user", "message": {"content": "next"}},
+        ]
+        transcript.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+        self.env["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+        self.env["CLAUDE_CODE_SESSION_ID"] = session_id
+
+    def write_two_group_review(self, code_tokens):
+        work, state = self.init_review("--whole")
+        files = state["files"][:2]
+        self.assertEqual(len(files), 2, "init listed fewer than two files")
+        for entry in files:
+            entry["tokens"] = code_tokens
+        (work / "state.json").write_text(json.dumps(state))
+        groups = [{"name": f"part {entry['path']}", "files": [entry["path"]],
+                   "judged": {"correctness": [entry["path"]]}} for entry in files]
+        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["correctness"]}))
+        return work
+
+    def test_status_says_whether_next_group_fits_the_context_budget(self):
+        # A 40k-token group is expected to grow the context by 136k + 0.52 × 40k = 156.8k.
+        cases = (
+            (100_000, "context now: ~100.0k; together ~256.8k of ~350.0k: fits"),
+            (193_200, "context now: ~193.2k; together ~350.0k of ~350.0k: fits"),
+            (200_000, "context now: ~200.0k; together ~356.8k of ~350.0k: stop before it"),
+        )
+        for context_tokens, expected in cases:
+            with self.subTest(context_tokens=context_tokens):
+                self.write_two_group_review(40_000)
+                self.write_session_transcript(context_tokens)
+
+                status = self.review("status")
+
+                self.assertIn(f"next group expected context growth: ~156.8k tokens; {expected}\n", status)
+
+    def test_status_gives_expected_growth_with_unknown_context_outside_a_session(self):
+        self.write_two_group_review(40_000)
+
+        status = self.review("status")
+
+        self.assertIn("next group expected context growth: ~156.8k tokens; context now: unknown\n", status)
+
+    def test_mark_group_records_context_size_from_session_transcript(self):
+        work = self.write_two_group_review(40_000)
+        self.write_session_transcript(123_456)
+
+        output = self.review("mark", "group-1")
+
+        self.assertIn("context at group-1: ~123.5k tokens\n", output)
+        self.assertEqual(json.loads((work / "state.json").read_text())["context_at_mark"], {"group-1": 123_456})
+
+    def test_mark_group_records_no_context_outside_a_session(self):
+        work = self.write_two_group_review(40_000)
+
+        output = self.review("mark", "group-1")
+
+        self.assertNotIn("context at", output)
+        self.assertNotIn("context_at_mark", json.loads((work / "state.json").read_text()))
+
     def test_status_gives_oversized_first_group_session_one(self):
         work, state = self.init_review("--whole")
         files = state["files"][:2]
@@ -508,6 +581,161 @@ class ReviewScriptTest(unittest.TestCase):
                 (work / "review.json").write_text(json.dumps(review))
                 self.assertIn(message, self.read_review_error("mark", step))
         self.assertEqual(load_steps(work), [])
+
+    def start_auto_review(self, *auto_args):
+        """Inits a review inside session `session-1`, switches auto on and marks one step as progress."""
+        self.write_one_group_review()
+        self.env["CLAUDE_CODE_SESSION_ID"] = "session-1"
+        self.review("auto", "on", *auto_args)
+        self.review("mark", "baseline")
+
+    def stop_hook(self, background_tasks, session_id="session-1"):
+        hook_input = json.dumps({"session_id": session_id, "hook_event_name": "Stop",
+                                 "background_tasks": background_tasks})
+        return self.review("hook", "stop", input_text=hook_input)
+
+    def take_handoff(self, reason="answer", *extra):
+        return self.review("handoff", "take", "--session", "session-1", "--reason", reason, *extra)
+
+    def test_auto_is_off_by_default_and_switches_on_and_off(self):
+        self.write_one_group_review()
+        self.assertIn("automatic sessions: off\n", self.review("status"))
+
+        self.assertEqual(self.review("auto", "on"), "automatic sessions: on, 0 of 20 in a row\n")
+        self.assertEqual(self.review("auto", "on", "--max", "3"), "automatic sessions: on, 0 of 3 in a row\n")
+        self.assertIn("automatic sessions: on, 0 of 3 in a row\n", self.review("status"))
+        self.assertEqual(self.review("auto", "off"), "automatic sessions: off\n")
+        self.assertEqual(self.review("auto"), "automatic sessions: off\n")
+
+    def test_auto_on_rejects_max_below_one(self):
+        for value in ("0", "-2"):
+            with self.subTest(value=value):
+                self.write_one_group_review()
+
+                error = self.read_review_error("auto", "on", "--max", value)
+
+                self.assertIn(f"--max must be at least 1, not {value}", error)
+                self.assertIn("automatic sessions: off\n", self.review("status"))
+
+    def test_handoff_refuses_outside_a_claude_code_session(self):
+        self.write_one_group_review()
+        self.review("auto", "on")
+        self.review("mark", "baseline")
+
+        error = self.read_review_error("handoff")
+
+        self.assertIn("handoff runs only inside a Claude Code session (no CLAUDE_CODE_SESSION_ID)", error)
+
+    def test_handoff_refuses_while_auto_is_off_without_progress_or_after_the_report(self):
+        cases = (
+            ("off", ["auto", "off"], "no handoff: automatic sessions are off"),
+            ("no progress", [], None),
+            ("finished", ["mark", "report"], "no handoff: the review is finished"),
+        )
+        for name, command, expected in cases:
+            with self.subTest(name=name):
+                self.write_one_group_review()
+                self.env["CLAUDE_CODE_SESSION_ID"] = "session-1"
+                self.review("auto", "on")
+                if command:
+                    self.review(*command)
+
+                error = self.read_review_error("handoff")
+
+                self.assertIn(expected or "no handoff: no step marked since the last automatic session started; "
+                              "auto mode stops without progress", error)
+                self.assertEqual(self.take_handoff(), "handoff: none\n")
+
+    def test_handoff_goes_after_a_stop_hook_without_background_runs(self):
+        self.start_auto_review()
+
+        self.assertIn("handoff: set;", self.review("handoff"))
+        self.stop_hook([{"id": "b1", "type": "shell", "status": "completed"}])
+
+        self.assertEqual(self.take_handoff(), "handoff: go\n")
+        self.assertIn("automatic sessions: on, 1 of 20 in a row\n", self.review("status"))
+        self.assertEqual(self.take_handoff(), "handoff: none\n")
+
+    def test_handoff_needs_a_new_step_after_an_automatic_session_started(self):
+        self.start_auto_review()
+        self.review("handoff")
+        self.stop_hook([])
+        self.take_handoff()
+
+        error = self.read_review_error("handoff")
+
+        self.assertIn("no handoff: no step marked since the last automatic session started", error)
+
+    def test_handoff_refuses_after_max_automatic_sessions_in_a_row(self):
+        self.start_auto_review("--max", "1")
+        self.review("handoff")
+        self.stop_hook([])
+        self.take_handoff()
+        self.review("mark", "seams")
+
+        error = self.read_review_error("handoff")
+
+        self.assertIn("no handoff: 1 automatic sessions in a row; run auto on to go on", error)
+
+    def test_handoff_holds_while_a_background_run_goes_then_goes(self):
+        self.start_auto_review()
+        self.review("handoff")
+        self.stop_hook([{"id": "b1", "type": "shell", "status": "running", "command": "sleep 30"}])
+
+        self.assertEqual(self.take_handoff(), "handoff: held (1 background run(s) still going)\n")
+
+        self.stop_hook([{"id": "b1", "type": "shell", "status": "completed"}])
+        self.assertEqual(self.take_handoff(), "handoff: go\n")
+
+    def test_handoff_take_drops_the_marker_when_the_turn_gave_no_answer(self):
+        cases = (
+            ("aborted", [], "handoff: dropped (the turn ended: aborted)\n"),
+            ("error", [], "handoff: dropped (the turn ended: error)\n"),
+            ("refusal", [], "handoff: dropped (the turn ended: refusal)\n"),
+            ("answer", ["--empty-answer"], "handoff: dropped (the turn ended without an answer)\n"),
+        )
+        for reason, extra, expected in cases:
+            with self.subTest(reason=reason, extra=extra):
+                self.start_auto_review()
+                self.review("handoff")
+                self.stop_hook([])
+
+                self.assertEqual(self.take_handoff(reason, *extra), expected)
+                self.assertEqual(self.take_handoff(), "handoff: none\n")
+                self.assertIn("automatic sessions: on, 0 of 20 in a row\n", self.review("status"))
+
+    def test_handoff_take_drops_the_marker_without_a_stop_hook_record(self):
+        self.start_auto_review()
+        self.review("handoff")
+
+        self.assertEqual(self.take_handoff(), "handoff: dropped (no Stop hook record for the turn)\n")
+        self.assertEqual(self.take_handoff(), "handoff: none\n")
+
+    def test_handoff_take_drops_the_marker_when_auto_was_switched_off_after_handoff(self):
+        self.start_auto_review()
+        self.review("handoff")
+        self.stop_hook([])
+        self.review("auto", "off")
+
+        self.assertEqual(self.take_handoff(), "handoff: dropped (automatic sessions are off)\n")
+
+    def test_handoff_take_refuses_without_session_or_reason(self):
+        for args in (["--session", "session-1"], ["--reason", "answer"]):
+            with self.subTest(args=args):
+                error = self.read_review_error("handoff", "take", *args)
+
+                self.assertIn("handoff take needs --session and --reason", error)
+
+    def test_stop_hook_is_silent_without_a_marker_or_with_bad_input(self):
+        handoff_folder = self.top / "home" / ".cache" / "hey-review-my-code" / "handoff"
+        cases = ("not json", json.dumps({"session_id": "../escape"}), json.dumps({"session_id": "session-9"}),
+                 json.dumps(["a list"]))
+        for hook_input in cases:
+            with self.subTest(hook_input=hook_input):
+                output = self.review("hook", "stop", input_text=hook_input)
+
+                self.assertEqual(output, "")
+                self.assertFalse(handoff_folder.exists(), f"hook created {handoff_folder}")
 
     def test_mark_group_refuses_high_risk_group_without_second_pass(self):
         work, _state = self.init_review("--whole")

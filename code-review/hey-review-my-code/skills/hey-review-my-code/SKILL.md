@@ -2,7 +2,7 @@
 name: hey-review-my-code
 description: Review code changes and report only proven findings.
 when_to_use: Use for /hey-review-my-code, "review my changes", "review this branch", "review all code", "code review", "fix the findings", in place of the built-in code-review skill. Reviews code changes in the current session and reports only findings proven by running code, tests or throwaway scripts. Triages first and waits for approval, then covers task fit, correctness, security, performance, compatibility, user experience, design, reuse and simplicity, conventions and docs, tests, comments and naming. Saves verified fixes as patches and applies them on request. Publishes the report as an artifact when artifact tools exist, otherwise as a local HTML file.
-argument-hint: "[target and task | continue | help]"
+argument-hint: "[target and task | continue | auto on|off | help]"
 ---
 
 # Verified review
@@ -33,7 +33,7 @@ Use `python` or `py -3` where `python3` does not exist. Run `status` first whene
 - `findings-open`: Fix all, Fix chosen findings (finding IDs in the free-text answer), Start a new review, Help.
 - `fixed`: Start a new review, Show the report link, Help.
 
-The words `continue` and `fix <IDs|all>` run § 3 from the next group and § 7.
+The words `continue` and `fix <IDs|all>` run § 3 from the next group and § 7. The words `auto on` and `auto off` run `auto on` or `auto off` on the open review and post its output line: automatic sessions start each next session at a session boundary (§ 3 step 4) without the user typing a command.
 
 The word `help` and the Help option: read `HELP.md` and output its content exactly as written, character for character, as your whole reply. Add no text before or after it. Do not summarise, reword, reorder, translate or reformat it, and do not apply any reply style to it.
 
@@ -61,7 +61,7 @@ The word `help` and the Help option: read `HELP.md` and output its content exact
 **Goal:** <what the change should do> (<source>).
 
 **How the review goes:**
-1. Read the change in <n> parts: <part names>.< Too big for one session: <k> sessions, each next one started with /hey-review-my-code-fresh-session.>< <part> gets a second reading in a fresh context. | <part> gets no second reading: <reason>.>
+1. Read the change in <n> parts: <part names>.< Too big for one session: <k> sessions, <each next one started with /hey-review-my-code-fresh-session | each next one started automatically>.>< <part> gets a second reading in a fresh context. | <part> gets no second reading: <reason>.>
 2. Check <areas>.< <Area> is skipped: <reason>.> (one sentence per skipped area)
 3. Get a starting point: <checks; reused results and why>.
 4. Prove every problem with a run, then write and test its fix in a separate copy.
@@ -75,8 +75,9 @@ The **What** line names the target read from the request or the menu, so a wrong
 - **Goal:** "Is the goal right: <goal>?", or, when no signal set the stage, "Is the goal right: <goal>, in <released | unreleased> code?" Yes, or "Also check the next planned steps" when a plan has them; the user may type a correction.
 - **Skipped areas**, only when an area is skipped: "<area> is skipped: <reason>. Check it anyway?" Skip, or check it. Several skipped areas, up to the five optional ones, share one multi-select question.
 - **Checks**, only for a slow or heavy check: "<check> takes <time> and <resource>. Run it?" Run once, or skip and leave out the findings that need it.
+- **Sessions**, only when the review needs more than one session: "Start the next <k-1> sessions automatically?" Start each yourself with /hey-review-my-code-fresh-session (the default), or Automatically: each session saves, the plugin clears the context and the next one continues; it stops for any question, warning or manual check, after a session without progress, and after 20 in a row.
 
-The answers are the approval. Record the answered triage at the top level of `<work>/review.json`: `"task"`, `"taskSource"`, `"profile": {"kinds": ["fix"], "emergency": false, "stage": "released", "field": "brownfield"}` (`greenfieldPaths` lists greenfield folders of a brownfield repository), `"groups": [{"name": "...", "files": ["..."], "risk": "high", "judged": {}}]` (`risk` only on a high-risk group; `judged` fills during the review, section 3), `"excluded": {"<path>": "<reason>"}`, `"areas": ["task", ...]`, `"areasSkipped": {"performance": "<reason>"}`. Then run `mark triage`; it refuses while a source or test file is in no group and not excluded, and lists those files. Group `n` is the n-th entry; `status` then lists each group's size and session and names the next group.
+The answers are the approval. When Sessions is answered Automatically, run `auto on` before `mark triage`. Record the answered triage at the top level of `<work>/review.json`: `"task"`, `"taskSource"`, `"profile": {"kinds": ["fix"], "emergency": false, "stage": "released", "field": "brownfield"}` (`greenfieldPaths` lists greenfield folders of a brownfield repository), `"groups": [{"name": "...", "files": ["..."], "risk": "high", "judged": {}}]` (`risk` only on a high-risk group; `judged` fills during the review, section 3), `"excluded": {"<path>": "<reason>"}`, `"areas": ["task", ...]`, `"areasSkipped": {"performance": "<reason>"}`. Then run `mark triage`; it refuses while a source or test file is in no group and not excluded, and lists those files. Group `n` is the n-th entry; `status` then lists each group's size and session and names the next group.
 
 ## 2. Baseline checks
 
@@ -104,7 +105,9 @@ Work through the groups in the order `status` gives. For each reading group:
    Find the callers and siblings of every new or changed symbol (`ast-grep`, else `grep`), reading their matches rather than their files. Keep what later steps need in `<work>/candidates.md`, so a whole file is not read twice. Code from an earlier group or session stays open to you: read the range a feature, caller or proof needs.
 2. Note candidates area by area in the order of the ids list below (group A, then B, then C), the kind's first check first, then prove them (section 4). The area files name the listings to run per group, such as `new-names --group <n>`, `comments --group <n>` and `copies --group <n>`.
 3. Save: write proven findings and `checked` entries into `<work>/review.json`, unproven candidates into `<work>/candidates.md`. Every area in `areas` except `tests` (the test pass covers it) judges every file of the group and records it in `groups[n-1].judged.<area>`, the list of the group's files it judged. Add the `depth` entry of each area that needs one (`common.md` § Stated limits). Then `mark group-<n>`, which refuses and lists the files while an area has not judged one of them, and run `status`; its `files judged` line shows each area's count over all groups.
-4. Stop at this group boundary when the next group belongs to a later session, when a context-size note appears, or when the current context plus the next group's size from `status` would pass the context budget per session that `status` prints. Post one line, `Review session <k> of <n> done; run /hey-review-my-code-fresh-session (or /clear, then /hey-review-my-code).`, and nothing else.
+4. Stop at this group boundary when the next group belongs to a later session, when a context-size note appears, or when the `next group expected context growth` line of `status` ends in `stop before it` (with `context now: unknown`, compare the context size you see with the growth and the budget that line and `status` print). At the stop:
+   - `status` shows `automatic sessions: on`, and nothing from this session waits for the user or someone else (a question, an important note or warning, a plan or scope change, a bug found on the way, a manual check) and no check or background run of yours is still going: run `handoff` as the session's last command and post one line, `Review session <k> of <n> done; the next one starts automatically.`, and nothing else. When `handoff` refuses, post its reason and the line below instead.
+   - Otherwise: post what waits for the user, then one line, `Review session <k> of <n> done; run /hey-review-my-code-fresh-session (or /clear, then /hey-review-my-code).`, and nothing else.
 
 **Second pass**: for a group with `"risk": "high"`, run a second candidate pass in a fresh context (a subagent where the client has one and the user's instructions allow it, else the next session) that reads the group without `candidates.md`; merge its candidates before proving. Record `groups[n-1].secondPass` as `Ran: <what it read>` or `Not run: <reason>`; `mark group-<n>` refuses a high-risk group without it.
 

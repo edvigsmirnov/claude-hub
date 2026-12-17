@@ -40,6 +40,7 @@ at the start of every session, about 500 tokens of context each.
 | `/hey-review-my-code continue` | Go on with the open review. |
 | `/hey-review-my-code-fix [IDs]` | Apply the fix patches of the last review. |
 | `/hey-review-my-code-fresh-session` | Clear the context, continue the review. |
+| `/hey-review-my-code auto on\|off` | Start each next session by itself. |
 | `/hey-review-my-code help` | Show the help page. |
 
 `[target]` names what to review in words: "my branch", "the uncommitted changes", "all code", "src/auth", "MR 42";
@@ -73,3 +74,11 @@ of `~/.claude/settings.json` to change both.
 
 `/hey-review-my-code-fresh-session` is a mod command and needs a Claude Code version with mods; without them, or
 when managed settings block skills-directory plugins, use `/clear` and `/hey-review-my-code`.
+
+Automatic sessions are off by default. With `auto on` (or the setup's Sessions answer), a session that reaches its
+stop runs `review.py handoff`; when the turn ends, the plugin clears the context and runs
+`/hey-review-my-code continue`, in the terminal and in the desktop app. It stops and waits for the user on a
+question, warning or manual check, an interrupted or failed turn, a session without a marked step, and after 20
+sessions in a row (`auto on --max N`). It waits for the session's background runs to end before it clears.
+Handoff markers live in `~/.cache/hey-review-my-code/handoff/`. Automatic sessions need the plugin's mod; without
+it a marker is never taken and the session waits as with `auto off`.

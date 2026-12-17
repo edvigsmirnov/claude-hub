@@ -7,7 +7,13 @@ Commands (run inside the reviewed repo or folder):
   tree-key
   mark STEP          (mark triage refuses while a source or test file is in no group and not excluded;
                       mark group-N refuses while an area other than tests lacks a file of group N in
-                      groups[N-1].judged.<area>)
+                      groups[N-1].judged.<area>; inside a Claude Code session it records the context size)
+  auto [on [--max N] | off]   (automatic sessions for this review; off by default, at most N in a row, 20)
+  handoff            (inside a Claude Code session: the plugin clears the context and continues the review when the
+                      turn ends; refused while auto is off, after the report, without a step marked since the last
+                      automatic session, or after N in a row)
+  handoff take --session ID --reason REASON [--empty-answer]  (for the plugin: prints none, go, held or dropped)
+  hook stop          (Stop hook: records running background work in the session's handoff marker)
   check record COMMAND RESULT [--log FILE] | check list
   artifact SLUG VERSION
   worktree create [--base] | reset | link PATH ... | remove
@@ -46,6 +52,7 @@ import ctypes
 import datetime
 import difflib
 import functools
+import glob
 import hashlib
 import json
 import keyword
@@ -161,6 +168,13 @@ SESSION_READ_TOKENS = 80_000
 # where the guard would ask to save.
 CONTEXT_BUDGET_SETTING = "CONTEXT_GUARD_FIRST_WARNING"
 DEFAULT_CONTEXT_BUDGET_TOKENS = 350_000
+# Fit over 20 single-group review sessions: reading a group, its callers, proofs and notes grows the context by
+# about 136k tokens plus half the group's code size; the code size alone predicts the growth poorly.
+GROUP_CONTEXT_BASE_TOKENS = 136_000
+GROUP_CONTEXT_TOKENS_PER_CODE_TOKEN = 0.52
+# The context size is in the last assistant entry's usage; the tail holds it even for a long session.
+TRANSCRIPT_TAIL_BYTES = 400_000
+AUTO_SESSIONS_MAX = 20
 MUTATION_KEYS = ("group", "path", "find", "replace", "command", "note")
 # code-maat's default of 5 shared commits finds almost no partners in a history under 200 commits.
 CO_CHANGE_MIN_SHARED = 5
@@ -1658,6 +1672,57 @@ def read_context_budget():
     return int(value)
 
 
+def estimate_group_context(code_tokens):
+    """Returns the context growth in tokens expected from reviewing a group with this much code."""
+    return round(GROUP_CONTEXT_BASE_TOKENS + GROUP_CONTEXT_TOKENS_PER_CODE_TOKEN * code_tokens)
+
+
+def find_session_transcript():
+    """Returns the transcript of the Claude Code session running this command, or None outside one."""
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session_id:
+        return None
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    claude_dir = Path(configured) if configured else Path.home() / ".claude"
+    matches = sorted((claude_dir / "projects").glob(f"*/{glob.escape(session_id)}.jsonl"))
+    return matches[0] if matches else None
+
+
+def read_session_context_tokens():
+    """Returns the session's current context size in tokens, or None without a transcript or a usage entry."""
+    transcript_path = find_session_transcript()
+    if transcript_path is None:
+        return None
+    with open(transcript_path, "rb") as transcript:
+        transcript.seek(0, os.SEEK_END)
+        transcript.seek(max(0, transcript.tell() - TRANSCRIPT_TAIL_BYTES))
+        lines = transcript.read().decode("utf-8", errors="ignore").splitlines()
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("type") != "assistant" or entry.get("isSidechain"):
+            continue
+        usage = (entry.get("message") or {}).get("usage")
+        if usage:
+            return (usage.get("input_tokens", 0) + usage.get("cache_read_input_tokens", 0)
+                    + usage.get("cache_creation_input_tokens", 0))
+    return None
+
+
+def print_next_group_fit(code_tokens, budget):
+    growth = estimate_group_context(code_tokens)
+    context = read_session_context_tokens()
+    if context is None:
+        print(f"next group expected context growth: ~{format_tokens(growth)} tokens; context now: unknown")
+        return
+    verdict = "fits" if context + growth <= budget else "stop before it"
+    print(f"next group expected context growth: ~{format_tokens(growth)} tokens; context now: "
+          f"~{format_tokens(context)}; together ~{format_tokens(context + growth)} of ~{format_tokens(budget)}: "
+          f"{verdict}")
+
+
 def print_session_plan(state, review):
     groups = review.get("groups") if isinstance(review, dict) else None
     if not groups:
@@ -1667,7 +1732,8 @@ def print_session_plan(state, review):
     sessions = planned[-1][3]
     done = [number for number, *_rest in planned if f"group-{number}" in state["steps"]]
     print(f"groups: {len(done)} of {len(planned)} done; sessions planned: {sessions}")
-    print(f"context budget per session: ~{format_tokens(read_context_budget())} tokens ({CONTEXT_BUDGET_SETTING})")
+    budget = read_context_budget()
+    print(f"context budget per session: ~{format_tokens(budget)} tokens ({CONTEXT_BUDGET_SETTING})")
     print(format_coverage(get_coverage(state["files"], review)))
     area_coverage = get_area_coverage(review)
     if area_coverage:
@@ -1677,8 +1743,9 @@ def print_session_plan(state, review):
         print(f"  group-{number} ~{format_tokens(tokens)} session {session}{mark}  {name}")
     pending = [entry for entry in planned if entry[0] not in done]
     if pending:
-        number, name, _tokens, session = pending[0]
+        number, name, tokens, session = pending[0]
         print(f"next: group-{number} {name} (session {session} of {sessions})")
+        print_next_group_fit(tokens or 0, budget)
 
 
 def count_open_findings(review):
@@ -1716,6 +1783,7 @@ def run_status(arguments):
         same = get_tree_key(state) == state["tree_key"]
         print(f"code since init: {'unchanged' if same else 'changed'}")
     print(f"steps done: {', '.join(state['steps']) or 'none'}")
+    print(format_auto(read_auto(state)))
     print_triage_record(review)
     print(f"findings: {summarize_findings(review)}")
     print_session_plan(state, review)
@@ -1810,8 +1878,156 @@ def run_mark(arguments):
         require_group_judged(work, int(group_step.group(1)))
     if arguments.step not in state["steps"]:
         state["steps"].append(arguments.step)
+    context = read_session_context_tokens() if group_step else None
+    if context is not None:
+        state.setdefault("context_at_mark", {})[arguments.step] = context
     save_state(work, state)
     print(f"steps done: {', '.join(state['steps'])}")
+    if context is not None:
+        print(f"context at {arguments.step}: ~{format_tokens(context)} tokens")
+
+
+def read_auto(state):
+    return state.get("auto") or {"on": False}
+
+
+def format_auto(auto):
+    if not auto.get("on"):
+        return "automatic sessions: off"
+    return f"automatic sessions: on, {auto['sessions']} of {auto['max']} in a row"
+
+
+def run_auto(arguments):
+    work = find_work(arguments)
+    state = load_state(work)
+    if arguments.action == "on":
+        if arguments.max < 1:
+            raise ReviewError(f"--max must be at least 1, not {arguments.max}")
+        state["auto"] = {"on": True, "max": arguments.max, "sessions": 0, "steps_at_handoff": len(state["steps"])}
+        save_state(work, state)
+    elif arguments.action == "off":
+        state["auto"] = {**read_auto(state), "on": False}
+        save_state(work, state)
+    print(format_auto(read_auto(state)))
+
+
+SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
+
+
+def get_handoff_path(session_id):
+    """Returns the handoff marker of a Claude Code session; raises ReviewError for an id that is no file name."""
+    if not SESSION_ID_PATTERN.match(session_id or ""):
+        raise ReviewError(f"not a Claude Code session id: {session_id!r}")
+    return get_cache_folder() / "handoff" / f"{session_id}.json"
+
+
+def get_handoff_refusal(state):
+    """Returns why the review may not go on in an automatic session, or None when it may."""
+    auto = read_auto(state)
+    if not auto.get("on"):
+        return "automatic sessions are off"
+    if "report" in state["steps"]:
+        return "the review is finished"
+    if len(state["steps"]) <= auto["steps_at_handoff"]:
+        return "no step marked since the last automatic session started; auto mode stops without progress"
+    if auto["sessions"] >= auto["max"]:
+        return f"{auto['max']} automatic sessions in a row; run auto on to go on"
+    return None
+
+
+def run_handoff(arguments):
+    if arguments.action == "take":
+        take_handoff(arguments)
+        return
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session_id:
+        raise ReviewError("handoff runs only inside a Claude Code session (no CLAUDE_CODE_SESSION_ID)")
+    work = find_work(arguments)
+    refusal = get_handoff_refusal(load_state(work))
+    if refusal:
+        raise ReviewError(f"no handoff: {refusal}")
+    marker = {"work": str(work), "created": datetime.datetime.now().isoformat(timespec="seconds"), "stop": None}
+    path = get_handoff_path(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json_file(path, marker)
+    print("handoff: set; when this turn ends, the plugin clears the context and runs /hey-review-my-code continue")
+
+
+def take_handoff(arguments):
+    """Prints the plugin's verdict on this session's handoff marker: none, go, held or dropped.
+
+    `go` counts the automatic session and removes the marker; `held` keeps it for a later turn end; `dropped`
+    removes it and leaves the session waiting for the user.
+    """
+    if not arguments.session or not arguments.reason:
+        raise ReviewError("handoff take needs --session and --reason")
+    path = get_handoff_path(arguments.session)
+    if not path.is_file():
+        print("handoff: none")
+        return
+    try:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        marker = {}
+
+    def drop(reason):
+        path.unlink(missing_ok=True)
+        print(f"handoff: dropped ({reason})")
+
+    if arguments.reason != "answer":
+        drop(f"the turn ended: {arguments.reason}")
+        return
+    if arguments.empty_answer:
+        drop("the turn ended without an answer")
+        return
+    stop = marker.get("stop")
+    if not isinstance(stop, dict):
+        drop("no Stop hook record for the turn")
+        return
+    if stop.get("background"):
+        write_json_file(path, {**marker, "stop": None})
+        print(f"handoff: held ({stop['background']} background run(s) still going)")
+        return
+    work = Path(marker.get("work") or "")
+    if not (work / "state.json").is_file():
+        drop(f"no review work folder {work}")
+        return
+    with lock_state(work):
+        state = load_state(work)
+        refusal = get_handoff_refusal(state)
+        if refusal is None:
+            auto = read_auto(state)
+            state["auto"] = {**auto, "sessions": auto["sessions"] + 1, "steps_at_handoff": len(state["steps"])}
+            save_state(work, state)
+    if refusal:
+        drop(refusal)
+        return
+    path.unlink(missing_ok=True)
+    print("handoff: go")
+
+
+# Background task states that no longer run; any other state, known or not, holds the handoff.
+FINISHED_TASK_STATES = {"completed", "failed", "killed", "stopped"}
+
+
+def run_hook(arguments):
+    """Stop hook: records in this session's handoff marker how many background runs are still going.
+
+    Silent and successful in every case, so a session without a marker or with a bad input is never disturbed.
+    """
+    with contextlib.suppress(OSError, ValueError, UnicodeDecodeError, TypeError, AttributeError, ReviewError):
+        hook_input = json.load(sys.stdin)
+        session_id = hook_input.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            return
+        path = get_handoff_path(session_id)
+        if not path.is_file():
+            return
+        marker = json.loads(path.read_text(encoding="utf-8"))
+        tasks = hook_input.get("background_tasks") or []
+        running = sum(1 for task in tasks if task.get("status") not in FINISHED_TASK_STATES)
+        stop = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "background": running}
+        write_json_file(path, {**marker, "stop": stop})
 
 
 def verify_log_is_current(state, log_path):
@@ -5231,6 +5447,22 @@ def build_parser():
     mark = commands.add_parser("mark", help="record a finished step")
     mark.add_argument("step")
     mark.set_defaults(handler=run_mark, changes_state=True)
+
+    auto = commands.add_parser("auto", help="show or switch automatic sessions for this review")
+    auto.add_argument("action", nargs="?", choices=["on", "off", "show"], default="show")
+    auto.add_argument("--max", type=int, default=AUTO_SESSIONS_MAX, help="on: automatic sessions in a row")
+    auto.set_defaults(handler=run_auto, changes_state=True)
+
+    handoff = commands.add_parser("handoff", help="let the plugin start the next session when this turn ends")
+    handoff.add_argument("action", nargs="?", choices=["set", "take"], default="set")
+    handoff.add_argument("--session", help="take: the Claude Code session id")
+    handoff.add_argument("--reason", help="take: why the turn ended (answer, aborted, refusal, error)")
+    handoff.add_argument("--empty-answer", action="store_true", help="take: the turn ended without answer text")
+    handoff.set_defaults(handler=run_handoff)
+
+    hook = commands.add_parser("hook", help="Claude Code hook: record running background work for a handoff")
+    hook.add_argument("event", choices=["stop"])
+    hook.set_defaults(handler=run_hook)
 
     check = commands.add_parser("check", help="record or list check results for the current code")
     check.add_argument("action", choices=["record", "list"])
