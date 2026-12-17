@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Print the parts of a task folder that a step needs.
 
-Commands: resume, section, status, state, list, switch, split, minutes, check, hook. Tasks live in the main
+Commands: resume, section, status, state, list, switch, split, minutes, check, handoff, hook. Tasks live in the main
 worktree's .claude/tasks, which every worktree of the repository shares. The task folder is the first that exists of:
 the --task slug, the slug this Claude Code process was pinned to by `switch` or `resume`, the folder named after
 the branch, then the slug named in .claude/tasks/ACTIVE.
 """
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -54,6 +55,12 @@ PROC_START_FIELD = 22
 PICK_TASKS = 4
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash", "Agent", "Task")
 DESKTOP_ENTRYPOINT = "claude-desktop"
+SESSIONS_LINE = re.compile(r"^Sessions:\s*(auto|manual)\b(?:.*\bmax\s+(\d+))?")
+AUTO_SESSIONS_MAX = 20
+SESSIONS_FILE = "sessions.json"
+SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
+# Background task states that no longer run; any other state, known or not, holds the handoff.
+FINISHED_TASK_STATES = {"completed", "failed", "killed", "stopped"}
 
 
 def run_git(directory, *args, strip=True):
@@ -267,10 +274,15 @@ def write_pin(tasks, pin):
     pin = {**pin, "start": start}
     folder = tasks / PINS
     folder.mkdir(parents=True, exist_ok=True)
-    partial = folder / f"{pid}.json.tmp"
-    partial.write_text(json.dumps(pin) + "\n", encoding="utf-8")
-    os.replace(partial, folder / f"{pid}.json")
+    write_json_file(folder / f"{pid}.json", pin)
     return pin
+
+
+def write_json_file(path, data):
+    """Write `data` as JSON through a renamed temporary file, so a reader never sees half a file."""
+    partial = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    partial.write_text(json.dumps(data) + "\n", encoding="utf-8")
+    os.replace(partial, path)
 
 
 def take_task(tasks, slug, pid, session_id, checkout, transcript):
@@ -570,8 +582,7 @@ def build_resume(folder, holders, directory, with_status, in_desktop_app=False):
         if entries:
             out.append("! Inbox not empty: place each item before the next step (SKILL.md § Inbox).")
 
-    log = [line for line in read_lines(folder / "LOG.md")
-           if line.strip() and not line.startswith("#") and not is_comment(line)]
+    log = read_log_entries(folder)
     out += ["", f"# LOG.md, last {LOG_LINES}", *log[-LOG_LINES:]]
 
     out += ["", "# Notes"]
@@ -588,6 +599,11 @@ def build_resume(folder, holders, directory, with_status, in_desktop_app=False):
                 out.append(f"    {start + 1:>5}  {format_size(measure(notes[start:end])):>6}  {title}")
     out += ["", "Read more with: taskview.py section <file> <heading text>"]
     return out
+
+
+def read_log_entries(folder):
+    return [line for line in read_lines(folder / "LOG.md")
+            if line.strip() and not line.startswith("#") and not is_comment(line)]
 
 
 def build_outline(lines):
@@ -709,17 +725,22 @@ def are_all_phases_closed(folder):
     return bool(phases) and find_current_phase(phases) is None
 
 
+def read_task_state(folder):
+    if are_all_phases_closed(folder):
+        return "all-done"
+    return read_saved_state(folder / "STATUS.md")
+
+
+def is_status_stale(folder, directory, transcript):
+    status_path = folder / "STATUS.md"
+    return not status_path.is_file() or status_path.stat().st_mtime < find_newest_change(folder, directory, transcript)
+
+
 def build_state(folder, directory, transcript=None):
     if folder is None:
         return ["state: none", "stale: no"]
-    status_path = folder / "STATUS.md"
-    if are_all_phases_closed(folder):
-        state = "all-done"
-    else:
-        state = read_saved_state(status_path)
-    newest_change = find_newest_change(folder, directory, transcript)
-    stale = not status_path.is_file() or status_path.stat().st_mtime < newest_change
-    return [f"state: {state}", f"stale: {'yes' if stale else 'no'}"]
+    stale = is_status_stale(folder, directory, transcript)
+    return [f"state: {read_task_state(folder)}", f"stale: {'yes' if stale else 'no'}"]
 
 
 def read_exact_lines(path):
@@ -1141,6 +1162,142 @@ def build_check_list(folder, root, name):
     return out
 
 
+def read_automatic_sessions_max(folder):
+    """Return how many automatic sessions may follow each other when the PLAN.md header says `Sessions: auto`
+    (`max <n>` on the line sets it), or None when sessions start only by hand."""
+    header, _ = split_plan(read_lines(folder / "PLAN.md"))
+    for line in header:
+        match = SESSIONS_LINE.match(line)
+        if match:
+            if match.group(1) != "auto":
+                return None
+            return int(match.group(2)) if match.group(2) else AUTO_SESSIONS_MAX
+    return None
+
+
+def read_session_row(folder):
+    """Return the automatic sessions in a row and the LOG.md entry count when the last one started."""
+    try:
+        row = json.loads((folder / SESSIONS_FILE).read_text(encoding="utf-8"))
+        return {"sessions": int(row["sessions"]), "log_entries": int(row["log_entries"])}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {"sessions": 0, "log_entries": 0}
+
+
+def end_session_row(folder):
+    """A refused or dropped handoff leaves the session to the user, so the next automatic session starts a new row."""
+    row = read_session_row(folder)
+    if row["sessions"]:
+        write_json_file(folder / SESSIONS_FILE, {**row, "sessions": 0})
+
+
+def get_handoff_refusal(folder, directory, transcript):
+    """Return why the task may not go on in an automatic session, or None when it may."""
+    limit = read_automatic_sessions_max(folder)
+    if limit is None:
+        return "automatic sessions are off: the PLAN.md header has no `Sessions: auto`"
+    state = read_task_state(folder)
+    if state == "all-done":
+        return "all phases are closed"
+    if state == "awaiting-approval":
+        return "the task waits for the user's approval"
+    if is_status_stale(folder, directory, transcript):
+        return "the task files are behind the work; save first"
+    row = read_session_row(folder)
+    if len(read_log_entries(folder)) <= row["log_entries"]:
+        return "no LOG.md line since the last automatic session started; auto mode stops without progress"
+    if row["sessions"] >= limit:
+        return f"{limit} automatic sessions in a row; the next row starts when the user continues the task"
+    return None
+
+
+def get_cache_folder():
+    return Path.home() / ".cache" / "hey-lets-work"
+
+
+def get_handoff_path(session_id):
+    """Return the handoff marker of a Claude Code session; exit for an id that is no file name."""
+    if not SESSION_ID_PATTERN.match(session_id or ""):
+        sys.exit(f"not a Claude Code session id: {session_id!r}")
+    return get_cache_folder() / "handoff" / f"{session_id}.json"
+
+
+def build_handoff(directory, requested):
+    """Leave a marker that tells the plugin to clear the context and continue the task when this turn ends."""
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session_id:
+        sys.exit("handoff runs only inside a Claude Code session (no CLAUDE_CODE_SESSION_ID)")
+    folder = resolve_or_exit(directory, requested).folder
+    refusal = get_handoff_refusal(folder, directory, find_transcript(session_id, get_claude_dir()))
+    if refusal:
+        end_session_row(folder)
+        sys.exit(f"no handoff: {refusal}")
+    path = get_handoff_path(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json_file(path, {"task": str(folder), "created": format_utc(get_utc_now()), "stop": None})
+    return ["handoff: set; when this turn ends, the plugin clears the context and runs /hey-lets-work continue"]
+
+
+def take_handoff(session_id, reason, is_answer_empty):
+    """Return the plugin's verdict on a session's handoff marker: none, go, held or dropped.
+
+    `go` counts the automatic session and removes the marker; `held` keeps it for a later turn end; `dropped`
+    removes it and leaves the session waiting for the user.
+    """
+    path = get_handoff_path(session_id)
+    if not path.is_file():
+        return ["handoff: none"]
+    try:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        marker = {}
+    folder = Path(marker.get("task") or "") if isinstance(marker, dict) else Path()
+    has_task = (folder / "PLAN.md").is_file()
+
+    def drop(why):
+        path.unlink(missing_ok=True)
+        if has_task:
+            end_session_row(folder)
+        return [f"handoff: dropped ({why})"]
+
+    if reason != "answer":
+        return drop(f"the turn ended: {reason}")
+    if is_answer_empty:
+        return drop("the turn ended without an answer")
+    stop = marker.get("stop") if isinstance(marker, dict) else None
+    if not isinstance(stop, dict):
+        return drop("no Stop hook record for the turn")
+    if stop.get("background"):
+        write_json_file(path, {**marker, "stop": None})
+        return [f"handoff: held ({stop['background']} background run(s) still going)"]
+    if not has_task:
+        return drop(f"no task folder {folder}")
+    refusal = get_handoff_refusal(folder, folder, find_transcript(session_id, get_claude_dir()))
+    if refusal:
+        return drop(refusal)
+    row = read_session_row(folder)
+    write_json_file(folder / SESSIONS_FILE,
+                    {"sessions": row["sessions"] + 1, "log_entries": len(read_log_entries(folder))})
+    path.unlink(missing_ok=True)
+    return ["handoff: go"]
+
+
+def record_handoff_stop(hook_input):
+    """Record in this session's handoff marker how many background runs still go at the turn end; silent on any
+    bad input, so a session without a marker is never disturbed."""
+    with contextlib.suppress(OSError, ValueError, UnicodeDecodeError, TypeError, AttributeError):
+        session_id = hook_input.get("session_id")
+        if not isinstance(session_id, str) or not SESSION_ID_PATTERN.match(session_id):
+            return
+        path = get_handoff_path(session_id)
+        if not path.is_file():
+            return
+        marker = json.loads(path.read_text(encoding="utf-8"))
+        tasks = hook_input.get("background_tasks") or []
+        running = sum(1 for task in tasks if task.get("status") not in FINISHED_TASK_STATES)
+        write_json_file(path, {**marker, "stop": {"time": format_utc(get_utc_now()), "background": running}})
+
+
 def build_switch(directory, slug):
     pid = get_session_pid()
     if pid is None:
@@ -1265,7 +1422,9 @@ def build_prompt_hook(hook_input):
 
 
 def build_stop_hook(hook_input):
-    """Mark this session's pin idle: its turn ended and it waits for a prompt, so it holds the task for no one."""
+    """Mark this session's pin idle: its turn ended and it waits for a prompt, so it holds the task for no one.
+    Record the background runs still going in the session's handoff marker."""
+    record_handoff_stop(hook_input)
     tasks, own_pin = read_own_pin(hook_input)
     if own_pin is not None:
         write_pin(tasks, {**own_pin, "busy": False, "turn_end": format_utc(get_utc_now())})
@@ -1320,6 +1479,12 @@ def main(argv=None):
     check_record.add_argument("paths", nargs="+", help="scope: files and folders whose change can alter the result")
     check_list = check_commands.add_parser("list", parents=[common], help="newest run per check and the files changed since")
     check_list.add_argument("name", nargs="?", help="only this check")
+    handoff = commands.add_parser("handoff", parents=[common],
+                                  help="let the plugin start the next session when this turn ends")
+    handoff.add_argument("action", nargs="?", choices=("set", "take"), default="set")
+    handoff.add_argument("--session", help="take: the Claude Code session id")
+    handoff.add_argument("--reason", help="take: why the turn ended (answer, aborted, refusal, error)")
+    handoff.add_argument("--empty-answer", action="store_true", help="take: the turn ended without answer text")
     args = parser.parse_args(argv)
     if args.command == "hook":
         hook_input = read_hook_input(sys.stdin)
@@ -1360,6 +1525,13 @@ def main(argv=None):
             out = record_check(folder, root, args.name, args.result, scope)
         else:
             out = build_check_list(folder, root, args.name)
+    elif args.command == "handoff":
+        if args.action == "set":
+            out = build_handoff(directory, args.task)
+        elif not args.session or not args.reason:
+            parser.error("handoff take needs --session and --reason")
+        else:
+            out = take_handoff(args.session, args.reason, args.empty_answer)
     else:
         if not args.outline and not args.text:
             parser.error("section needs heading text or --outline")

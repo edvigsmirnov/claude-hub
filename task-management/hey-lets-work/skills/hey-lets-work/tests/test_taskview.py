@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -122,6 +123,8 @@ class TaskFolderTest(unittest.TestCase):
         self.addCleanup(environment.stop)
         for name in ("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"):
             os.environ.pop(name, None)
+        self.home = self.root / "home"
+        os.environ["HOME"] = str(self.home)
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -700,6 +703,207 @@ class HookTest(SessionTaskTest):
             code, out, _ = run_main("hook", "session-start")
         self.assertEqual(code, 0)
         self.assertTrue(json.loads(out)["hookSpecificOutput"]["additionalContext"].startswith("Active task `feature-x`."))
+
+
+AUTO_PLAN = PLAN.replace("Push: no\n", "Push: no\nSessions: auto\n")
+MAX_ONE_REFUSAL = "no handoff: 1 automatic sessions in a row; the next row starts when the user continues the task"
+
+
+class HandoffTest(TaskFolderTest):
+    """Task `sample` with `Sessions: auto`, saved, in the Claude Code session `session-1`."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.home / ".claude")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "session-1"
+        self.folder = write_task(self.tasks, "sample", plan=AUTO_PLAN, status="# Status\n\nState: halted\n")
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        self.save()
+
+    def save(self, status=None):
+        """Make STATUS.md newer than every other task file, as a save does, optionally with new content."""
+        if status is not None:
+            (self.folder / "STATUS.md").write_text(status, encoding="utf-8")
+        now = time.time()
+        for path in self.folder.rglob("*"):
+            os.utime(path, (now - 60, now - 60))
+        os.utime(self.folder / "STATUS.md", (now, now))
+
+    def add_log_entry(self):
+        with (self.folder / "LOG.md").open("a", encoding="utf-8") as log:
+            log.write("2026-12-18 | 3.2 | 5 min | step | pass | uncommitted\n")
+        self.save()
+
+    def set_plan(self, plan):
+        (self.folder / "PLAN.md").write_text(plan, encoding="utf-8")
+        self.save()
+
+    def handoff(self):
+        """Run `handoff`; return its exit code, or its message when it exits with one, and its output."""
+        code, out, err = run_main("handoff", "--dir", str(self.root))
+        self.assertEqual(err, "")
+        return code, out
+
+    def stop(self, *statuses):
+        hook_input = {"session_id": "session-1", "cwd": str(self.root),
+                      "background_tasks": [{"id": f"b{n}", "status": status} for n, status in enumerate(statuses)]}
+        with unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(hook_input))):
+            code, out, err = run_main("hook", "stop")
+        self.assertEqual((code, out, err), (0, "", ""))
+
+    def take(self, reason="answer", *extra):
+        code, out, err = run_main("handoff", "take", "--session", "session-1", "--reason", reason, *extra)
+        self.assertEqual((code, err), (0, ""))
+        return out
+
+    def hand_over(self):
+        """One automatic session change: handoff, a Stop hook without background runs, and the plugin's take."""
+        self.assertEqual(self.handoff()[0], 0)
+        self.stop()
+        self.assertEqual(self.take(), "handoff: go\n")
+
+    def test_handoff_refuses_outside_a_claude_code_session(self):
+        del os.environ["CLAUDE_CODE_SESSION_ID"]
+        self.assertEqual(self.handoff(),
+                         ("handoff runs only inside a Claude Code session (no CLAUDE_CODE_SESSION_ID)", ""))
+
+    def test_handoff_refuses_and_leaves_no_marker(self):
+        cases = {
+            "manual": (lambda: self.set_plan(AUTO_PLAN.replace("Sessions: auto", "Sessions: manual")),
+                       "automatic sessions are off: the PLAN.md header has no `Sessions: auto`"),
+            "no header line": (lambda: self.set_plan(PLAN),
+                               "automatic sessions are off: the PLAN.md header has no `Sessions: auto`"),
+            "all done": (lambda: self.set_plan(AUTO_PLAN.replace("[ ]", "[x]")), "all phases are closed"),
+            "awaiting approval": (lambda: self.save("# Status\n\nState: awaiting-approval\n"),
+                                  "the task waits for the user's approval"),
+            "unsaved": (lambda: os.utime(self.folder / "PLAN.md", (time.time() + 60,) * 2),
+                        "the task files are behind the work; save first"),
+        }
+        for name, (arrange, reason) in cases.items():
+            with self.subTest(name):
+                self.set_plan(AUTO_PLAN)
+                self.save("# Status\n\nState: halted\n")
+                arrange()
+                self.assertEqual(self.handoff(), (f"no handoff: {reason}", ""))
+                self.assertEqual(self.take(), "handoff: none\n")
+
+    def test_handoff_goes_after_a_stop_hook_without_background_runs(self):
+        self.assertEqual(self.handoff(), (0, "handoff: set; when this turn ends, the plugin clears the context and"
+                                             " runs /hey-lets-work continue\n"))
+        self.stop("completed", "failed", "killed", "stopped")
+        self.assertEqual(self.take(), "handoff: go\n")
+        self.assertEqual(self.take(), "handoff: none\n")
+
+    def test_handoff_needs_a_log_entry_after_an_automatic_session_started(self):
+        self.hand_over()
+        self.save()
+        self.assertEqual(self.handoff(), ("no handoff: no LOG.md line since the last automatic session started;"
+                                          " auto mode stops without progress", ""))
+        self.add_log_entry()
+        self.assertEqual(self.handoff()[0], 0)
+
+    def test_handoff_refuses_after_max_automatic_sessions_in_a_row(self):
+        self.set_plan(AUTO_PLAN.replace("Sessions: auto", "Sessions: auto, max 1"))
+        self.hand_over()
+        self.add_log_entry()
+        self.assertEqual(self.handoff(), (MAX_ONE_REFUSAL, ""))
+
+    def test_handoff_after_a_refusal_starts_a_new_row(self):
+        self.set_plan(AUTO_PLAN.replace("Sessions: auto", "Sessions: auto, max 1"))
+        self.hand_over()
+        self.add_log_entry()
+        self.assertEqual(self.handoff()[0], MAX_ONE_REFUSAL)
+        self.assertEqual(self.handoff()[0], 0)
+
+    def test_handoff_after_a_dropped_handoff_starts_a_new_row(self):
+        self.set_plan(AUTO_PLAN.replace("Sessions: auto", "Sessions: auto, max 1"))
+        self.hand_over()
+        self.add_log_entry()
+        self.set_plan(AUTO_PLAN.replace("Sessions: auto", "Sessions: auto, max 2"))
+        self.assertEqual(self.handoff()[0], 0)
+        self.stop()
+        self.assertEqual(self.take("aborted"), "handoff: dropped (the turn ended: aborted)\n")
+        self.set_plan(AUTO_PLAN.replace("Sessions: auto", "Sessions: auto, max 1"))
+        self.assertEqual(self.handoff()[0], 0)
+
+    def test_handoff_holds_while_a_background_run_goes_and_keeps_the_marker(self):
+        self.handoff()
+        self.stop("completed", "running")
+        self.assertEqual(self.take(), "handoff: held (1 background run(s) still going)\n")
+        self.assertEqual(self.take(), "handoff: dropped (no Stop hook record for the turn)\n")
+
+    def test_held_handoff_goes_after_the_next_stop_without_background_runs(self):
+        self.handoff()
+        self.stop("pending")
+        self.take()
+        self.stop("completed")
+        self.assertEqual(self.take(), "handoff: go\n")
+
+    def test_handoff_take_drops_the_marker_when_the_turn_gave_no_answer(self):
+        cases = {
+            "aborted": (("aborted",), "handoff: dropped (the turn ended: aborted)\n"),
+            "error": (("error",), "handoff: dropped (the turn ended: error)\n"),
+            "empty answer": (("answer", "--empty-answer"), "handoff: dropped (the turn ended without an answer)\n"),
+        }
+        for name, (arguments, expected) in cases.items():
+            with self.subTest(name):
+                self.handoff()
+                self.stop()
+                self.assertEqual(self.take(*arguments), expected)
+                self.assertEqual(self.take(), "handoff: none\n")
+
+    def test_handoff_take_drops_the_marker_without_a_stop_hook_record(self):
+        self.handoff()
+        self.assertEqual(self.take(), "handoff: dropped (no Stop hook record for the turn)\n")
+        self.assertEqual(self.take(), "handoff: none\n")
+
+    def test_handoff_take_drops_the_marker_when_sessions_turned_manual_after_handoff(self):
+        self.handoff()
+        self.stop()
+        self.set_plan(AUTO_PLAN.replace("Sessions: auto", "Sessions: manual"))
+        self.assertEqual(self.take(), "handoff: dropped (automatic sessions are off: the PLAN.md header has no"
+                                      " `Sessions: auto`)\n")
+
+    def test_handoff_take_drops_the_marker_when_the_task_folder_is_gone(self):
+        self.handoff()
+        self.stop()
+        shutil.rmtree(self.folder)
+        self.assertEqual(self.take(), f"handoff: dropped (no task folder {self.folder})\n")
+
+    def test_handoff_take_needs_session_and_reason(self):
+        for arguments in (("--session", "session-1"), ("--reason", "answer")):
+            with self.subTest(arguments):
+                code, _, err = run_main("handoff", "take", *arguments)
+                self.assertEqual(code, 2)
+                self.assertIn("handoff take needs --session and --reason", err)
+
+    def test_stop_hook_without_marker_or_with_bad_input_writes_nothing(self):
+        handoff_folder = self.home / ".cache" / "hey-lets-work" / "handoff"
+        for text in ('{"session_id": "session-1", "background_tasks": []}', '{"session_id": "../x"}', "not json"):
+            with self.subTest(text):
+                with unittest.mock.patch.object(sys, "stdin", io.StringIO(text)):
+                    self.assertEqual(run_main("hook", "stop"), (0, "", ""))
+                self.assertFalse(handoff_folder.exists(), f"hook created {handoff_folder}")
+
+
+class SessionsHeaderTest(TaskFolderTest):
+    def test_sessions_header_sets_the_automatic_session_limit(self):
+        cases = {
+            "Sessions: auto\n": 20,
+            "Sessions: auto, max 3 in a row\n": 3,
+            "Sessions: manual\n": None,
+            "": None,
+        }
+        for line, expected in cases.items():
+            with self.subTest(line):
+                folder = self.tasks / "sample"
+                shutil.rmtree(folder, ignore_errors=True)
+                write_task(self.tasks, "sample", plan=PLAN.replace("Push: no\n", "Push: no\n" + line))
+                self.assertEqual(taskview.read_automatic_sessions_max(folder), expected)
+
+    def test_sessions_line_below_the_header_does_not_count(self):
+        folder = write_task(self.tasks, "sample", plan=PLAN.replace("Goal text.\n", "Goal text.\nSessions: auto\n"))
+        self.assertIsNone(taskview.read_automatic_sessions_max(folder))
 
 
 class PhaseTest(unittest.TestCase):

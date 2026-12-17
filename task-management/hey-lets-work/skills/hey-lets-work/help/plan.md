@@ -6,6 +6,7 @@ Approach: standard
 Autonomy: research, design: run-to-done; build: halt-per-step
 Commit: at step end; Push: yes
 Sync: at step end
+Sessions: auto
 ```
 
 ## Lines
@@ -18,6 +19,8 @@ Sync: at step end
   waits for "commit". Push: yes or no.
 - Sync: `at step end` saves the task after each step, `on request`
   waits for `/hey-lets-work-save`.
+- Sessions: `auto` starts the next session by itself when one fills its
+  context; `manual` (default) waits for you. `auto, max 5` caps a row.
 
 ## Decide by
 The plan's Decide by section lists criteria Claude applies instead of

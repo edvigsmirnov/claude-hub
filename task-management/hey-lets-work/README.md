@@ -48,7 +48,17 @@ Once per repository, add `.claude/tasks/` to its `.gitignore` or `.git/info/excl
 requests such as "save progress", "where were we" or "add to plan: ..." work too; `/hey-lets-work help phrases`
 lists them.
 
+Automatic sessions are off by default. With `Sessions: auto` in the plan header (or the start question's answer),
+a session that fills its context while the plan's autonomy goes on saves and runs `taskview.py handoff`; when the
+turn ends, the plugin clears the context and runs `/hey-lets-work continue`, in the terminal and in the desktop
+app. It stops and waits for you on a question, warning, plan change or manual check, an approval the plan waits
+for, an interrupted or failed turn, a session that added no `LOG.md` line, and after 20 sessions in a row
+(`Sessions: auto, max <n>`). It waits for the session's background runs to end before it clears. Handoff markers
+live in `~/.cache/hey-lets-work/handoff/`.
+
 ## Install notes
 
 `/hey-lets-work-fresh-session` is a mod command and needs a Claude Code version with mods; without them, or when
 managed settings block skills-directory plugins, use `/hey-lets-work-save`, `/clear` and `/hey-lets-work-pickup`.
+Automatic sessions need the plugin's mod too; without it a handoff marker is never taken and the session waits as
+with `Sessions: manual`.

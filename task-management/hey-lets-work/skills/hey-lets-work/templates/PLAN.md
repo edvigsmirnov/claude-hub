@@ -5,6 +5,7 @@ Approach: <standard | per-phase | per-step | custom: <kinds in order>>, optional
 Autonomy: <per phase kind, e.g. "research, design: run-to-done; build: halt-per-step">
 Commit: <at step end | on request>; Push: <yes | no>
 Sync: <at step end | on request>
+Sessions: <manual | auto>, optionally "auto, max <n>" (automatic sessions in a row, default 20)
 Worktree: <absolute path> on `<branch>`; only when the task has its own worktree
 
 ## Goal

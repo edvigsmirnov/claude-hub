@@ -42,6 +42,7 @@ every linked worktree of the repository reads and writes the same store, whateve
 | `NOTES.md` | task-wide findings, measurements with their command, rejected options | read by section; at most 60 KB |
 | `notes/<id>.md` | one file per step (`notes/4.13.md`) and per phase (`notes/4.md`): step findings and research, step-level decisions, plan text of a closed phase | read by section; at most 60 KB a file |
 | `checks.jsonl` | one line per run of a slow check: time, result, commit, scope and a content key per scope file | written and read only through `taskview.py check` |
+| `sessions.json` | automatic sessions in a row and the `LOG.md` entry count when the last one started | written and read only through `taskview.py handoff` |
 
 Beside the task folders, `.claude/tasks/.pins/<pid>.json` pins a running Claude Code process to its task: the task,
 the checkout it works in, the tab title the hook set and whether the session runs a turn. A session is pinned when it
@@ -53,7 +54,7 @@ another took its task, the prompt hook adds a `Taken over:` line: name it in one
 `taskview.py resume --status` before editing. A pin whose process has ended is deleted by the next read. Never edit
 pins by hand.
 
-Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `Worktree:`, `State:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
+Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `Worktree:`, `State:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`, `Sessions:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
 
 **Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repository (or with `--dir`); it resolves the task folder like the hook (§ Slug), or takes it from `--task <slug>`.
 
@@ -67,6 +68,7 @@ Templates: `templates/`, with `STEP.md` for a step notes file. Template headings
 - `split <map.json> [--source <file>] [--write]`: moves line ranges of `NOTES.md` (or the source) into `notes/<id>.md` files, losing no line; the original stays in `scratch/`.
 - `minutes`: Claude's working time in this session since the last `LOG.md` change, read from the session transcript: tool runs count, waits for the user and background runs do not. Prints `? min` when the transcript is not found.
 - `check record "<check>" "<result>" <scope paths>`: appends a run to `checks.jsonl`. `check list [<check>]`: the newest run of each check and either `unchanged` or `changed: <files>` since it; task folders and git-ignored files are never in a scope.
+- `handoff`: with `Sessions: auto`, leaves a marker so that, when this turn ends, the plugin clears the context and runs `/hey-lets-work continue`. Needs `CLAUDE_CODE_SESSION_ID`. It refuses with `no handoff: <reason>` when sessions are manual, all phases are closed, the task waits for approval, the save is stale, no `LOG.md` line was added since the last automatic session started, or the row reached its limit; a refusal ends the row. `handoff take --session <id> --reason <reason> [--empty-answer]` is the plugin's call at the turn end: `none`, `go`, `held (<n> background run(s) still going)` or `dropped (<why>)`, which also ends the row.
 
 Read task files through the helper, not with `cat` or wide `sed` ranges. Before an Edit, Read only the lines it
 changes, with offset and limit from the `section` header.
@@ -141,6 +143,7 @@ A review placed elsewhere is a suffix with its reason: `; review: in <task or ph
 - `Autonomy:` per phase kind, for example `research, design: run-to-done; build: halt-per-step`. Values: `plan-only`, `halt-per-step`, `halt-per-phase`, `run-to-done`. A halt ends the step or phase with its check, report and save. `/hey-lets-work` then starts the next one directly: never ask for a "go".
 - `Commit:` `at step end` (after the check passes, in the repository's format) or `on request`. `Push:` `yes` or `no`.
 - `Sync:` `at step end` (default) or `on request`; sync means § Save.
+- `Sessions:` `manual` (default, also when the line is missing) or `auto`, optionally `auto, max <n>` (automatic sessions in a row, default 20). With `auto`, a session that stops for its context while the autonomy goes on starts the next one by itself (§ New session).
 
 ## Decide by
 
@@ -176,10 +179,15 @@ Run at the end of a step or phase, when a context-size note appears, or before `
 3. Move the step's findings to `notes/<step>.md`, task-wide findings and measurements to `NOTES.md`; tick finished steps and phases in `PLAN.md`; record any decision change with its date. A decision that only one step depends on goes to that step's notes file when the step closes; `PLAN.md § Decisions` keeps goal, scope, approach and decisions later steps rely on. Move the plan text of a finished phase from `PLAN.md` to `notes/<phase>.md`, keeping its one-line entry, so the plan stays under about 30 KB.
 4. When the user's instructions say where learned preferences go at a save, move them there; otherwise leave memory files alone.
 5. Overwrite `STATUS.md` last, so `taskview.py state` reads the save as fresh: updated time, branch and sha, `Worktree:` (the absolute path of the checkout the task edits), phase and step, `State:`, what got done, the one next step with the notes section it needs (`notes/<step>.md § <heading>`), and under "Blocked by" only questions already asked and still unanswered. `State:` is `awaiting-approval` when the report waits for the user's approval (planning gate, research approach), `mid-step` when the step's check has not passed yet, otherwise `halted`. No phase list and no text copied from the plan.
-6. Give the commit message when one is due and `Commit: on request`. Tell the user to run `/hey-lets-work-fresh-session`.
+6. Give the commit message when one is due and `Commit: on request`. When the session stops for its context, end it as § New session says; otherwise propose no new session.
 
 ## New session
 
 `/hey-lets-work-fresh-session` is a command of the `hey-lets-work-plugin` plugin: it saves when the task files are behind the work, clears the context and runs `/hey-lets-work continue` in the fresh session. Without the plugin: `/hey-lets-work-save`, `/clear`, `/hey-lets-work-pickup`. In a session that starts fresh, such as after a restart, `/hey-lets-work-pickup` resumes the task directly.
 
 **Context-size note:** when a note about the context size asks to finish the current step, finish the step and its check, run § Save, and stop. On any other note about the context size, finish the current edit, run its check if it is short, run § Save, and stop.
+
+**Stop for the context:** a session stops for its context after a context-size note, or when the next step would not fit in the context left before the context-guard budget (`CONTEXT_GUARD_FIRST_WARNING`, 350k tokens by default). Start no check or background run that would not end before the stop; it runs in the next session. Only such a stop proposes a new session; a report at a halt of the autonomy does not. After § Save:
+
+- `Sessions: auto`, the autonomy goes on past this point, nothing from this session waits for the user or someone else (a question, an important note or warning, a plan or scope change, a bug found on the way, a manual check), and no check or background run of this session is still going: run `taskview.py handoff` as the session's last command and post one line, `Session done at <position>; the next one starts automatically.`, and nothing else. When `handoff` refuses, post its reason and the line below instead.
+- Otherwise: post what waits for the user, then one line: `Run /hey-lets-work-fresh-session to continue in a fresh context.`
