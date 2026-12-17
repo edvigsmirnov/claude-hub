@@ -18,6 +18,45 @@ export const register: Register = on => {
     void runWhenIdle($, () => clearAndContinue($))
     return { text: 'Clearing the context and continuing the review.' }
   }).catch(() => ({ text: FALLBACK_TEXT }))
+
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e)
+    if (e.agentId === undefined) {
+      void takeHandoff($, e.reason, e.answer === '')
+    }
+    return result
+  })
+}
+
+// `review.py handoff` leaves the marker when automatic sessions go on; `handoff take` decides at the turn end
+// whether to clear and continue now, wait for running background work, or drop the marker.
+async function takeHandoff($: EngineInterface, reason: string, isAnswerEmpty: boolean) {
+  try {
+    const hookEnv = await $.process.hookEnv()
+    const sessionId = await $.session.id()
+    // The same path as review.py get_handoff_path; checked first so a turn without a marker starts no process.
+    const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
+    const marker = `${home}/.cache/hey-review-my-code/handoff/${sessionId}.json`
+    if (home !== undefined && !(await $.fs.exists(marker))) {
+      return
+    }
+    const script = `${hookEnv.CLAUDE_PLUGIN_ROOT}/../hey-review-my-code/review.py`
+    const command = ['python3', '-I', script, 'handoff', 'take', '--session', sessionId, '--reason', reason]
+    if (isAnswerEmpty) {
+      command.push('--empty-answer')
+    }
+    const { exitCode, stdout, stderr } = await $.process.run(command, { env: hookEnv })
+    const verdict = stdout.trim()
+    if (exitCode !== 0) {
+      $.ui.toast(`${COMMAND_NAME}: automatic session failed: ${stderr.trim()}`)
+    } else if (verdict === 'handoff: go') {
+      await runWhenIdle($, () => clearAndContinue($))
+    } else if (verdict !== 'handoff: none') {
+      $.ui.toast(`${COMMAND_NAME}: ${verdict}`)
+    }
+  } catch (error) {
+    $.ui.toast(`${COMMAND_NAME}: automatic session failed: ${String(error)}`)
+  }
 }
 
 async function clearAndContinue($: EngineInterface) {
