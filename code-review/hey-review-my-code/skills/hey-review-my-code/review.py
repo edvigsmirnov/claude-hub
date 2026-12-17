@@ -157,6 +157,10 @@ PASS_AREAS = {"tests"}
 GROUP_STEP = re.compile(r"^group-([0-9]+)$")
 BYTES_PER_TOKEN = 4
 SESSION_READ_TOKENS = 80_000
+# The context-guard plugin's first note comes at this setting, with the same default, so a review session stops
+# where the guard would ask to save.
+CONTEXT_BUDGET_SETTING = "CONTEXT_GUARD_FIRST_WARNING"
+DEFAULT_CONTEXT_BUDGET_TOKENS = 350_000
 MUTATION_KEYS = ("group", "path", "find", "replace", "command", "note")
 # code-maat's default of 5 shared commits finds almost no partners in a history under 200 commits.
 CO_CHANGE_MIN_SHARED = 5
@@ -1540,8 +1544,8 @@ def print_triage_record(review):
             parts.append(f"{name} {shown}")
         print(f"profile: {'; '.join(parts)}")
     areas = review.get("areas")
-    if areas:
-        print(f"areas: {', '.join(areas)}")
+    if isinstance(areas, list) and areas:
+        print(f"areas: {', '.join(map(str, areas))}")
     skipped = review.get("areasSkipped")
     if isinstance(skipped, dict) and skipped:
         print("areas skipped:")
@@ -1646,6 +1650,14 @@ def plan_sessions(groups, file_tokens):
     return planned
 
 
+def read_context_budget():
+    """Returns the context size in tokens a review session stops before; raises ReviewError on a bad setting."""
+    value = os.environ.get(CONTEXT_BUDGET_SETTING, str(DEFAULT_CONTEXT_BUDGET_TOKENS)).strip()
+    if not value.isdigit() or int(value) == 0:
+        raise ReviewError(f"{CONTEXT_BUDGET_SETTING} must be a positive whole number of tokens, not {value!r}")
+    return int(value)
+
+
 def print_session_plan(state, review):
     groups = review.get("groups") if isinstance(review, dict) else None
     if not groups:
@@ -1655,6 +1667,7 @@ def print_session_plan(state, review):
     sessions = planned[-1][3]
     done = [number for number, *_rest in planned if f"group-{number}" in state["steps"]]
     print(f"groups: {len(done)} of {len(planned)} done; sessions planned: {sessions}")
+    print(f"context budget per session: ~{format_tokens(read_context_budget())} tokens ({CONTEXT_BUDGET_SETTING})")
     print(format_coverage(get_coverage(state["files"], review)))
     area_coverage = get_area_coverage(review)
     if area_coverage:

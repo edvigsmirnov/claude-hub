@@ -397,6 +397,32 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("group-3 ~30.0k session 2  ", status)
         self.assertIn(f"next: group-2 part {files[1]['path']} (session 2 of 3)", status)
 
+    def write_one_group_review(self):
+        work, state = self.init_review()
+        self.assertTrue(state["files"], "init listed no files")
+        review = {"groups": [{"name": "app", "files": [state["files"][0]["path"]]}], "areas": ["correctness"]}
+        (work / "review.json").write_text(json.dumps(review))
+
+    def test_status_prints_context_budget_from_guard_setting(self):
+        for setting, expected in ((None, "~350.0k"), ("420000", "~420.0k")):
+            with self.subTest(setting=setting):
+                self.env.pop("CONTEXT_GUARD_FIRST_WARNING", None)
+                if setting is not None:
+                    self.env["CONTEXT_GUARD_FIRST_WARNING"] = setting
+                self.write_one_group_review()
+                status = self.review("status")
+                self.assertIn(f"context budget per session: {expected} tokens (CONTEXT_GUARD_FIRST_WARNING)\n",
+                              status)
+
+    def test_status_rejects_bad_context_budget_setting(self):
+        for value in ("350k", "0"):
+            with self.subTest(value=value):
+                self.env["CONTEXT_GUARD_FIRST_WARNING"] = value
+                self.write_one_group_review()
+                error = self.read_review_error("status")
+                self.assertIn(f"CONTEXT_GUARD_FIRST_WARNING must be a positive whole number of tokens, not '{value}'",
+                              error)
+
     def test_status_gives_oversized_first_group_session_one(self):
         work, state = self.init_review("--whole")
         files = state["files"][:2]
@@ -633,6 +659,12 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertNotIn("task:", status)
         self.assertNotIn("profile:", status)
         self.assertNotIn("areas", status)
+
+    def test_status_prints_areas_list_with_non_text_entry(self):
+        work, _state = self.init_review()
+        (work / "review.json").write_text(json.dumps({"areas": ["task", 3]}))
+        status = self.review("status")
+        self.assertIn("areas: task, 3\n", status)
 
     def test_status_first_line_names_review_state(self):
         self.assertEqual(self.review("status"), "state: none\n")
