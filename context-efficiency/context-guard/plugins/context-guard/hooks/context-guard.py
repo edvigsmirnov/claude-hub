@@ -36,7 +36,7 @@ def read_context_tokens(transcript_path):
 
 
 def main():
-    first_warning = read_token_setting("CONTEXT_GUARD_FIRST_WARNING", 250_000)
+    first_warning = read_token_setting("CONTEXT_GUARD_FIRST_WARNING", 350_000)
     warning_step = read_token_setting("CONTEXT_GUARD_WARNING_STEP", 50_000)
     hook_input = json.load(sys.stdin)
     transcript_path = hook_input.get("transcript_path")
@@ -58,11 +58,14 @@ def main():
         return
     with open(state_path, "w") as state:
         state.write(str(band))
-    note = (f"Context guard: context is about {tokens // 1000}k tokens. Finish the current edit and save "
-            "the work state before the context grows further. If a check, script, server or other run you "
-            "started is still going, first ask the user through AskUserQuestion, once per run, whether it "
-            "finishes in this session or stops now; until the answer, do not stop it, save or clear the "
-            "context, and when it is to finish, save after its result.")
+    if band == 0:
+        request = "Finish the current step, then save the work state and stop."
+    else:
+        request = "Save the work state now: finish only the current edit, then save and stop."
+    note = (f"Context guard: context is about {tokens // 1000}k tokens. {request} If a check, script, server "
+            "or other run you started is still going, first ask the user through AskUserQuestion, once per "
+            "run, whether it finishes in this session or stops now; until the answer, do not stop it, save or "
+            "clear the context, and when it is to finish, save after its result.")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
 
 

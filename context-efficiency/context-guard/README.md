@@ -10,14 +10,17 @@ requires: python3
 ## What it does
 
 After each tool call, a PostToolUse hook reads the context size of the last reply from the session transcript.
-From `CONTEXT_GUARD_FIRST_WARNING` tokens on, it adds a note to Claude's context:
+From `CONTEXT_GUARD_FIRST_WARNING` tokens on, it adds a note to Claude's context. The first note asks Claude to
+finish the current step:
 
-> Context guard: context is about 260k tokens. Finish the current edit and save the work state before the context
-> grows further. If a check, script, server or other run you started is still going, first ask the user through
-> AskUserQuestion, once per run, whether it finishes in this session or stops now; until the answer, do not stop
-> it, save or clear the context, and when it is to finish, save after its result.
-The note comes once per band of `CONTEXT_GUARD_WARNING_STEP` tokens: with the defaults at 250k, 300k, 350k and so
-on. Skills that save state, such as a task tracker, can tell Claude what to do when this note appears.
+> Context guard: context is about 360k tokens. Finish the current step, then save the work state and stop. If a
+> check, script, server or other run you started is still going, first ask the user through AskUserQuestion, once
+> per run, whether it finishes in this session or stops now; until the answer, do not stop it, save or clear the
+> context, and when it is to finish, save after its result.
+
+A note comes again once per band of `CONTEXT_GUARD_WARNING_STEP` tokens, with the defaults at 400k, 450k and so on.
+These later notes ask Claude to save now: "Save the work state now: finish only the current edit, then save and
+stop." Skills that save state, such as a task tracker, can tell Claude what to do when a note appears.
 
 ## How to use
 
@@ -26,5 +29,12 @@ The hook runs on its own once the plugin is installed. Settings are environment 
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CONTEXT_GUARD_FIRST_WARNING` | `250000` | tokens at the first note |
+| `CONTEXT_GUARD_FIRST_WARNING` | `350000` | tokens at the first note |
 | `CONTEXT_GUARD_WARNING_STEP` | `50000` | tokens between later notes |
+
+## Install notes
+
+Claude Code compacts a conversation that has been idle for about an hour once it holds 200k tokens or more. To
+keep idle sessions under the first note uncompacted, set `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` in the same `env`
+key to the value of `CONTEXT_GUARD_FIRST_WARNING` (`350000` with the default). See
+<https://code.claude.com/docs/en/settings-reference#idlecompaction>.

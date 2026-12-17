@@ -42,27 +42,40 @@ class ContextGuardTest(unittest.TestCase):
             return None
         return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
 
-    def test_default_threshold(self):
-        self.assertIsNone(self.get_note(240_000))
-        self.assertEqual(self.get_note(260_000),
-                         "Context guard: context is about 260k tokens. Finish the current edit and save the work "
-                         "state before the context grows further. If a check, script, server or other run you "
-                         "started is still going, first ask the user through AskUserQuestion, once per run, "
-                         "whether it finishes in this session or stops now; until the answer, do not stop it, "
-                         "save or clear the context, and when it is to finish, save after its result.")
+    RUN_QUESTION = ("If a check, script, server or other run you started is still going, first ask the user "
+                    "through AskUserQuestion, once per run, whether it finishes in this session or stops now; "
+                    "until the answer, do not stop it, save or clear the context, and when it is to finish, save "
+                    "after its result.")
+
+    def test_default_threshold_first_note_asks_to_finish_step(self):
+        self.assertIsNone(self.get_note(340_000))
+        self.assertEqual(self.get_note(360_000),
+                         "Context guard: context is about 360k tokens. Finish the current step, then save the work "
+                         "state and stop. " + self.RUN_QUESTION)
+
+    def test_later_note_asks_to_save_now(self):
+        self.assertIsNotNone(self.get_note(360_000, "same"))
+        self.assertEqual(self.get_note(410_000, "same"),
+                         "Context guard: context is about 410k tokens. Save the work state now: finish only the "
+                         "current edit, then save and stop. " + self.RUN_QUESTION)
+
+    def test_first_note_past_first_band_asks_to_save_now(self):
+        self.assertEqual(self.get_note(455_000),
+                         "Context guard: context is about 455k tokens. Save the work state now: finish only the "
+                         "current edit, then save and stop. " + self.RUN_QUESTION)
 
     def test_note_repeats_only_at_next_step(self):
-        self.assertIsNotNone(self.get_note(260_000, "same"))
-        self.assertIsNone(self.get_note(290_000, "same"))
-        self.assertIsNotNone(self.get_note(310_000, "same"))
+        self.assertIsNotNone(self.get_note(360_000, "same"))
+        self.assertIsNone(self.get_note(390_000, "same"))
+        self.assertIsNotNone(self.get_note(410_000, "same"))
 
     def test_note_returns_after_context_drops_below_threshold(self):
-        self.assertIsNotNone(self.get_note(310_000, "compacted"))
+        self.assertIsNotNone(self.get_note(410_000, "compacted"))
         self.assertIsNone(self.get_note(120_000, "compacted"))
-        self.assertIsNotNone(self.get_note(260_000, "compacted"))
+        self.assertIsNotNone(self.get_note(360_000, "compacted"))
 
     def test_threshold_settings(self):
-        self.assertIsNone(self.get_note(260_000, CONTEXT_GUARD_FIRST_WARNING="300000"))
+        self.assertIsNone(self.get_note(360_000, CONTEXT_GUARD_FIRST_WARNING="400000"))
         self.assertIsNotNone(self.get_note(110_000, "low", CONTEXT_GUARD_FIRST_WARNING="100000",
                                            CONTEXT_GUARD_WARNING_STEP="10000"))
         self.assertIsNotNone(self.get_note(120_000, "low", CONTEXT_GUARD_FIRST_WARNING="100000",
@@ -71,7 +84,7 @@ class ContextGuardTest(unittest.TestCase):
     def test_bad_setting_fails_with_message(self):
         for value in ("250k", "0"):
             with self.subTest(value=value):
-                result = self.run_hook(260_000, CONTEXT_GUARD_WARNING_STEP=value)
+                result = self.run_hook(360_000, CONTEXT_GUARD_WARNING_STEP=value)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("must be a positive whole number", result.stderr)
 
