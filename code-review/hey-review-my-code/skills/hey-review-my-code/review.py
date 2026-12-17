@@ -1524,6 +1524,31 @@ def summarize_findings(review):
     return f"{total} ({by_status}; {by_severity})" if total else "0"
 
 
+def print_triage_record(review):
+    """Prints the triage fields a resumed session rebuilds its context from; prints nothing for a missing field."""
+    if not isinstance(review, dict):
+        return
+    task = review.get("task")
+    if task:
+        source = review.get("taskSource")
+        print(f"task: {task}" + (f" (source: {source})" if source else ""))
+    profile = review.get("profile")
+    if isinstance(profile, dict) and profile:
+        parts = []
+        for name, value in profile.items():
+            shown = ", ".join(map(str, value)) if isinstance(value, list) else value
+            parts.append(f"{name} {shown}")
+        print(f"profile: {'; '.join(parts)}")
+    areas = review.get("areas")
+    if areas:
+        print(f"areas: {', '.join(areas)}")
+    skipped = review.get("areasSkipped")
+    if isinstance(skipped, dict) and skipped:
+        print("areas skipped:")
+        for area, reason in skipped.items():
+            print(f"  {area}: {reason}")
+
+
 def list_problem_paths(problems, label, paths):
     if paths:
         problems.append(f"{label} ({len(paths)}):\n  " + "\n  ".join(paths))
@@ -1678,6 +1703,7 @@ def run_status(arguments):
         same = get_tree_key(state) == state["tree_key"]
         print(f"code since init: {'unchanged' if same else 'changed'}")
     print(f"steps done: {', '.join(state['steps']) or 'none'}")
+    print_triage_record(review)
     print(f"findings: {summarize_findings(review)}")
     print_session_plan(state, review)
     patches = list_patch_ids(work)

@@ -611,6 +611,29 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("no recorded checks", self.review("check", "list"))
         self.assertIn("code since init: changed", self.review("status"))
 
+    def test_status_prints_triage_record_for_resume(self):
+        work, _state = self.init_review()
+        review = {
+            "task": "Cache the parsed config.",
+            "taskSource": "ticket APP-7",
+            "profile": {"kinds": ["feature", "fix"], "emergency": False, "stage": "released"},
+            "areas": ["task", "correctness"],
+            "areasSkipped": {"ux": "No user-facing change."},
+        }
+        (work / "review.json").write_text(json.dumps(review))
+        status = self.review("status")
+        self.assertIn("task: Cache the parsed config. (source: ticket APP-7)\n", status)
+        self.assertIn("profile: kinds feature, fix; emergency False; stage released\n", status)
+        self.assertIn("areas: task, correctness\n", status)
+        self.assertIn("areas skipped:\n  ux: No user-facing change.\n", status)
+
+    def test_status_without_triage_record_prints_no_triage_lines(self):
+        self.init_review()
+        status = self.review("status")
+        self.assertNotIn("task:", status)
+        self.assertNotIn("profile:", status)
+        self.assertNotIn("areas", status)
+
     def test_status_first_line_names_review_state(self):
         self.assertEqual(self.review("status"), "state: none\n")
         work, _state = self.init_review()
