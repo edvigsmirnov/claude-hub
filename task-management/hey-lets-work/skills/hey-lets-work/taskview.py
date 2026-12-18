@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
@@ -48,6 +49,14 @@ LOG_LINES = 5
 CHECKS_FILE = "checks.jsonl"
 CHECK_FIELDS = ("time", "check", "result", "head", "scope", "files")
 CHANGED_FILES_SHOWN = 8
+PHASES_FILE = "phases.jsonl"
+PHASE_RECORD_FIELDS = ("event", "phase", "kind", "time", "commit", "tree", "steps")
+PHASE_KIND = re.compile(r"[a-z]+")
+SNAPSHOT_TIMEOUT_SECONDS = 60
+ESTIMATE_TIMEOUT_SECONDS = 120
+ESTIMATE_SESSIONS = re.compile(r"^estimate: reading .*; sessions (\d+) ", re.M)
+BUILD_TAG = re.compile(r"(?:^|\s)(?:follows|research):\s*\S")
+APPROACH_REVIEW = re.compile(r"^Approach:.*?;\s*review:\s*((?:none|in)\b.*)$")
 PINS = ".pins"
 IDLE_AFTER_MINUTES = 15
 PROC = Path("/proc")
@@ -457,6 +466,64 @@ def find_numbering_problems(phases):
     return problems
 
 
+def split_step_texts(body):
+    """Return the phase's own lines and (id, mark, text) per step, each text joined with its continuation lines."""
+    own, steps = [], []
+    for line in body:
+        match = STEP.match(line)
+        mark = (match.group("before") or match.group("after")) if match else None
+        if mark:
+            steps.append([match.group("id"), mark.lower(), line])
+        elif steps:
+            steps[-1][2] += " " + line.strip()
+        else:
+            own.append(line)
+    return own, [tuple(step) for step in steps]
+
+
+def find_build_problems(phases):
+    """Return a warning naming open build phases and their open steps that carry neither follows: nor research:."""
+    untagged = []
+    for phase_id, mark, body in phases:
+        if is_closed(mark) or read_phase_kind(body) != "build":
+            continue
+        own, steps = split_step_texts(body)
+        if not BUILD_TAG.search(" ".join(own)):
+            untagged.append(phase_id)
+        untagged += [step_id for step_id, step_mark, text in steps
+                     if not is_closed(step_mark) and not BUILD_TAG.search(text)]
+    if not untagged:
+        return []
+    shown = ", ".join(untagged[:NUMBERING_IDS_SHOWN])
+    more = f" and {len(untagged) - NUMBERING_IDS_SHOWN} more" if len(untagged) > NUMBERING_IDS_SHOWN else ""
+    return [f"! Build: {shown}{more} name neither follows: nor research:; add the pattern or a research step first"
+            " (SKILL.md § Phases, Pattern or research)."]
+
+
+def find_gate_problems(folder, phases):
+    """Return a warning per closed build phase that recorded its start but no review gate."""
+    if read_review_placement(folder):
+        return []
+    started = {entry["phase"] for entry in read_phase_records(folder) if entry["event"] == "start"}
+    gated = read_checks(folder)
+    return [
+        f"! Gate: phase {phase_id} closed without a review gate; run it and record it with taskview.py gate record."
+        for phase_id, mark, body in phases
+        if mark == "x" and read_phase_kind(body) == "build" and phase_id in started
+        and get_gate_check_name(phase_id) not in gated
+    ]
+
+
+def describe_due_gate(folder, root, phase_id, body):
+    """Return a warning when the current build phase's change since its last gate makes a gate due."""
+    if read_phase_kind(body) != "build" or find_gate_base(folder, phase_id) is None:
+        return []
+    verdict = build_gate(folder, root, phase_id)[0]
+    if not verdict.startswith("gate: due"):
+        return []
+    return [f"! Gate: phase {phase_id} {verdict.removeprefix('gate: ')}; run the review gate at this step end."]
+
+
 def describe_position(phases, current):
     phase_id, _, body = phases[current]
     title = body[0].split("]", 1)[1].strip() if "]" in body[0] else body[0]
@@ -577,7 +644,12 @@ def build_resume(folder, holders, directory, with_status, session_name_line=None
             if later > 0:
                 out.append(f"... {later} more phases")
             out.append(describe_position(phases, current))
+            out += describe_phase_start(folder, phase_id)
         out += find_numbering_problems(phases)
+        out += find_build_problems(phases)
+        out += find_gate_problems(folder, phases)
+        if current is not None:
+            out += describe_due_gate(folder, find_root(directory).resolve(), phase_id, phases[current][2])
 
     if "Inbox" in sections:
         start, end = sections["Inbox"]
@@ -745,7 +817,9 @@ def build_state(folder, directory, transcript=None):
     if folder is None:
         return ["state: none", "stale: no"]
     stale = is_status_stale(folder, directory, transcript)
-    return [f"state: {read_task_state(folder)}", f"stale: {'yes' if stale else 'no'}"]
+    phases = read_phases(folder)
+    return [f"state: {read_task_state(folder)}", f"stale: {'yes' if stale else 'no'}",
+            *find_build_problems(phases), *find_gate_problems(folder, phases)]
 
 
 def read_exact_lines(path):
@@ -1100,7 +1174,8 @@ def hash_scope(root, scope):
     return hashes
 
 
-def record_check(folder, root, name, result, scope):
+def record_check(folder, root, name, result, scope, extra=None):
+    """Append a run to checks.jsonl; extra holds fields beside the standard ones, such as a gate's tree."""
     files = hash_scope(root, scope)
     if not files:
         sys.exit(f"No files under the scope: {' '.join(scope)}")
@@ -1111,6 +1186,7 @@ def record_check(folder, root, name, result, scope):
         "head": run_git(root, "rev-parse", "--short", "HEAD") or "",
         "scope": scope,
         "files": files,
+        **(extra or {}),
     }
     with (folder / CHECKS_FILE).open("a", encoding="utf-8") as ledger:
         ledger.write(json.dumps(entry) + "\n")
@@ -1120,6 +1196,18 @@ def record_check(folder, root, name, result, scope):
 def read_checks(folder):
     """Return the newest recorded run of each check, in the order the checks were first recorded."""
     newest = {}
+    for entry in read_check_runs(folder):
+        newest[entry["check"]] = entry
+    return newest
+
+
+def count_check_runs(folder, name):
+    return sum(1 for entry in read_check_runs(folder) if entry["check"] == name)
+
+
+def read_check_runs(folder):
+    """Return every recorded run in order; exit on a row that is not a complete record."""
+    runs = []
     for number, line in enumerate(read_lines(folder / CHECKS_FILE), start=1):
         if not line.strip():
             continue
@@ -1130,8 +1218,8 @@ def read_checks(folder):
         missing = [field for field in CHECK_FIELDS if field not in entry]
         if missing:
             sys.exit(f"{CHECKS_FILE}:{number} lacks {', '.join(missing)}")
-        newest[entry["check"]] = entry
-    return newest
+        runs.append(entry)
+    return runs
 
 
 def describe_changes(recorded, current):
@@ -1165,6 +1253,224 @@ def build_check_list(folder, root, name):
         head = entry["head"] or "no commit"
         out.append(f"{check}: {entry['result']} at {entry['time']} UTC on {head}, scope {' '.join(entry['scope'])}; {state}")
     return out
+
+
+def write_working_tree(root):
+    """Return the id of a git tree holding the working state, ignored files left out; None outside git.
+
+    It adds the working files to a copy of the index, as hey-review-my-code's `tree-key` does, so both give the same
+    id for one working state, and the real index stays untouched.
+    """
+    index_path = run_git(root, "rev-parse", "--git-path", "index")
+    if index_path is None:
+        return None
+    real_index = Path(index_path) if Path(index_path).is_absolute() else root / index_path
+    with tempfile.TemporaryDirectory() as scratch:
+        index_copy = Path(scratch) / "index"
+        if real_index.exists():
+            shutil.copy2(real_index, index_copy)
+        environment = {**os.environ, "GIT_INDEX_FILE": str(index_copy)}
+        for arguments in (("add", "-A"), ("write-tree",)):
+            try:
+                result = subprocess.run(["git", "-C", str(root), *arguments], capture_output=True, text=True,
+                                        env=environment, timeout=SNAPSHOT_TIMEOUT_SECONDS)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            if result.returncode != 0:
+                return None
+    return result.stdout.strip()
+
+
+def keep_tree(root, slug, name, tree):
+    """Point refs/hey-lets-work/<slug>/<name> at the tree, so git gc keeps it while the ref exists."""
+    run_git(root, "update-ref", f"refs/hey-lets-work/{slug}/{name}", tree)
+
+
+def read_phase_records(folder):
+    """Return the rows of phases.jsonl in order; exit on a row that is not a complete record."""
+    records = []
+    for number, line in enumerate(read_lines(folder / PHASES_FILE), start=1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            sys.exit(f"{PHASES_FILE}:{number} is not JSON")
+        missing = [field for field in PHASE_RECORD_FIELDS if field not in entry]
+        if missing:
+            sys.exit(f"{PHASES_FILE}:{number} lacks {', '.join(missing)}")
+        records.append(entry)
+    return records
+
+
+def find_phase_record(folder, phase_id, event):
+    """Return the newest phases.jsonl row of this event ("start" or "close") for the phase, or None."""
+    matches = [entry for entry in read_phase_records(folder) if entry["phase"] == phase_id and entry["event"] == event]
+    return matches[-1] if matches else None
+
+
+def find_plan_phase(folder, phase_id):
+    """Return the body of the PLAN.md phase with this id; exit when the plan has none."""
+    phases = read_phases(folder)
+    for each_id, _, body in phases:
+        if each_id == phase_id:
+            return body
+    sys.exit(f"No phase {phase_id} in {folder / 'PLAN.md'}; phases: {', '.join(each for each, _, _ in phases)}")
+
+
+def read_phase_kind(body):
+    title = body[0].split("]", 1)[1] if "]" in body[0] else ""
+    match = PHASE_KIND.search(title)
+    return match.group(0) if match else ""
+
+
+def resolve_snapshot(root, at):
+    """Return (commit, tree) of the working state now, or of the commit or tree `at` names; None parts outside git."""
+    if at is None:
+        return run_git(root, "rev-parse", "--verify", "--quiet", "HEAD"), write_working_tree(root)
+    tree = run_git(root, "rev-parse", "--verify", "--quiet", f"{at}^{{tree}}")
+    if tree is None:
+        sys.exit(f"Unknown commit or tree: {at}")
+    return run_git(root, "rev-parse", "--verify", "--quiet", f"{at}^{{commit}}"), tree
+
+
+def record_phase(folder, root, phase_id, event, at=None):
+    """Append a phase start or close to phases.jsonl; a start keeps its tree reachable by a ref."""
+    body = find_plan_phase(folder, phase_id)
+    commit, tree = resolve_snapshot(root, at)
+    entry = {
+        "event": event,
+        "phase": phase_id,
+        "kind": read_phase_kind(body),
+        "time": f"{get_utc_now():%Y-%m-%dT%H:%M}",
+        "commit": commit,
+        "tree": tree,
+        "steps": len(parse_steps(body)),
+    }
+    planned = find_phase_record(folder, phase_id, "start") if event == "close" else None
+    if event == "start" and tree:
+        keep_tree(root, folder.name, f"phase-{phase_id}-start", tree)
+    with (folder / PHASES_FILE).open("a", encoding="utf-8") as ledger:
+        ledger.write(json.dumps(entry) + "\n")
+    where = f"commit {commit[:7] if commit else 'none'}, tree {tree[:7]}" if tree else "no git snapshot"
+    if event == "start":
+        return [f"recorded phase {phase_id} start: {entry['kind']}, {entry['steps']} planned steps, {where}"]
+    counted = f"{planned['steps']} planned" if planned else "no start recorded"
+    return [f"recorded phase {phase_id} close: {entry['steps']} steps, {counted}, {where}"]
+
+
+def describe_phase_start(folder, phase_id):
+    start = find_phase_record(folder, phase_id, "start")
+    if start is None or not start["tree"]:
+        return []
+    commit = start["commit"][:7] if start["commit"] else "no commit"
+    return [f"Phase start: {commit} (tree {start['tree'][:7]}) at {start['time']} UTC"]
+
+
+def get_gate_check_name(phase_id):
+    return f"review gate {phase_id}"
+
+
+def find_gate_phase(folder, phase_id):
+    """Return (id, mark, body) of the named phase, or of the current one when phase_id is None; exit when none."""
+    phases = read_phases(folder)
+    if phase_id is None:
+        current = find_current_phase(phases)
+        if current is None:
+            sys.exit("All phases are closed; name the phase with --phase")
+        return phases[current]
+    find_plan_phase(folder, phase_id)
+    return next(phase for phase in phases if phase[0] == phase_id)
+
+
+def read_review_placement(folder):
+    """Return the `review: none (...)` or `review: in ...` text of the plan's Approach line, or None."""
+    header, _ = split_plan(read_lines(folder / "PLAN.md"))
+    for line in header:
+        match = APPROACH_REVIEW.match(line)
+        if match:
+            return match.group(1).strip()
+    return None
+
+
+def find_gate_base(folder, phase_id):
+    """Return the tree of the phase's newest review gate, else of its start; None when neither has one."""
+    gate = read_checks(folder).get(get_gate_check_name(phase_id))
+    if gate and gate.get("tree"):
+        return gate["tree"]
+    start = find_phase_record(folder, phase_id, "start")
+    return start["tree"] if start else None
+
+
+def find_review_script(root):
+    for claude_dir in (get_claude_dir(), root / ".claude"):
+        script = claude_dir / "skills" / "hey-review-my-code" / "review.py"
+        if script.is_file():
+            return script
+    return None
+
+
+def run_review_estimate(root, script, base):
+    """Return (sessions, None) from hey-review-my-code's estimate since the base tree, or (None, reason)."""
+    try:
+        result = subprocess.run([sys.executable, "-I", str(script), "estimate", "--since", base], cwd=root,
+                                capture_output=True, text=True, timeout=ESTIMATE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return None, f"estimate took over {ESTIMATE_TIMEOUT_SECONDS} s"
+    except OSError as error:
+        return None, f"estimate did not start: {error}"
+    match = ESTIMATE_SESSIONS.search(result.stdout)
+    if result.returncode != 0 or not match:
+        problem = (result.stderr.strip().splitlines() or ["no sessions line"])[-1]
+        return None, f"estimate failed: {problem}"
+    return int(match.group(1)), None
+
+
+def describe_sessions(sessions, base):
+    if sessions == 0:
+        return f"no code since {base[:7]}"
+    return f"{sessions} review session{'s' if sessions != 1 else ''} since {base[:7]}"
+
+
+def build_gate(folder, root, phase_id):
+    """Say whether a review gate is due at this step end: due, not due, due at phase end, unknown or none."""
+    phase_id, _, body = find_gate_phase(folder, phase_id)
+    kind = read_phase_kind(body)
+    if kind != "build":
+        return [f"gate: none (phase {phase_id} is {kind or 'without a kind'}; gates run in build phases)"]
+    placement = read_review_placement(folder)
+    if placement:
+        return [f"gate: none (Approach says review: {placement})"]
+    is_phase_end = all(is_closed(mark) for _, mark in parse_steps(body))
+    base = find_gate_base(folder, phase_id)
+    script = find_review_script(root)
+    if base is None:
+        sessions, reason = None, f"no start or gate recorded for phase {phase_id}; run taskview.py phase start {phase_id}"
+    elif script is None:
+        sessions, reason = None, "hey-review-my-code is not installed"
+    else:
+        sessions, reason = run_review_estimate(root, script, base)
+    size = reason if sessions is None else describe_sessions(sessions, base)
+    if is_phase_end:
+        return [f"gate: due at phase end ({size})"]
+    if sessions is None:
+        return [f"gate: unknown ({size})"]
+    if sessions > 1:
+        return [f"gate: due ({size})"]
+    return [f"gate: not due ({size})"]
+
+
+def record_gate(folder, root, phase_id, verdict, scope):
+    """Record a review gate as check `review gate <phase>` with the working tree it reviewed, kept by a ref."""
+    phase_id = find_gate_phase(folder, phase_id)[0]
+    name = get_gate_check_name(phase_id)
+    tree = write_working_tree(root)
+    out = record_check(folder, root, name, verdict, scope, {"tree": tree})
+    if tree is None:
+        return out + ["no git snapshot: the next gate has no base"]
+    count = count_check_runs(folder, name)
+    keep_tree(root, folder.name, f"gate-{phase_id}-{count}", tree)
+    return out + [f"gate tree {tree[:7]}, kept as refs/hey-lets-work/{folder.name}/gate-{phase_id}-{count}"]
 
 
 def read_automatic_sessions_max(folder):
@@ -1528,6 +1834,19 @@ def main(argv=None):
     check_record.add_argument("paths", nargs="+", help="scope: files and folders whose change can alter the result")
     check_list = check_commands.add_parser("list", parents=[common], help="newest run per check and the files changed since")
     check_list.add_argument("name", nargs="?", help="only this check")
+    phase = commands.add_parser("phase", help=f"record a phase's start and close in {PHASES_FILE}")
+    phase_commands = phase.add_subparsers(dest="phase_command", required=True)
+    phase_start = phase_commands.add_parser("start", parents=[common], help="record the start and planned steps")
+    phase_start.add_argument("phase", help="phase id from PLAN.md, e.g. 4")
+    phase_start.add_argument("--at", metavar="TREEISH", help="the phase started at this commit or tree, not now")
+    phase_close = phase_commands.add_parser("close", parents=[common], help="record the close and final steps")
+    phase_close.add_argument("phase", help="phase id from PLAN.md, e.g. 4")
+    phase_close.set_defaults(at=None)
+    gate = commands.add_parser("gate", parents=[common], help="say whether a review gate is due, or record one")
+    gate.add_argument("action", nargs="?", choices=("show", "record"), default="show")
+    gate.add_argument("verdict", nargs="?", help="record: the review's result, e.g. '3 findings fixed'")
+    gate.add_argument("paths", nargs="*", help="record: the scope the review covered")
+    gate.add_argument("--phase", help="phase id; default the current phase")
     handoff = commands.add_parser("handoff", parents=[common],
                                   help="let the plugin start the next session when this turn ends")
     handoff.add_argument("action", nargs="?", choices=("set", "take"), default="set")
@@ -1580,6 +1899,19 @@ def main(argv=None):
             out = record_check(folder, root, args.name, args.result, scope)
         else:
             out = build_check_list(folder, root, args.name)
+    elif args.command == "phase":
+        folder = resolve_or_exit(directory, args.task).folder
+        root = find_root(directory).resolve()
+        out = record_phase(folder, root, args.phase, args.phase_command, args.at)
+    elif args.command == "gate":
+        folder = resolve_or_exit(directory, args.task).folder
+        root = find_root(directory).resolve()
+        if args.action == "show":
+            out = build_gate(folder, root, args.phase)
+        elif not args.verdict or not args.paths:
+            parser.error("gate record needs a verdict and at least one scope path")
+        else:
+            out = record_gate(folder, root, args.phase, args.verdict, normalize_scope(root, directory, args.paths))
     elif args.command == "handoff":
         if args.action == "set":
             out = build_handoff(directory, args.task)

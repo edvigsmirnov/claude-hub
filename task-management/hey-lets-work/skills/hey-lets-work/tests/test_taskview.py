@@ -46,9 +46,9 @@ Goal text.
 1. [x] research — first phase
    - 1.1 [x] closed step
 2. [-] build — dropped phase
-3. [ ] build — current phase — check: tests
+3. [ ] build — current phase — follows: src/app.py:1 — check: tests
    - 3.1 [x] done step
-   - [ ] 3.2 open step
+   - [ ] 3.2 open step — research: 1
      with a second line
 4. [ ] review — next phase
 5. [ ] review — later phase
@@ -1099,7 +1099,8 @@ class ResumeTest(TaskFolderTest):
         self.assertNotIn("Detail", out)
         self.assertNotIn("# STATUS.md", out)
         self.assertNotIn("! Decisions", out)
-        self.assertIn("Position: phase 3 of 5: build — current phase — check: tests; next step 3.2 (2 of 2)", out)
+        self.assertIn("Position: phase 3 of 5: build — current phase — follows: src/app.py:1 — check: tests; next step"
+                      " 3.2 (2 of 2)", out)
         self.assertNotIn("! Numbering", out)
 
     def test_prints_approach_line_of_header(self):
@@ -1776,6 +1777,314 @@ class CheckTest(TaskFolderTest):
         (self.folder / taskview.CHECKS_FILE).write_text('{"check": "x"}\n', encoding="utf-8")
         result = self.run_check("list")
         self.assertEqual(result, (f"{taskview.CHECKS_FILE}:1 lacks time, result, head, scope, files", "", ""))
+
+
+class PhaseRecordTest(TaskFolderTest):
+    """Phase 3 of the sample plan is an open build phase with steps 3.1 and 3.2."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = write_task(self.tasks, "sample")
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        (self.root / "src").mkdir()
+        (self.root / "src" / "app.py").write_text("print(1)\n", encoding="utf-8")
+
+    def init_repository(self):
+        self.init_git("dev")
+        (self.root / ".gitignore").write_text(".claude/tasks/\n", encoding="utf-8")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "first")
+        return git(self.root, "rev-parse", "HEAD")
+
+    def run_phase(self, *args):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=CHECK_TIME):
+            return run_main("phase", *args, "--dir", str(self.root))
+
+    def test_start_records_working_tree_with_untracked_file_and_keeps_index(self):
+        head = self.init_repository()
+        (self.root / "src" / "new.py").write_text("NEW = 1\n", encoding="utf-8")
+
+        code, out, _ = self.run_phase("start", "3")
+
+        tree = git(self.root, "rev-parse", "refs/hey-lets-work/sample/phase-3-start")
+        self.assertEqual((code, out), (0, f"recorded phase 3 start: build, 2 planned steps, commit {head[:7]}, "
+                                          f"tree {tree[:7]}\n"))
+        self.assertEqual(git(self.root, "ls-tree", "-r", "--name-only", tree).splitlines(),
+                         [".gitignore", "src/app.py", "src/new.py"])
+        self.assertEqual(git(self.root, "status", "--porcelain"), "?? src/new.py")
+
+    def test_resume_prints_start_of_current_phase(self):
+        head = self.init_repository()
+        self.run_phase("start", "3")
+        tree = git(self.root, "rev-parse", "HEAD^{tree}")
+
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+
+        self.assertIn(f"\nPhase start: {head[:7]} (tree {tree[:7]}) at 2026-12-10T09:07 UTC\n", out)
+
+    def test_close_counts_steps_added_since_start(self):
+        self.init_repository()
+        self.run_phase("start", "3")
+        plan = self.folder / "PLAN.md"
+        plan.write_text(plan.read_text().replace("     with a second line\n",
+                                                 "     with a second line\n   - 3.3 [ ] added step\n"))
+        head = git(self.root, "rev-parse", "HEAD")
+        tree = git(self.root, "rev-parse", "HEAD^{tree}")
+
+        code, out, _ = self.run_phase("close", "3")
+
+        self.assertEqual((code, out), (0, f"recorded phase 3 close: 3 steps, 2 planned, commit {head[:7]}, "
+                                          f"tree {tree[:7]}\n"))
+
+    def test_close_without_start_says_so(self):
+        self.init_repository()
+
+        _, out, _ = self.run_phase("close", "3")
+
+        self.assertIn("recorded phase 3 close: 2 steps, no start recorded, ", out)
+
+    def test_start_at_earlier_commit_records_that_commit_and_its_tree(self):
+        first = self.init_repository()
+        (self.root / "src" / "app.py").write_text("print(2)\n", encoding="utf-8")
+        git(self.root, "commit", "-q", "-am", "second")
+        first_tree = git(self.root, "rev-parse", f"{first}^{{tree}}")
+
+        _, out, _ = self.run_phase("start", "3", "--at", first)
+
+        self.assertEqual(out, f"recorded phase 3 start: build, 2 planned steps, commit {first[:7]}, "
+                              f"tree {first_tree[:7]}\n")
+        self.assertEqual(git(self.root, "rev-parse", "refs/hey-lets-work/sample/phase-3-start"), first_tree)
+
+    def test_start_at_unknown_id_fails_and_records_nothing(self):
+        self.init_repository()
+
+        result = self.run_phase("start", "3", "--at", "nope")
+
+        self.assertEqual(result, ("Unknown commit or tree: nope", "", ""))
+        self.assertFalse((self.folder / taskview.PHASES_FILE).exists())
+
+    def test_unknown_phase_fails_with_plan_phases(self):
+        result = self.run_phase("start", "9")
+
+        self.assertEqual(result, (f"No phase 9 in {self.folder / 'PLAN.md'}; phases: 1, 2, 3, 4, 5", "", ""))
+
+    def test_start_outside_git_records_steps_without_snapshot(self):
+        code, out, _ = self.run_phase("start", "3")
+
+        self.assertEqual((code, out), (0, "recorded phase 3 start: build, 2 planned steps, no git snapshot\n"))
+        _, resumed, _ = run_main("resume", "--dir", str(self.root))
+        self.assertNotIn("Phase start:", resumed)
+
+
+WARNING_PLAN = PLAN.replace("""3. [ ] build — current phase — follows: src/app.py:1 — check: tests
+   - 3.1 [x] done step
+   - [ ] 3.2 open step — research: 1
+     with a second line
+""", """3. [ ] build — current phase — check: tests
+   - 3.1 [x] closed step without tag
+   - 3.2 [ ] open step without tag
+   - 3.3 [ ] open step tagged on its second line
+     — follows: src/app.py:4
+   - 3.4 [ ] open step — research: 1
+""")
+
+
+class BuildWarningTest(TaskFolderTest):
+    """Phase 3 of WARNING_PLAN is an open build phase without a tag; phase 2 is a dropped build phase."""
+
+    def state(self, plan):
+        write_task(self.tasks, "sample", plan=plan)
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        return run_main("state", "--dir", str(self.root))[1].splitlines()
+
+    def test_state_names_untagged_open_build_phase_and_steps_only(self):
+        self.assertIn("! Build: 3, 3.2 name neither follows: nor research:; add the pattern or a research step first"
+                      " (SKILL.md § Phases, Pattern or research).", self.state(WARNING_PLAN))
+
+    def test_state_has_no_build_warning_when_every_open_entry_is_tagged(self):
+        lines = self.state(PLAN)
+
+        self.assertEqual([line for line in lines if line.startswith("! ")], [])
+
+
+class ClosedGateWarningTest(TaskFolderTest):
+    """Phase 1 of CLOSED_PLAN is a closed build phase."""
+
+    CLOSED_PLAN = PLAN.replace("1. [x] research — first phase", "1. [x] build — first phase — follows: a.py:1")
+
+    def setUp(self):
+        super().setUp()
+        self.folder = write_task(self.tasks, "sample", plan=self.CLOSED_PLAN)
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        (self.root / "src").mkdir()
+        (self.root / "src" / "app.py").write_text("print(1)\n", encoding="utf-8")
+
+    def gate_warnings(self):
+        lines = run_main("state", "--dir", str(self.root))[1].splitlines()
+        return [line for line in lines if line.startswith("! Gate:")]
+
+    def test_closed_build_phase_with_start_and_no_gate_is_named(self):
+        run_main("phase", "start", "1", "--dir", str(self.root))
+
+        self.assertEqual(self.gate_warnings(), ["! Gate: phase 1 closed without a review gate; run it and record it"
+                                                " with taskview.py gate record."])
+
+    def test_closed_build_phase_with_gate_record_is_quiet(self):
+        run_main("phase", "start", "1", "--dir", str(self.root))
+        run_main("gate", "record", "clean", "src", "--phase", "1", "--dir", str(self.root))
+
+        self.assertEqual(self.gate_warnings(), [])
+
+    def test_closed_build_phase_without_start_record_is_quiet(self):
+        self.assertEqual(self.gate_warnings(), [])
+
+    def test_plan_without_review_is_quiet(self):
+        plan = self.folder / "PLAN.md"
+        plan.write_text(plan.read_text().replace("Ticket: none\n", "Ticket: none\nApproach: standard; review: none (spike)\n"))
+        run_main("phase", "start", "1", "--dir", str(self.root))
+
+        self.assertEqual(self.gate_warnings(), [])
+
+
+HUB_REVIEW_SCRIPT =SCRIPT.parents[4] / "code-review" / "hey-review-my-code" / "skills" / "hey-review-my-code" / "review.py"
+
+
+class GateTest(TaskFolderTest):
+    """Runs the hub's review.py from a scratch Claude config folder; phase 3 is the sample plan's open build phase."""
+
+    def setUp(self):
+        super().setUp()
+        if not HUB_REVIEW_SCRIPT.is_file():
+            self.skipTest("hey-review-my-code is not beside this skill, as it is in the hub repository")
+        self.folder = write_task(self.tasks, "sample")
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        self.claude_dir = self.root / "claude config"
+        script = self.claude_dir / "skills" / "hey-review-my-code" / "review.py"
+        script.parent.mkdir(parents=True)
+        shutil.copy2(HUB_REVIEW_SCRIPT, script)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.claude_dir)
+        os.environ.pop("CONTEXT_GUARD_FIRST_WARNING", None)
+        self.init_git("dev")
+        self.write_file(".gitignore", ".claude/tasks/\nclaude config/\nhome/\n")
+        self.write_file("src/app.py", "print(1)\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "first")
+
+    def write_file(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def run_view(self, *args):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=CHECK_TIME):
+            return run_main(*args, "--dir", str(self.root))
+
+    def start_phase(self):
+        self.run_view("phase", "start", "3")
+        return git(self.root, "rev-parse", "HEAD^{tree}")
+
+    def close_open_steps(self):
+        plan = self.folder / "PLAN.md"
+        plan.write_text(plan.read_text().replace("   - [ ] 3.2 open step", "   - [x] 3.2 open step"))
+
+    def write_code_tokens(self, name, tokens):
+        """Writes a new source file of 8-byte lines, 2 tokens a line, so its diff reads about this many tokens."""
+        self.write_file(name, "AB = 12\n" * (tokens // 2))
+
+    def test_small_change_mid_phase_is_not_due(self):
+        base = self.start_phase()
+        self.write_file("src/app.py", "print(2)\n")
+
+        self.assertEqual(self.run_view("gate"), (0, f"gate: not due (1 review session since {base[:7]})\n", ""))
+
+    def test_change_over_one_review_session_is_due(self):
+        base = self.start_phase()
+        self.write_code_tokens("src/large.py", 90_000)
+
+        self.assertEqual(self.run_view("gate"), (0, f"gate: due (2 review sessions since {base[:7]})\n", ""))
+
+    def test_docs_only_change_mid_phase_is_not_due(self):
+        base = self.start_phase()
+        self.write_file("README.md", "# Readme\n")
+
+        self.assertEqual(self.run_view("gate"), (0, f"gate: not due (no code since {base[:7]})\n", ""))
+
+    def test_closed_steps_make_gate_due_at_phase_end(self):
+        base = self.start_phase()
+        self.write_file("src/app.py", "print(2)\n")
+        self.close_open_steps()
+
+        self.assertEqual(self.run_view("gate"), (0, f"gate: due at phase end (1 review session since {base[:7]})\n", ""))
+
+    def test_record_makes_the_gate_tree_the_next_base(self):
+        self.start_phase()
+        self.write_code_tokens("src/large.py", 90_000)
+        gate_tree = taskview.write_working_tree(self.root)
+
+        code, out, _ = self.run_view("gate", "record", "2 findings fixed", "src")
+        self.write_file("src/app.py", "print(2)\n")
+
+        self.assertEqual((code, out), (0, "recorded review gate 3: 2 findings fixed; 2 files under src\n"
+                                          f"gate tree {gate_tree[:7]}, kept as refs/hey-lets-work/sample/gate-3-1\n"))
+        self.assertEqual(git(self.root, "rev-parse", "refs/hey-lets-work/sample/gate-3-1"), gate_tree)
+        self.assertEqual(self.run_view("gate")[1], f"gate: not due (1 review session since {gate_tree[:7]})\n")
+
+    def test_second_record_gets_the_next_ref_number(self):
+        self.start_phase()
+        self.run_view("gate", "record", "clean", "src")
+        self.write_file("src/app.py", "print(2)\n")
+
+        _, out, _ = self.run_view("gate", "record", "clean", "src")
+
+        self.assertIn("kept as refs/hey-lets-work/sample/gate-3-2\n", out)
+
+    def test_missing_review_script_is_unknown_mid_phase_and_due_at_phase_end(self):
+        self.start_phase()
+        shutil.rmtree(self.claude_dir)
+        mid_phase = self.run_view("gate")
+        self.close_open_steps()
+
+        at_phase_end = self.run_view("gate")
+
+        self.assertEqual(mid_phase, (0, "gate: unknown (hey-review-my-code is not installed)\n", ""))
+        self.assertEqual(at_phase_end, (0, "gate: due at phase end (hey-review-my-code is not installed)\n", ""))
+
+    def test_phase_without_start_is_unknown(self):
+        self.assertEqual(self.run_view("gate"), (0, "gate: unknown (no start or gate recorded for phase 3; "
+                                                    "run taskview.py phase start 3)\n", ""))
+
+    def test_non_build_phase_has_no_gate(self):
+        self.assertEqual(self.run_view("gate", "--phase", "4"),
+                         (0, "gate: none (phase 4 is review; gates run in build phases)\n", ""))
+
+    def test_approach_without_review_has_no_gate(self):
+        plan = self.folder / "PLAN.md"
+        plan.write_text(plan.read_text().replace("Ticket: none\n", "Ticket: none\nApproach: standard; review: none (spike)\n"))
+
+        self.assertEqual(self.run_view("gate"), (0, "gate: none (Approach says review: none (spike))\n", ""))
+
+    def test_resume_warns_when_gate_is_due(self):
+        base = self.start_phase()
+        self.write_code_tokens("src/large.py", 90_000)
+
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+
+        self.assertIn(f"\n! Gate: phase 3 due (2 review sessions since {base[:7]}); run the review gate at this step"
+                      " end.\n", out)
+
+    def test_resume_stays_quiet_when_gate_is_not_due(self):
+        self.start_phase()
+        self.write_file("src/app.py", "print(2)\n")
+
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+
+        self.assertNotIn("! Gate:", out)
+
+    def test_record_without_scope_is_refused(self):
+        code, _, err = self.run_view("gate", "record", "clean")
+
+        self.assertEqual(code, 2)
+        self.assertIn("gate record needs a verdict and at least one scope path", err)
 
 
 if __name__ == "__main__":

@@ -17,9 +17,9 @@ hey-lets-work gates: review gates, follows: and research:, phase records.
 
 ## Commands (taskview.py)
 ```
-gate                       whether a review gate is due now
+gate [--phase N]           whether a review gate is due now
 gate record VERDICT PATHS  record a gate and the tree it reviewed
-phase start N              record phase N's start and planned steps
+phase start N [--at REF]   record phase N's start and planned steps
 phase close N              record phase N's close and final steps
 ```
 
