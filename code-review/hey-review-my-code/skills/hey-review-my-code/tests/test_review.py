@@ -577,6 +577,95 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("review.json answers \"sessions\": \"auto\"; run auto on before mark triage", error)
         self.assertNotIn("triage", load_steps(work))
 
+    def write_earlier_review(self, findings, *init_args):
+        """Inits a review and records these findings in its review.json; returns its work folder."""
+        work, _state = self.init_review(*init_args)
+        (work / "review.json").write_text(json.dumps({"sections": {"correctness": {"findings": findings}}}))
+        return work
+
+    def write_one_group_triage(self, earlier_answer=None):
+        work, _state = self.init_review("--whole")
+        review = {"groups": [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py"]}],
+                  "excluded": {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}}
+        if earlier_answer is not None:
+            review["earlier"] = earlier_answer
+        (work / "review.json").write_text(json.dumps(review))
+        return work
+
+    EARLIER_FINDINGS = [
+        {"id": "B1", "severity": "must-fix", "location": "src/app.py:2", "title": "Wrong result"},
+        {"id": "B2", "severity": "should-fix", "location": "src/app.py:1", "title": "Fixed one", "status": "applied"},
+    ]
+
+    def test_init_names_earlier_review_with_open_findings_of_shared_files(self):
+        earlier = self.write_earlier_review(self.EARLIER_FINDINGS, "--whole")
+
+        work, state = self.init_review("--whole", "--path", "src/app.py")
+
+        archived = earlier.parent / "_done" / earlier.name
+        expected = {"path": str(archived), "state": "in-progress", "open": 1, "shared": 1}
+        self.assertEqual(state["earlier"], expected)
+        self.assertIn(f"earlier review: {archived}; in-progress, 1 open findings, 1 of 1 files shared\n",
+                      self.review("status"))
+
+    def test_init_names_no_earlier_review_without_open_findings_or_shared_files(self):
+        applied = [{**self.EARLIER_FINDINGS[1]}]
+        cases = {
+            "no open findings": (applied, ["--whole"]),
+            "no shared file": (self.EARLIER_FINDINGS, ["--whole", "--path", "README.md"]),
+        }
+        for name, (findings, earlier_args) in cases.items():
+            with self.subTest(name):
+                self.write_earlier_review(findings, *earlier_args)
+
+                _work, state = self.init_review("--whole", "--path", "src/app.py")
+
+                self.assertNotIn("earlier", state)
+                self.assertNotIn("earlier review:", self.review("status"))
+
+    def test_earlier_lists_open_findings_of_earlier_review(self):
+        earlier = self.write_earlier_review(self.EARLIER_FINDINGS, "--whole")
+        self.init_review("--whole", "--path", "src/app.py")
+
+        output = self.review("earlier")
+
+        self.assertEqual(output.splitlines(), [
+            f"earlier review: {earlier.parent / '_done' / earlier.name}; in-progress, 1 open findings, "
+            "1 of 1 files shared",
+            "  B1  must-fix  src/app.py:2  Wrong result",
+        ])
+
+    def test_earlier_refuses_when_init_named_no_earlier_review(self):
+        self.init_review()
+
+        error = self.read_review_error("earlier")
+
+        self.assertIn("init found no earlier review of this code with open findings", error)
+
+    def test_mark_triage_refuses_without_valid_earlier_answer_when_init_named_earlier_review(self):
+        for answer in (None, "maybe"):
+            with self.subTest(answer=answer):
+                self.write_earlier_review(self.EARLIER_FINDINGS, "--whole")
+                work = self.write_one_group_triage(answer)
+
+                error = self.read_review_error("mark", "triage")
+
+                self.assertIn("init found an earlier review of this code with open findings; ask the Earlier review "
+                              "question and record its answer as \"earlier\": \"fresh\" or \"recheck\" in "
+                              "review.json before mark triage", error)
+                self.assertNotIn("triage", load_steps(work))
+
+    def test_mark_triage_accepts_earlier_answer_and_status_shows_it(self):
+        for answer in ("fresh", "recheck"):
+            with self.subTest(answer=answer):
+                self.write_earlier_review(self.EARLIER_FINDINGS, "--whole")
+                work = self.write_one_group_triage(answer)
+
+                self.review("mark", "triage")
+
+                self.assertIn("triage", load_steps(work))
+                self.assertIn(f"files shared; answer: {answer}\n", self.review("status"))
+
     def test_mark_group_refuses_while_an_area_has_not_judged_every_group_file(self):
         work, _state = self.init_review("--whole")
         files = ["src/app.py", "tests/test_app.py"]
@@ -1105,27 +1194,136 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("the worktree has unsaved edits and the code changed; patch save or worktree reset first", error)
         self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 6\n")
 
-    def test_init_removes_clean_worktree_of_earlier_review(self):
+    def test_init_archives_earlier_review_without_worktree_and_scratch(self):
         earlier, _state = self.init_review()
         worktree = self.create_worktree()
+        self.write("scratch/probe.py", "print(1)\n", folder=earlier)
+        (earlier / "review.json").write_text('{"sections": {}}\n')
 
         output = self.review("init")
 
-        self.assertIn(f"removed the unedited worktree of the earlier review {earlier.name}", output)
+        archived = earlier.parent / "_done" / earlier.name
+        self.assertIn(f"archived the earlier review {earlier.name} (in-progress)", output)
+        self.assertFalse(earlier.exists())
         self.assertFalse(worktree.exists())
         self.assertEqual(len(self.git(self.repo, "worktree", "list", "--porcelain").split("\n\n")), 1)
-        self.assertIsNone(json.loads((earlier / "state.json").read_text())["worktree"])
+        self.assertEqual(sorted(path.name for path in archived.iterdir()), ["review.json", "state.json"])
+        self.assertIsNone(json.loads((archived / "state.json").read_text())["worktree"])
 
-    def test_init_keeps_edited_worktree_of_earlier_review_and_names_remove_command(self):
+    def test_status_finds_new_review_after_init_archived_earlier_one(self):
+        earlier, _state = self.init_review()
+        current, _state = self.init_review()
+
+        output = self.review("status")
+
+        self.assertIn(f"work dir: {current}\n", output)
+        self.assertIn(f"work dir: {earlier.parent / '_done' / earlier.name}\n",
+                      self.review("--work", str(earlier.parent / "_done" / earlier.name), "status"))
+
+    def test_init_keeps_earlier_review_open_when_its_worktree_has_unsaved_edits(self):
         earlier, _state = self.init_review()
         worktree = self.create_worktree()
         self.write("src/app.py", "def run():\n    return 6\n", folder=worktree)
 
         output = self.review("init")
 
-        self.assertIn(f"kept the worktree of the earlier review {earlier.name}, it has unsaved edits: "
+        self.assertIn(f"kept the earlier review {earlier.name}, its worktree has unsaved edits: "
                       f"review.py --work {earlier} worktree remove", output)
+        self.assertTrue((earlier / "state.json").is_file())
         self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 6\n")
+
+    def test_init_leaves_review_of_other_existing_checkout_open(self):
+        other = self.top / "other checkout"
+        self.git(self.repo, "worktree", "add", "--quiet", "--detach", str(other), "HEAD")
+        other_review, _state = self.init_review(cwd=other)
+
+        output = self.review("init")
+
+        self.assertNotIn("archived", output)
+        self.assertTrue((other_review / "state.json").is_file())
+
+    def test_init_archives_review_of_deleted_checkout(self):
+        other = self.top / "other checkout"
+        self.git(self.repo, "worktree", "add", "--quiet", "--detach", str(other), "HEAD")
+        other_review, _state = self.init_review(cwd=other)
+        self.git(self.repo, "worktree", "remove", "--force", str(other))
+
+        output = self.review("init")
+
+        self.assertIn(f"archived the earlier review {other_review.name} (in-progress)", output)
+        self.assertTrue((other_review.parent / "_done" / other_review.name / "state.json").is_file())
+
+    def test_init_archives_earlier_review_under_free_name_when_archive_holds_its_name(self):
+        earlier, _state = self.init_review()
+        (earlier.parent / "_done" / earlier.name).mkdir(parents=True)
+
+        self.review("init")
+
+        self.assertTrue((earlier.parent / "_done" / f"{earlier.name}-2" / "state.json").is_file())
+
+    def test_check_list_reuses_result_recorded_by_archived_review(self):
+        self.init_review()
+        self.review("check", "record", "pytest", "3 passed")
+        self.init_review()
+
+        output = self.review("check", "list")
+
+        self.assertIn("pytest  ->  3 passed", output)
+
+    def test_finish_archives_review_without_worktree_and_scratch(self):
+        work, _state = self.init_review()
+        worktree = self.create_worktree()
+        self.write("scratch/probe.py", "print(1)\n", folder=work)
+        (work / "review.json").write_text('{"sections": {}}\n')
+
+        output = self.review("finish")
+
+        archived = work.parent / "_done" / work.name
+        self.assertEqual(output, f"archived: {archived} (in-progress)\n")
+        self.assertEqual(self.review("status"), "state: none\n")
+        self.assertFalse(worktree.exists())
+        self.assertEqual(len(self.git(self.repo, "worktree", "list", "--porcelain").split("\n\n")), 1)
+        self.assertEqual(sorted(path.name for path in archived.iterdir()), ["review.json", "state.json"])
+
+    def test_finish_refuses_while_worktree_has_unsaved_edits(self):
+        work, _state = self.init_review()
+        worktree = self.create_worktree()
+        self.write("src/app.py", "def run():\n    return 6\n", folder=worktree)
+
+        error = self.read_review_error("finish")
+
+        self.assertIn("the worktree has unsaved edits; patch save or worktree reset first", error)
+        self.assertIn(f"work dir: {work}\n", self.review("status"))
+        self.assertEqual((worktree / "src/app.py").read_text(), "def run():\n    return 6\n")
+
+    def test_finish_refuses_archived_review(self):
+        earlier, _state = self.init_review()
+        self.init_review()
+        archived = earlier.parent / "_done" / earlier.name
+
+        error = self.read_review_error("--work", str(archived), "finish")
+
+        self.assertIn(f"{archived} is already archived", error)
+        self.assertTrue((archived / "state.json").is_file())
+
+    def test_finish_without_review_names_init(self):
+        error = self.read_review_error("finish")
+
+        self.assertIn("no review work folder here; run init first", error)
+
+    def test_finish_archives_review_of_deleted_checkout_from_another_checkout(self):
+        other = self.top / "other checkout"
+        self.git(self.repo, "worktree", "add", "--quiet", "--detach", str(other), "HEAD")
+        other_review, _state = self.init_review(cwd=other)
+        worktree = Path(self.review("worktree", "create", cwd=other).split("worktree: ", 1)[1].strip())
+        self.git(self.repo, "worktree", "remove", "--force", str(other))
+
+        output = self.review("--work", str(other_review), "finish")
+
+        archived = other_review.parent / "_done" / other_review.name
+        self.assertEqual(output, f"archived: {archived} (in-progress)\n")
+        self.assertFalse(worktree.exists())
+        self.assertEqual(len(self.git(self.repo, "worktree", "list", "--porcelain").split("\n\n")), 1)
 
     def save_calc_fixes(self, first_line, second_line):
         """Saves B1 and B2, each replacing one line of a 12-line file in the worktree."""

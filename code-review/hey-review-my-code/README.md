@@ -40,6 +40,7 @@ at the start of every session, about 500 tokens of context each.
 | `/hey-review-my-code continue` | Go on with the open review. |
 | `/hey-review-my-code-fix [IDs]` | Apply the fix patches of the last review. |
 | `/hey-review-my-code-fresh-session` | Clear the context, continue the review. |
+| `/hey-review-my-code-finish` | Archive the review, remove its worktrees. |
 | `/hey-review-my-code auto on\|off` | Start each next session by itself. |
 | `/hey-review-my-code help` | Show the help page. |
 
@@ -62,7 +63,9 @@ The report names the fallback used for each missing tool.
 
 Each review keeps its report and fix patches in a folder under `.git/hey-review-my-code/`
 (`~/.cache/hey-review-my-code/` outside git), and its worktrees under `~/.cache/hey-review-my-code/worktrees/`. Your files stay untouched until fix mode, and fix mode never stages or
-commits. Delete a folder there to drop an old review.
+commits. A new review moves the earlier reviews of the same checkout to `_done/` in that folder, without their
+worktrees and scratch files, and asks whether to recheck the findings an earlier review left unfixed.
+`/hey-review-my-code-finish` moves the open review there at once. Delete a folder in `_done/` to drop an old review.
 
 ## Install notes
 

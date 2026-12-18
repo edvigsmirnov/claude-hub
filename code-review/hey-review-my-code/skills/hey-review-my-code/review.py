@@ -3,6 +3,11 @@
 
 Commands (run inside the reviewed repo or folder):
   init [--base REF | --mr N [--remote NAME] | --whole] [--path P ...]
+                     (moves the earlier reviews of this checkout to _done/ in the work base, without their
+                      worktrees and scratch files; names the newest one that shares a file and has open findings)
+  earlier            (the open findings of the earlier review init named)
+  finish             (moves the review to _done/ now, without its worktrees and scratch files, and prints its new
+                      folder and state; refused while its worktree has unsaved edits)
   status
   tree-key
   mark STEP          (mark triage refuses while a source or test file is in no group and not excluded;
@@ -158,6 +163,9 @@ STATE_LOCK_STALE_SECONDS = 600
 INDEX_COPY_MAX_AGE_SECONDS = 3600
 INDEX_COPY_NAME = re.compile(r"^review-index-([0-9]+)-")
 MUTATION_RECORD = "mutation-active.json"
+ARCHIVE_FOLDER = "_done"
+# Throwaway files of a review; an archived review keeps its state, review.json, candidates, report and patches.
+ARCHIVE_DROPPED = ("scratch", "no-hooks", MUTATION_RECORD)
 READ_CLASSES = {"source", "test", "docs"}
 GROUPED_CLASSES = {"source", "test"}
 PASS_AREAS = {"tests"}
@@ -177,6 +185,7 @@ TRANSCRIPT_TAIL_BYTES = 400_000
 AUTO_SESSIONS_MAX = 20
 # The setup's Sessions question: each next session started by the user, or automatically.
 SESSIONS_ANSWERS = ("manual", "auto")
+EARLIER_ANSWERS = ("fresh", "recheck")
 MUTATION_KEYS = ("group", "path", "find", "replace", "command", "note")
 # code-maat's default of 5 shared commits finds almost no partners in a history under 200 commits.
 CO_CHANGE_MIN_SHARED = 5
@@ -1027,11 +1036,22 @@ def read_created_time(folder):
         return ""
 
 
+def get_folder_order(folder):
+    return read_created_time(folder), folder.name
+
+
 def list_work_folders(work_base):
+    """Returns the open reviews' work folders, oldest first; archived ones in <work base>/_done/ are left out."""
     if not work_base.is_dir():
         return []
     folders = [folder for folder in work_base.iterdir() if (folder / "state.json").is_file()]
-    return sorted(folders, key=lambda folder: (read_created_time(folder), folder.name))
+    return sorted(folders, key=get_folder_order)
+
+
+def list_all_work_folders(work_base):
+    """Returns the work folders of open and archived reviews, oldest first."""
+    folders = list_work_folders(work_base) + list_work_folders(work_base / ARCHIVE_FOLDER)
+    return sorted(folders, key=get_folder_order)
 
 
 def load_state(work):
@@ -1094,13 +1114,19 @@ def save_state(work, state):
     write_json_file(work / "state.json", state)
 
 
+def get_free_path(parent, name):
+    """Returns parent/name, or the first free parent/name-2, parent/name-3 and so on when it exists."""
+    path = parent / name
+    suffix = 2
+    while path.exists():
+        path = parent / f"{name}-{suffix}"
+        suffix += 1
+    return path
+
+
 def create_work_folder(work_base, label):
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
-    work = work_base / f"{stamp}-{label}"
-    suffix = 2
-    while work.exists():
-        work = work_base / f"{stamp}-{label}-{suffix}"
-        suffix += 1
+    work = get_free_path(work_base, f"{stamp}-{label}")
     work.mkdir(parents=True)
     return work
 
@@ -1350,31 +1376,112 @@ def run_init(arguments):
     if not files:
         print("no changes found; pass --base REF, --whole or --path")
     print_files(files)
-    if root_kind == "git":
-        remove_earlier_worktrees(work_base, root, work)
+    archive_earlier_reviews(work_base, root, work)
+    earlier = find_earlier_review(work_base, root, files)
+    if earlier:
+        state["earlier"] = earlier
+        save_state(work, state)
+        print(format_earlier(earlier, len(files)))
 
 
-def remove_earlier_worktrees(work_base, root, current_work):
-    """Removes the worktrees of earlier reviews of this checkout; one with unsaved edits is kept and named."""
+def find_earlier_review(work_base, root, files):
+    """Returns {path, state, open, shared} of the newest archived review of this checkout that read one of these
+    files, when it has open findings; otherwise None."""
+    paths = {entry["path"] for entry in files}
+    for folder in reversed(list_work_folders(work_base / ARCHIVE_FOLDER)):
+        try:
+            earlier = load_state(folder)
+        except ReviewError:
+            continue
+        if earlier.get("root") != str(root):
+            continue
+        shared = len(paths & {entry["path"] for entry in earlier.get("files", [])})
+        if not shared:
+            continue
+        review = load_review(folder)
+        open_count = count_open_findings(review)
+        if not open_count:
+            return None
+        return {"path": str(folder), "state": get_review_state(earlier, review), "open": open_count, "shared": shared}
+    return None
+
+
+def format_earlier(earlier, file_count):
+    return (f"earlier review: {earlier['path']}; {earlier['state']}, {earlier['open']} open findings, "
+            f"{earlier['shared']} of {file_count} files shared")
+
+
+def is_archived_with(earlier_root, root):
+    """Returns True when init in root archives a review of earlier_root: the same checkout, or one that no longer
+    exists. A review of another existing checkout of the repository may be running in another session."""
+    return earlier_root == str(root) or not Path(earlier_root).exists()
+
+
+def archive_earlier_reviews(work_base, root, current_work):
+    """Moves the earlier reviews of this checkout, and those of deleted checkouts, to <work base>/_done/ without
+    their worktrees and scratch files; a review whose worktree has unsaved edits stays open and is named."""
     for folder in list_work_folders(work_base):
         if folder == current_work:
             continue
-        with lock_state(folder):
-            try:
-                earlier = load_state(folder)
-            except ReviewError:
-                continue
-            worktree = earlier.get("worktree")
-            if earlier.get("root") != str(root) or not worktree:
-                continue
-            if check_worktree(root, worktree["path"], worktree["baseline"]) == "ok" and has_worktree_edits(worktree):
-                print(f"kept the worktree of the earlier review {folder.name}, it has unsaved edits: "
-                      f"review.py --work {folder} worktree remove")
-                continue
-            remove_worktrees(root, earlier)
-            (folder / MUTATION_RECORD).unlink(missing_ok=True)
-            save_state(folder, earlier)
-        print(f"removed the unedited worktree of the earlier review {folder.name}")
+        try:
+            earlier_root = load_state(folder).get("root", "")
+        except ReviewError:
+            continue
+        if not is_archived_with(earlier_root, root):
+            continue
+        archived = archive_review(root, folder)
+        if archived is None:
+            print(f"kept the earlier review {folder.name}, its worktree has unsaved edits: "
+                  f"review.py --work {folder} worktree remove")
+            continue
+        _, review_state = archived
+        print(f"archived the earlier review {folder.name} ({review_state})")
+
+
+def archive_review(root, work):
+    """Moves an open review's work folder to _done/ beside it, without its worktrees and scratch files.
+
+    root is the git checkout that registered the worktrees. Returns (archived folder, review state), or None when
+    the review's worktree has unsaved edits: the review then stays open and unchanged.
+    """
+    with lock_state(work):
+        state = load_state(work)
+        worktree = state.get("worktree")
+        if worktree and check_worktree(root, worktree["path"], worktree["baseline"]) == "ok" \
+                and has_worktree_edits(worktree):
+            return None
+        remove_worktrees(root, state)
+        for name in ARCHIVE_DROPPED:
+            remove_path(work / name)
+        save_state(work, state)
+        review_state = get_review_state(state, load_review(work))
+    archive = work.parent / ARCHIVE_FOLDER
+    archive.mkdir(exist_ok=True)
+    archived = get_free_path(archive, work.name)
+    work.rename(archived)
+    return archived, review_state
+
+
+def run_finish(arguments):
+    work = find_work(arguments)
+    if work.parent.name == ARCHIVE_FOLDER:
+        raise ReviewError(f"{work} is already archived")
+    root = Path(load_state(work)["root"])
+    if not root.exists():
+        # Its checkout was deleted; git finds the shared worktree list from this one.
+        root, _ = locate_root()
+    archived = archive_review(root, work)
+    if archived is None:
+        raise ReviewError("the worktree has unsaved edits; patch save or worktree reset first")
+    archived_folder, review_state = archived
+    print(f"archived: {archived_folder} ({review_state})")
+
+
+def remove_path(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def find_work(arguments):
@@ -1786,6 +1893,10 @@ def run_status(arguments):
         print(f"code since init: {'unchanged' if same else 'changed'}")
     print(f"steps done: {', '.join(state['steps']) or 'none'}")
     print(format_auto(read_auto(state)))
+    earlier = state.get("earlier")
+    if earlier:
+        answer = review.get("earlier") if isinstance(review, dict) else None
+        print(format_earlier(earlier, len(state["files"])) + (f"; answer: {answer}" if answer else ""))
     print_triage_record(review)
     print(f"findings: {summarize_findings(review)}")
     print_session_plan(state, review)
@@ -1849,6 +1960,31 @@ def require_sessions_answer(review, state):
         raise ReviewError("review.json answers \"sessions\": \"auto\"; run auto on before mark triage")
 
 
+def require_earlier_answer(review, state):
+    """Raises ReviewError when init found an earlier review with open findings and review.json lacks the setup's
+    Earlier review answer."""
+    if state.get("earlier") and review.get("earlier") not in EARLIER_ANSWERS:
+        raise ReviewError("init found an earlier review of this code with open findings; ask the Earlier review "
+                          "question and record its answer as \"earlier\": \"fresh\" or \"recheck\" in review.json "
+                          "before mark triage")
+
+
+def run_earlier(arguments):
+    state = load_state(find_work(arguments))
+    earlier = state.get("earlier")
+    if not earlier:
+        raise ReviewError("init found no earlier review of this code with open findings")
+    review = load_review(Path(earlier["path"]))
+    if not isinstance(review, dict):
+        raise ReviewError(f"no readable review.json in {earlier['path']}")
+    print(format_earlier(earlier, len(state["files"])))
+    for section in (review.get("sections") or {}).values():
+        for finding in section.get("findings") or []:
+            if finding.get("status", "open") == "open":
+                print(f"  {finding.get('id', '?')}  {finding.get('severity', '?')}  {finding.get('location', '?')}"
+                      f"  {finding.get('title', '')}")
+
+
 def load_triage(work, command):
     """Returns review.json as a dict; raises ReviewError when it is missing, invalid or holds no groups."""
     review = load_review(work)
@@ -1891,7 +2027,9 @@ def run_mark(arguments):
     state = load_state(work)
     group_step = GROUP_STEP.match(arguments.step)
     if arguments.step == "triage":
-        require_sessions_answer(require_full_coverage(work, state), state)
+        review = require_full_coverage(work, state)
+        require_sessions_answer(review, state)
+        require_earlier_answer(review, state)
     elif group_step:
         require_group_judged(work, int(group_step.group(1)))
     if arguments.step not in state["steps"]:
@@ -2095,7 +2233,8 @@ def run_check(arguments):
         print(f"recorded for tree {tree_key[:12]}")
         return
     matches = []
-    for folder in list_work_folders(work.parent):
+    work_base = work.parent.parent if work.parent.name == ARCHIVE_FOLDER else work.parent
+    for folder in list_all_work_folders(work_base):
         try:
             checks = load_state(folder).get("checks", [])
         except ReviewError:
@@ -5461,6 +5600,13 @@ def build_parser():
 
     commands.add_parser("status", help="show the state of the newest review").set_defaults(handler=run_status)
     commands.add_parser("tree-key", help="print the hash of the working state").set_defaults(handler=run_tree_key)
+
+    commands.add_parser(
+        "earlier", help="list the open findings of the earlier review init found"
+    ).set_defaults(handler=run_earlier)
+    commands.add_parser(
+        "finish", help="archive the review to _done/ without its worktrees and scratch files"
+    ).set_defaults(handler=run_finish)
 
     mark = commands.add_parser("mark", help="record a finished step")
     mark.add_argument("step")
