@@ -187,6 +187,17 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertEqual([(entry["path"], entry["added"], entry["deleted"]) for entry in state["files"]],
                          [("src/app.py", 1, 1)])
 
+    def test_since_option_with_path_reviews_only_that_path_since_the_tree(self):
+        recorded_tree = self.review("tree-key").strip()
+        self.write("src/app.py", "def run():\n    return 3\n")
+        self.write("src/other.py", "OTHER = 1\n")
+
+        _work, state = self.init_review("--since", recorded_tree, "--path", "src/app.py")
+
+        self.assertEqual((state["mode"], state["base_ref"]), ("diff", recorded_tree))
+        self.assertEqual([(entry["path"], entry["added"], entry["deleted"]) for entry in state["files"]],
+                         [("src/app.py", 1, 1)])
+
     def test_since_option_with_tree_gives_base_worktree_that_tree(self):
         recorded_tree = self.review("tree-key").strip()
         self.write("src/app.py", "def run():\n    return 3\n")
