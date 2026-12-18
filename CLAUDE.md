@@ -90,6 +90,17 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
     transcript, seen on 2.1.345), so hook input `session_title` is set from the first prompt on and does not tell
     a generated title from one the user set. `mcp__ccd_session_mgmt__get_session` with `self` does: its `label`
     marks a generated title.
+- Turn-end facts probed on Claude Code 2.1.352 in the terminal and the desktop app:
+  - `turn.complete` reports `answer` for an answered turn and `aborted` with an empty answer after Esc or stop. A
+    pending question or permission prompt keeps the turn open with no event. A dismissed question ends the turn as
+    `answer` with an empty answer in the terminal and as `aborted` in the desktop app.
+  - A Stop command hook fires before `turn.complete`, for answered turns only; its input `background_tasks` lists
+    the running background work. A running background Bash command does not delay the turn end, so a clear at that
+    point splits it.
+  - The model cannot run a plugin command through the Skill tool ("runs only when you type it at the prompt").
+  - `$.session.surfaces()` is `["terminal"]` in the terminal; in the desktop app `["desktop"]` for the chat in
+    front and `[]` for a chat in the background and at `session.start`. A prompt submitted after a clear runs, also
+    in a background desktop chat, which keeps its title and sidebar entry.
 - Commit messages: one line, `<type>: <subject>`, types `dev`, `feat`, `fix`, `misc`.
 - One commit per plugin (`<item>/plugins/<name>/` and its README lines), one per item's skill changes, one for
   hub-level files (`CLAUDE.md`, `.gitignore`, `tools/`); a README with hunks of several kinds is split by hunk.
