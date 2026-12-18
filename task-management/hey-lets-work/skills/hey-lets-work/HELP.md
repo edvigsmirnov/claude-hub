@@ -26,4 +26,4 @@ hey-lets-work: plan a large task and work through it across sessions.
 ```
 
 Topics: phrases, plan, phases, approach, research, examples, projects,
-files, helper.
+files, helper, gates.

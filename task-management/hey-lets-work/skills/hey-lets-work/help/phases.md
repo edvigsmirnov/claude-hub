@@ -6,11 +6,11 @@ hey-lets-work phases: what each kind of phase does, and how steps run.
   Never edits source.
 - design: the structure of the change: files, types, interfaces, data
   flow. You approve it; the next phase planning turns it into steps.
-- build: changes code in steps, each with its own check. A new feature
-  or a rework starts with research.
-- review: done-when, `/hey-review-my-code` and lint; last, unless the
-  approach places the review elsewhere. Reruns a passed check only
-  when a file in its scope changed.
+- build: changes code in steps, each with its own check, and names the
+  code it follows or the research behind it. Ends with a review gate.
+- review: done-when, lint, and a review of what changed since the gates
+  and where phases meet; last, unless the approach places the review
+  elsewhere. Reruns a passed check only when a file in its scope changed.
 
 ## Steps
 - A phase gets its steps when it starts, and you approve them first.

@@ -43,10 +43,11 @@ Worktree: <absolute path> on `<branch>`; only when the task has its own worktree
 <!-- kind: research | design | build | review; the phase list follows Approach; steps are added by the planning gate when a phase starts -->
 <!-- per-phase and per-step: research and design phases before every build phase -->
 <!-- per-step: every build step writes notes/<step>.md § Research and § Design (templates/STEP.md) before its first source edit -->
+<!-- build: every build phase and step names follows: <file:line> (the pattern it repeats) or research: <id>; research comes first when SKILL.md § Phases (Pattern or research) says so; each build phase ends with a review gate -->
 1. [ ] research (depth: <code | practice | deep>) — <topic>: <approach and references in notes/1.md> — check: <user approves the approach>
-2. [ ] build — <phase>: <outcome> — check: <how>
-   - 2.1 [ ] <step> — Claude ~<minutes or rounds> — check: <how>, run ~<minutes>
-3. [ ] review — done-when, `hey-review-my-code`, lint — check: findings fixed or listed
+2. [ ] build — <phase>: <outcome> — research: 1 — check: <how>
+   - 2.1 [ ] <step> — follows: <file:line> — Claude ~<minutes or rounds> — check: <how>, run ~<minutes>
+3. [ ] review — done-when, changes since the gates and where phases meet, lint — check: findings fixed or listed
 
 ## Inbox
 
