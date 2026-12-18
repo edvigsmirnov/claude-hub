@@ -62,3 +62,7 @@ live in `~/.cache/hey-lets-work/handoff/`.
 managed settings block skills-directory plugins, use `/hey-lets-work-save`, `/clear` and `/hey-lets-work-pickup`.
 Automatic sessions need the plugin's mod too; without it a handoff marker is never taken and the session waits as
 with `Sessions: manual`.
+
+Install `context-efficiency/context-guard` too. A session stops for its context on the guard's note, or before its
+context would pass `CONTEXT_GUARD_FIRST_WARNING` tokens (default `350000`); the skill cannot measure the context
+itself, so without the guard Claude estimates the size, and saves and automatic handoffs come late or not at all.
