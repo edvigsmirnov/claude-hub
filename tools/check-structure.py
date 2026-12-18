@@ -29,6 +29,7 @@ FRONTMATTER_KEY = re.compile(r"^([A-Za-z][\w-]*):\s*(.*)$")
 # A folder right after a host name ("example.edu/home/name/") is part of a web address, not a personal path.
 PERSONAL_PATH = re.compile(r"(?<![\w.-])(?:/home/[a-z_][\w.-]*/|/Users/[A-Za-z][\w.-]*/)|C:\\Users\\", re.IGNORECASE)
 PLUGIN_ROOT_PATH = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\s\"']+)")
+REQUIRED_WORD = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 DUPLICATE_MIN_BYTES = 200
 
 
@@ -102,6 +103,7 @@ class Checker:
         skills = self.list_parts(folder / "skills")
         plugins = self.list_parts(folder / "plugins")
         self.check_item_readme(folder)
+        required_modules = self.list_required_modules(folder)
         self.items.append(folder)
         for skill in skills:
             self.check_part_name(skill)
@@ -110,7 +112,7 @@ class Checker:
             self.check_part_name(plugin)
             self.check_plugin(plugin, {part.name: part for part in skills + plugins})
         for part in skills + plugins:
-            self.check_python_imports(part)
+            self.check_python_imports(part, required_modules)
             self.check_python_tests(part)
         self.check_rules(folder / "rules")
         self.check_files(folder)
@@ -203,10 +205,39 @@ class Checker:
             if not (hooks_file.parent / module).is_file():
                 self.report(hooks_file, 9, f"module {module} does not exist")
 
-    def check_python_imports(self, part):
+    def list_item_folders(self):
+        for category in CATEGORIES:
+            folder = self.root / category
+            if not folder.is_dir():
+                continue
+            for entry in list_entries(folder):
+                if not entry.is_dir():
+                    continue
+                if category == PROJECTS_CATEGORY:
+                    yield from (child for child in list_entries(entry) if child.is_dir())
+                else:
+                    yield entry
+
+    def list_required_modules(self, item):
+        """Returns the module names of the skill scripts of the other hub items that the item README's requires
+        names; installed, those skills sit beside the item's own, where its scripts import them from."""
+        readme = item / "README.md"
+        if not readme.is_file():
+            return set()
+        names = set(REQUIRED_WORD.findall(parse_frontmatter(readme.read_text(encoding="utf-8")).get("requires", "")))
+        modules = set()
+        for required in self.list_item_folders():
+            if required == item or required.name not in names or not (required / "skills").is_dir():
+                continue
+            for skill in list_entries(required / "skills"):
+                if skill.is_dir():
+                    modules |= {path.stem for path in skill.glob("*.py")}
+        return modules
+
+    def check_python_imports(self, part, required_modules):
         python_files = [path for path in walk_files(part) if path.suffix == ".py"]
         local_modules = {path.stem for path in python_files}
-        allowed = set(sys.stdlib_module_names) | {"__future__"} | local_modules
+        allowed = set(sys.stdlib_module_names) | {"__future__"} | local_modules | required_modules
         for path in python_files:
             try:
                 tree = ast.parse(path.read_text(encoding="utf-8"))

@@ -35,6 +35,14 @@ def replace(root, path, old, new):
     target.write_text(text.replace(old, new), encoding="utf-8")
 
 
+def import_shared_skill_script(root):
+    """Gives the shared item's skill a script with tests, and makes sample-item's run.py import it."""
+    shared_skill = f"{SHARED_ITEM}/skills/sample-shared-skill"
+    write(root, f"{shared_skill}/shared_tool.py", "NAME = 'shared'\n")
+    write(root, f"{shared_skill}/tests/test_shared_tool.py", "import shared_tool\n")
+    replace(root, f"{SKILL}/run.py", "import helper\n", "import helper\nimport shared_tool\n")
+
+
 def rename_item(root, new_name):
     (root / ITEM).rename(root / "code-review" / new_name)
     replace(root, f"code-review/{new_name}/README.md", "name: sample-item", f"name: {new_name}")
@@ -68,6 +76,7 @@ BREAK_CASES = {
     "missing hook script": (9, lambda root: replace(root, HOOKS, "hooks/guard.py", "hooks/missing.py")),
     "personal path": (10, lambda root: write(root, f"{SKILL}/notes.md", "See /home/someone/notes.")),
     "third-party import": (11, lambda root: replace(root, f"{SKILL}/run.py", "import json", "import requests")),
+    "import from an item requires does not name": (11, import_shared_skill_script),
     "copied file": (
         12,
         lambda root: [write(root, f"{part}/data.txt", "x" * 300) for part in (SKILL, f"{SHARED_ITEM}/skills/sample-shared-skill")],
@@ -100,6 +109,12 @@ class CheckStructureTest(unittest.TestCase):
                 shutil.copytree(VALID, self.root)
                 replace(self.root, RULE, RULE_PATHS, form)
                 self.assertEqual(check_structure.check(self.root), [])
+
+    def test_import_from_an_item_named_in_requires_passes(self):
+        import_shared_skill_script(self.root)
+        replace(self.root, f"{ITEM}/README.md", "requires: python3", "requires: python3, the sample-shared-item item")
+
+        self.assertEqual(check_structure.check(self.root), [])
 
     def test_home_folder_inside_web_address_passes(self):
         write(self.root, f"{SKILL}/notes.md", "See <https://www.example.edu/home/someone/page.html>.")
