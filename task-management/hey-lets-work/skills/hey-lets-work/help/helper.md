@@ -15,6 +15,7 @@ switch TASK                this Claude Code session works on TASK
 hook EVENT                 session-start, prompt or stop: plugin hooks
 split MAP [--write]        move line ranges into notes files
 minutes                    Claude working time since the last LOG.md line
+handoff                    next session by itself; counted in sessions.json
 ```
 All but hook take --dir PATH (start folder) and --task TASK.
 
