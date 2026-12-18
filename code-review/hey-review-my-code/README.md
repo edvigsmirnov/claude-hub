@@ -70,7 +70,8 @@ On Windows use Git Bash; when `python3` is missing, Claude runs `python` or `py 
 
 A long review runs over several sessions. A session stops before its context would pass `CONTEXT_GUARD_FIRST_WARNING`
 tokens (default `350000`), the setting the `context-guard` plugin uses for its first note; set it in the `env` key
-of `~/.claude/settings.json` to change both.
+of `~/.claude/settings.json` to change both. The review measures the context itself, so it stops without the
+plugin; installing `context-efficiency/context-guard` adds its note as a second stop signal.
 
 `/hey-review-my-code-fresh-session` is a mod command and needs a Claude Code version with mods; without them, or
 when managed settings block skills-directory plugins, use `/clear` and `/hey-review-my-code`.
