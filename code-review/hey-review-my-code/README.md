@@ -46,7 +46,8 @@ at the start of every session, about 500 tokens of context each.
 
 `[target]` names what to review in words: "my branch", "the uncommitted changes", "all code", "src/auth", "MR 42";
 add "task: PROJ-101" to check the change against what its ticket asks. `[IDs]` are finding IDs such as `B1 D2`, or
-`all`; without them the fix command asks.
+`all`; without them the fix command asks. "since a1b2c3d" reviews from exactly that commit, with no merge base.
+The script's `estimate` command sizes a review without starting one; hey-lets-work review gates use it.
 
 Optional tools:
 

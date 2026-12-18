@@ -13,8 +13,8 @@ hey-review-my-code: review code changes and report only proven findings.
 ```
 
 ## Words
-- [target]: what to review, in words: my branch, all code, src/auth,
-  MR 42. Add task: PROJ-101 to check it against what its ticket asks.
+- [target]: in words: my branch, all code, src/auth, MR 42, since
+  a1b2c3d. Add task: PROJ-101 to check it against what its ticket asks.
 - finding: a problem the review proved by running code. Its ID is the
   area letter and a number, such as B1 (correctness) or D2 (design).
 - [IDs]: finding IDs such as B1 D2, or all; without them it asks.

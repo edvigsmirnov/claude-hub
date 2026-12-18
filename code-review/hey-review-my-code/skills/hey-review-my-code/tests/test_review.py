@@ -164,6 +164,107 @@ class ReviewScriptTest(unittest.TestCase):
         _work, state = self.init_review("--base", "main")
         self.assertEqual((state["base_ref"], state["base"]), ("main", self.base))
 
+    def test_since_option_with_commit_reviews_from_that_commit_not_the_merge_base(self):
+        main_head = self.git(self.repo, "rev-parse", "main")
+
+        _work, state = self.init_review("--since", "main")
+
+        self.assertEqual((state["base_ref"], state["base"]), ("main", main_head))
+        files = {entry["path"]: (entry["added"], entry["deleted"]) for entry in state["files"]}
+        self.assertEqual(files["main-only.txt"], (0, 1))
+
+    def test_since_option_with_tree_reviews_only_changes_after_that_working_state(self):
+        recorded_tree = self.review("tree-key").strip()
+        self.write("src/app.py", "def run():\n    return 3\n")
+        before = self.capture_user_state()
+
+        _work, state = self.init_review("--since", recorded_tree)
+
+        self.assertEqual(self.capture_user_state(), before)
+        self.assertEqual(state["base_ref"], recorded_tree)
+        self.assertEqual(self.git(self.repo, "rev-parse", f"{state['base']}^{{tree}}"), recorded_tree)
+        self.assertEqual(self.git(self.repo, "rev-parse", f"{state['base']}^"), self.feature_head)
+        self.assertEqual([(entry["path"], entry["added"], entry["deleted"]) for entry in state["files"]],
+                         [("src/app.py", 1, 1)])
+
+    def test_since_option_with_tree_gives_base_worktree_that_tree(self):
+        recorded_tree = self.review("tree-key").strip()
+        self.write("src/app.py", "def run():\n    return 3\n")
+        self.init_review("--since", recorded_tree)
+
+        base = self.read_worktree_paths(self.review("worktree", "create", "--base"))["base worktree"]
+
+        self.assertEqual((base / "src/extra file.py").read_text(), "EXTRA = 1\n")
+        self.assertEqual((base / "src/app.py").read_text(), "def run():\n    return 2\n")
+        self.review("worktree", "remove")
+
+    def test_since_option_with_unknown_id_stops_without_work_folder(self):
+        error = self.read_review_error("init", "--since", "0123456789abcdef0123456789abcdef01234567")
+
+        self.assertIn("unknown commit or tree for --since: 0123456789abcdef0123456789abcdef01234567", error)
+        self.assertNotIn("work dir", error)
+
+    def test_since_option_refused_together_with_base(self):
+        error = self.read_review_error("init", "--since", "main", "--base", "main")
+
+        self.assertIn("argument --base: not allowed with argument --since", error)
+
+    def write_estimate_folder(self, source_lines, docs_lines):
+        """Writes a plain folder whose files are 8 bytes a line, so 2 tokens a line."""
+        folder = self.top / "plain folder"
+        self.write("a.py", "AB = 12\n" * source_lines, folder=folder)
+        self.write("notes.md", "word 12\n" * docs_lines, folder=folder)
+        return folder
+
+    def test_estimate_of_small_folder_gives_one_session_that_fits(self):
+        folder = self.write_estimate_folder(source_lines=500, docs_lines=50)
+
+        output = self.review("estimate", cwd=folder)
+
+        self.assertEqual(output.splitlines(), [
+            "estimate: base none, whole files; files 2 (docs 1, source 1), +550 -0",
+            "estimate: reading ~1.1k tokens, code ~1.0k; sessions 1 (80.0k tokens of code each, the triage's packing)",
+            "estimate: one group of this size grows the context ~136.5k tokens; start ~53.0k; "
+            "fits one session of ~350.0k: yes",
+        ])
+
+    def test_estimate_over_one_packing_gives_two_sessions_and_no_fit_under_small_budget(self):
+        folder = self.write_estimate_folder(source_lines=45_000, docs_lines=0)
+        self.env["CONTEXT_GUARD_FIRST_WARNING"] = "200000"
+
+        lines = self.review("estimate", cwd=folder).splitlines()
+
+        self.assertEqual(lines[1], "estimate: reading ~90.0k tokens, code ~90.0k; sessions 2 "
+                                   "(80.0k tokens of code each, the triage's packing)")
+        self.assertEqual(lines[2], "estimate: one group of this size grows the context ~182.8k tokens; start ~53.0k; "
+                                   "fits one session of ~200.0k: no")
+
+    def test_estimate_of_docs_only_gives_no_sessions(self):
+        folder = self.write_estimate_folder(source_lines=0, docs_lines=50)
+        (folder / "a.py").unlink()
+
+        lines = self.review("estimate", cwd=folder).splitlines()
+
+        self.assertEqual(lines[1], "estimate: reading ~0.1k tokens, code ~0.0k; sessions 0 "
+                                   "(80.0k tokens of code each, the triage's packing)")
+
+    def test_estimate_since_tree_sizes_later_changes_and_writes_no_work_folder(self):
+        recorded_tree = self.review("tree-key").strip()
+        self.write("src/app.py", "def run():\n    return 3\n")
+
+        lines = self.review("estimate", "--since", recorded_tree).splitlines()
+
+        self.assertRegex(lines[0], rf"^estimate: base {recorded_tree} \([0-9a-f]{{7}}\); files 1 \(source 1\), \+1 -1$")
+        self.assertFalse((self.repo / ".git" / "hey-review-my-code").exists())
+
+    def test_since_option_refused_outside_git(self):
+        folder = self.top / "plain folder"
+        self.write("a.py", "A = 1\n", folder=folder)
+
+        error = self.read_review_error("init", "--since", "main", cwd=folder)
+
+        self.assertIn("--base, --since and --mr need a git repository", error)
+
     def test_file_classes(self):
         self.write("tests/helpers.py", "X = 1\n")
         self.write("web/button.spec.ts", "it()\n")

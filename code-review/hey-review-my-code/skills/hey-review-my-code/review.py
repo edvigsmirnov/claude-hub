@@ -182,6 +182,8 @@ DEFAULT_CONTEXT_BUDGET_TOKENS = 350_000
 # about 136k tokens plus half the group's code size; the code size alone predicts the growth poorly.
 GROUP_CONTEXT_BASE_TOKENS = 136_000
 GROUP_CONTEXT_TOKENS_PER_CODE_TOKEN = 0.52
+# Median context at the start of those 20 sessions.
+REVIEW_SESSION_START_TOKENS = 53_000
 # The context size is in the last assistant entry's usage; the tail holds it even for a long session.
 TRANSCRIPT_TAIL_BYTES = 400_000
 AUTO_SESSIONS_MAX = 20
@@ -1185,14 +1187,17 @@ def describe_changes(root, arguments):
         return "mr", base_ref, base, head, list_changed_files(root, "mr", base, head, pathspec)
 
     require_no_unmerged_files(root)
-    if arguments.whole or (arguments.path and not arguments.base) or head is None:
+    since = arguments.since
+    if arguments.whole or (arguments.path and not (arguments.base or since)) or head is None:
         listed = run_git(
             root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *pathspec,
         ).stdout.decode("utf-8", "surrogateescape").split("\0")
         existing = sorted({path for path in listed if path and (root / path).is_file()})
         return "whole", None, None, head, list_whole_files(root, existing)
 
-    if arguments.base:
+    if since:
+        base_ref, base = since, resolve_exact_base(root, since)
+    elif arguments.base:
         base_commit = resolve_commit(root, arguments.base)
         if base_commit is None:
             raise ReviewError(f"unknown base ref: {arguments.base}")
@@ -1209,6 +1214,20 @@ def describe_changes(root, arguments):
     with open_snapshot_index(root) as env:
         files = list_changed_files(root, "diff", base, head, pathspec, env)
     return "diff", base_ref, base, head, files
+
+
+def resolve_exact_base(root, treeish):
+    """Returns the commit to review from: the commit itself, or for a tree a snapshot commit on HEAD holding it.
+
+    The base worktree and the co-change history need a commit, so a tree such as a recorded tree key is wrapped.
+    """
+    commit = resolve_commit(root, treeish)
+    if commit:
+        return commit
+    tree = run_git(root, "rev-parse", "--verify", "--quiet", f"{treeish}^{{tree}}", check=False)
+    if tree.returncode != 0:
+        raise ReviewError(f"unknown commit or tree for --since: {treeish}")
+    return create_snapshot_commit(root, tree.stdout.decode().strip())
 
 
 def describe_folder(root, arguments):
@@ -1313,14 +1332,19 @@ def format_tokens(value):
     return "-" if value is None else f"{value / 1000:.1f}k"
 
 
-def print_files(files):
+def format_file_totals(files):
+    """Returns the file count by class and the added and deleted lines, such as "3 (docs 1, source 2), +9 -4"."""
     totals = {}
     for entry in files:
         totals[entry["class"]] = totals.get(entry["class"], 0) + 1
     added = sum(entry["added"] or 0 for entry in files)
     deleted = sum(entry["deleted"] or 0 for entry in files)
     breakdown = ", ".join(f"{name} {count}" for name, count in sorted(totals.items()))
-    print(f"files: {len(files)} ({breakdown}), +{added} -{deleted}")
+    return f"{len(files)} ({breakdown}), +{added} -{deleted}"
+
+
+def print_files(files):
+    print(f"files: {format_file_totals(files)}")
     reading = sum(entry.get("tokens") or 0 for entry in files)
     print(f"reading: ~{format_tokens(reading)} tokens; sessions at {format_tokens(SESSION_READ_TOKENS)} "
           f"each: {count_sessions(reading)}")
@@ -1330,19 +1354,42 @@ def print_files(files):
               + (f"  ({entry['note']})" if entry.get("note") else ""))
 
 
-def run_init(arguments):
-    root, root_kind = locate_root()
+def read_review_target(root, root_kind, arguments):
+    """Returns mode, base ref, base commit, head commit and the target's files with their class and reading size."""
     if root_kind == "git":
         mode, base_ref, base, head, files = describe_changes(root, arguments)
     else:
-        if arguments.base or arguments.mr is not None:
-            raise ReviewError("--base and --mr need a git repository")
+        if arguments.base or arguments.since or arguments.mr is not None:
+            raise ReviewError("--base, --since and --mr need a git repository")
         mode, base_ref, base, head, files = describe_folder(root, arguments)
 
     generated = read_generated_attributes(root, [entry["path"] for entry in files]) if root_kind == "git" else set()
     for entry in files:
         entry["class"] = classify_file(entry["path"], entry["binary"], generated, entry.get("kind"))
     add_reading_sizes(root, mode, base, head, files)
+    return mode, base_ref, base, head, files
+
+
+def run_estimate(arguments):
+    root, root_kind = locate_root()
+    _mode, base_ref, base, _head, files = read_review_target(root, root_kind, arguments)
+    budget = read_context_budget()
+    base_text = f"{base_ref} ({base[:7]})" if base else "none, whole files"
+    print(f"estimate: base {base_text}; files {format_file_totals(files)}")
+    reading = sum(entry.get("tokens") or 0 for entry in files)
+    code = sum(entry.get("tokens") or 0 for entry in files if entry["class"] in GROUPED_CLASSES)
+    sessions = count_sessions(code) if code else 0
+    print(f"estimate: reading ~{format_tokens(reading)} tokens, code ~{format_tokens(code)}; sessions {sessions} "
+          f"({format_tokens(SESSION_READ_TOKENS)} tokens of code each, the triage's packing)")
+    growth = estimate_group_context(code)
+    fits = "yes" if REVIEW_SESSION_START_TOKENS + growth <= budget else "no"
+    print(f"estimate: one group of this size grows the context ~{format_tokens(growth)} tokens; start "
+          f"~{format_tokens(REVIEW_SESSION_START_TOKENS)}; fits one session of ~{format_tokens(budget)}: {fits}")
+
+
+def run_init(arguments):
+    root, root_kind = locate_root()
+    mode, base_ref, base, head, files = read_review_target(root, root_kind, arguments)
 
     work_base = get_work_base(root, root_kind)
     work = create_work_folder(work_base, head[:7] if head else "nohead")
@@ -5623,11 +5670,22 @@ def build_parser():
     init = commands.add_parser("init", help="create a work folder and list the changed files")
     target = init.add_mutually_exclusive_group()
     target.add_argument("--base", help="review changes since the merge base with REF")
+    target.add_argument("--since", metavar="TREEISH", help="review changes since exactly this commit or tree")
     target.add_argument("--mr", type=int, help="review GitHub pull request or GitLab merge request N")
     target.add_argument("--whole", action="store_true", help="review every file as new code")
     init.add_argument("--remote", default="origin", help="remote of the merge request")
     init.add_argument("--path", nargs="+", default=[], help="limit the review to these paths")
     init.set_defaults(handler=run_init)
+
+    estimate = commands.add_parser("estimate", help="size a review of the target without starting one")
+    estimate_target = estimate.add_mutually_exclusive_group()
+    estimate_target.add_argument("--base", help="size the changes since the merge base with REF")
+    estimate_target.add_argument(
+        "--since", metavar="TREEISH", help="size the changes since exactly this commit or tree",
+    )
+    estimate_target.add_argument("--whole", action="store_true", help="size every file as new code")
+    estimate.add_argument("--path", nargs="+", default=[], help="limit the estimate to these paths")
+    estimate.set_defaults(handler=run_estimate, mr=None, remote="origin")
 
     commands.add_parser("status", help="show the state of the newest review").set_defaults(handler=run_status)
     commands.add_parser("tree-key", help="print the hash of the working state").set_defaults(handler=run_tree_key)
