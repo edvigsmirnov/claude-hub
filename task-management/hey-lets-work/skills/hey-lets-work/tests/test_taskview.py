@@ -1822,6 +1822,23 @@ class PhaseRecordTest(TaskFolderTest):
 
         self.assertIn(f"\nPhase start: {head[:7]} (tree {tree[:7]}) at 2026-12-10T09:07 UTC\n", out)
 
+    def test_resume_asks_to_record_start_of_current_build_phase_without_one(self):
+        self.init_repository()
+
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+
+        self.assertIn("\n! Phase: phase 3 has no start record, so its review gate has no base; run taskview.py phase"
+                      " start 3 (with --at <commit> when its work began earlier).\n", out)
+
+    def test_resume_does_not_ask_for_start_of_non_build_phase(self):
+        self.init_repository()
+        plan = self.folder / "PLAN.md"
+        plan.write_text(plan.read_text().replace("3. [ ] build — current phase", "3. [ ] design — current phase"))
+
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+
+        self.assertNotIn("! Phase:", out)
+
     def test_close_counts_steps_added_since_start(self):
         self.init_repository()
         self.run_phase("start", "3")
@@ -1854,6 +1871,19 @@ class PhaseRecordTest(TaskFolderTest):
         self.assertEqual(out, f"recorded phase 3 start: build, 2 planned steps, commit {first[:7]}, "
                               f"tree {first_tree[:7]}\n")
         self.assertEqual(git(self.root, "rev-parse", "refs/hey-lets-work/sample/phase-3-start"), first_tree)
+
+    def test_start_at_commit_names_untracked_files_that_count_as_phase_changes(self):
+        head = self.init_repository()
+        (self.root / "src" / "probe.py").write_text("PROBE = 1\n", encoding="utf-8")
+        (self.root / "notes.txt").write_text("note\n", encoding="utf-8")
+
+        _, out, _ = self.run_phase("start", "3", "--at", "HEAD")
+
+        self.assertEqual(out.splitlines()[1:], ["2 untracked files count as changes of this phase: the tree of HEAD"
+                                                " holds no untracked files; leave out those older than the phase at"
+                                                " its review gate"])
+        self.assertEqual(git(self.root, "rev-parse", "refs/hey-lets-work/sample/phase-3-start"),
+                         git(self.root, "rev-parse", f"{head}^{{tree}}"))
 
     def test_start_at_unknown_id_fails_and_records_nothing(self):
         self.init_repository()
@@ -2071,6 +2101,16 @@ class GateTest(TaskFolderTest):
 
         self.assertIn(f"\n! Gate: phase 3 due (2 review sessions since {base[:7]}); run the review gate at this step"
                       " end.\n", out)
+
+    def test_resume_warns_at_phase_end_whatever_the_change_size(self):
+        base = self.start_phase()
+        self.write_file("src/app.py", "print(2)\n")
+        self.close_open_steps()
+
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+
+        self.assertIn(f"\n! Gate: phase 3 due at phase end (1 review session since {base[:7]}); run the review gate at"
+                      " this step end.\n", out)
 
     def test_resume_stays_quiet_when_gate_is_not_due(self):
         self.start_phase()

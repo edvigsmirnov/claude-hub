@@ -644,7 +644,7 @@ def build_resume(folder, holders, directory, with_status, session_name_line=None
             if later > 0:
                 out.append(f"... {later} more phases")
             out.append(describe_position(phases, current))
-            out += describe_phase_start(folder, phase_id)
+            out += describe_phase_start(folder, phase_id, phases[current][2])
         out += find_numbering_problems(phases)
         out += find_build_problems(phases)
         out += find_gate_problems(folder, phases)
@@ -1354,14 +1354,26 @@ def record_phase(folder, root, phase_id, event, at=None):
         ledger.write(json.dumps(entry) + "\n")
     where = f"commit {commit[:7] if commit else 'none'}, tree {tree[:7]}" if tree else "no git snapshot"
     if event == "start":
-        return [f"recorded phase {phase_id} start: {entry['kind']}, {entry['steps']} planned steps, {where}"]
+        out = [f"recorded phase {phase_id} start: {entry['kind']}, {entry['steps']} planned steps, {where}"]
+        untracked = run_git(root, "ls-files", "--others", "--exclude-standard") if at else None
+        if untracked:
+            count = len(untracked.splitlines())
+            out.append(f"{count} untracked file{'s' if count != 1 else ''} count as changes of this phase: the tree of"
+                       f" {at} holds no untracked files; leave out those older than the phase at its review gate")
+        return out
     counted = f"{planned['steps']} planned" if planned else "no start recorded"
     return [f"recorded phase {phase_id} close: {entry['steps']} steps, {counted}, {where}"]
 
 
-def describe_phase_start(folder, phase_id):
+def describe_phase_start(folder, phase_id, body):
+    """Return the `Phase start:` line, or for a build phase with no start record a warning to record one."""
     start = find_phase_record(folder, phase_id, "start")
-    if start is None or not start["tree"]:
+    if start is None:
+        if read_phase_kind(body) != "build":
+            return []
+        return [f"! Phase: phase {phase_id} has no start record, so its review gate has no base; run taskview.py"
+                f" phase start {phase_id} (with --at <commit> when its work began earlier)."]
+    if not start["tree"]:
         return []
     commit = start["commit"][:7] if start["commit"] else "no commit"
     return [f"Phase start: {commit} (tree {start['tree'][:7]}) at {start['time']} UTC"]
