@@ -175,6 +175,8 @@ GROUP_CONTEXT_TOKENS_PER_CODE_TOKEN = 0.52
 # The context size is in the last assistant entry's usage; the tail holds it even for a long session.
 TRANSCRIPT_TAIL_BYTES = 400_000
 AUTO_SESSIONS_MAX = 20
+# The setup's Sessions question: each next session started by the user, or automatically.
+SESSIONS_ANSWERS = ("manual", "auto")
 MUTATION_KEYS = ("group", "path", "find", "replace", "command", "note")
 # code-maat's default of 5 shared commits finds almost no partners in a history under 200 commits.
 CO_CHANGE_MIN_SHARED = 5
@@ -1819,6 +1821,7 @@ def run_tree_key(arguments):
 
 
 def require_full_coverage(work, state):
+    """Returns review.json as a dict; raises ReviewError while it is missing or leaves a file out of the triage."""
     review = load_review(work)
     if review is None:
         raise ReviewError("record the triage in review.json before mark triage")
@@ -1829,6 +1832,21 @@ def require_full_coverage(work, state):
         raise ReviewError("triage does not cover the review; add each file to a group or to \"excluded\" "
                           "with a reason:\n" + "\n".join(coverage["problems"]))
     print(format_coverage(coverage))
+    return review
+
+
+def require_sessions_answer(review, state):
+    """Raises ReviewError when a review of several reading groups lacks the setup's Sessions answer, or answers
+    `auto` while automatic sessions are off."""
+    group_count = len(review.get("groups") or [])
+    if group_count < 2:
+        return
+    answer = review.get("sessions")
+    if answer not in SESSIONS_ANSWERS:
+        raise ReviewError(f"the review has {group_count} reading groups; ask the Sessions question and record its "
+                          f"answer as \"sessions\": \"manual\" or \"auto\" in review.json before mark triage")
+    if answer == "auto" and not read_auto(state).get("on"):
+        raise ReviewError("review.json answers \"sessions\": \"auto\"; run auto on before mark triage")
 
 
 def load_triage(work, command):
@@ -1873,7 +1891,7 @@ def run_mark(arguments):
     state = load_state(work)
     group_step = GROUP_STEP.match(arguments.step)
     if arguments.step == "triage":
-        require_full_coverage(work, state)
+        require_sessions_answer(require_full_coverage(work, state), state)
     elif group_step:
         require_group_judged(work, int(group_step.group(1)))
     if arguments.step not in state["steps"]:

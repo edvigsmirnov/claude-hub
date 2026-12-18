@@ -536,6 +536,47 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("triage", load_steps(work))
         self.assertIn("files read: 3 of 5 source and test; excluded: 2", self.review("status"))
 
+    def write_two_group_triage(self, sessions_answer=None):
+        work, _state = self.init_review("--whole")
+        groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "src/extra file.py"]},
+                  {"name": "tests", "files": ["tests/test_app.py", ".gitignore"]}]
+        review = {"groups": groups}
+        if sessions_answer is not None:
+            review["sessions"] = sessions_answer
+        (work / "review.json").write_text(json.dumps(review))
+        return work
+
+    def test_mark_triage_refuses_several_groups_without_a_valid_sessions_answer(self):
+        for answer in (None, "sometimes"):
+            with self.subTest(answer=answer):
+                work = self.write_two_group_triage(answer)
+
+                error = self.read_review_error("mark", "triage")
+
+                self.assertIn("the review has 2 reading groups; ask the Sessions question and record its answer as "
+                              "\"sessions\": \"manual\" or \"auto\" in review.json before mark triage", error)
+                self.assertNotIn("triage", load_steps(work))
+
+    def test_mark_triage_accepts_several_groups_with_a_sessions_answer(self):
+        cases = (("manual", []), ("auto", ["auto", "on"]))
+        for answer, setup in cases:
+            with self.subTest(answer=answer):
+                work = self.write_two_group_triage(answer)
+                if setup:
+                    self.review(*setup)
+
+                self.review("mark", "triage")
+
+                self.assertIn("triage", load_steps(work))
+
+    def test_mark_triage_refuses_an_auto_answer_while_automatic_sessions_are_off(self):
+        work = self.write_two_group_triage("auto")
+
+        error = self.read_review_error("mark", "triage")
+
+        self.assertIn("review.json answers \"sessions\": \"auto\"; run auto on before mark triage", error)
+        self.assertNotIn("triage", load_steps(work))
+
     def test_mark_group_refuses_while_an_area_has_not_judged_every_group_file(self):
         work, _state = self.init_review("--whole")
         files = ["src/app.py", "tests/test_app.py"]
