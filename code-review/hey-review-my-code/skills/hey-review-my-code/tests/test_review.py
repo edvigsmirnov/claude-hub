@@ -19,6 +19,14 @@ def load_steps(work):
     return json.loads((work / "state.json").read_text())["steps"]
 
 
+def write_steps(work, steps):
+    """Records steps as done in the review's state, as a test's arrangement."""
+    state_path = work / "state.json"
+    state = json.loads(state_path.read_text())
+    state["steps"] = steps
+    state_path.write_text(json.dumps(state))
+
+
 class ReviewScriptTest(unittest.TestCase):
     """Runs review.py against a temporary repo whose path holds spaces."""
 
@@ -405,6 +413,7 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertTrue(state["files"], "init listed no files")
         review = {"groups": [{"name": "app", "files": [state["files"][0]["path"]]}], "areas": ["correctness"]}
         (work / "review.json").write_text(json.dumps(review))
+        return work
 
     def test_status_prints_context_budget_from_guard_setting(self):
         for setting, expected in ((None, "~350.0k"), ("420000", "~420.0k")):
@@ -535,6 +544,74 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("files read: 3 of 5 source and test; excluded: 2", output)
         self.assertIn("triage", load_steps(work))
         self.assertIn("files read: 3 of 5 source and test; excluded: 2", self.review("status"))
+
+    def write_marked_review(self, fields, steps):
+        """Inits a whole review with two reading groups plus the given review.json fields and records steps as
+        done; returns the work folder."""
+        work, state = self.init_review("--whole")
+        paths = [entry["path"] for entry in state["files"]]
+        self.assertGreaterEqual(len(paths), 2, "init listed fewer than two files")
+        groups = [{"name": "first", "files": paths[:1]}, {"name": "second", "files": paths[1:2]}]
+        (work / "review.json").write_text(json.dumps({"groups": groups, **fields}))
+        write_steps(work, steps)
+        return work
+
+    def test_mark_fixes_refuses_until_earlier_steps_are_marked(self):
+        all_groups = ["triage", "group-1", "group-2"]
+        cases = (
+            ("nothing marked", {"areas": ["correctness"]}, [], "triage, group-1, group-2, seams"),
+            ("one group left", {"areas": ["correctness"]}, ["triage", "group-1", "seams"], "group-2"),
+            ("seams left", {"areas": ["correctness"]}, all_groups, "seams"),
+            ("test pass left", {"areas": ["correctness", "tests"]}, [*all_groups, "seams"], "tests"),
+        )
+        for name, fields, steps, missing in cases:
+            with self.subTest(name=name):
+                work = self.write_marked_review(fields, steps)
+
+                error = self.read_review_error("mark", "fixes")
+
+                self.assertIn(f"mark fixes comes after {missing}; finish and mark them first", error)
+                self.assertEqual(load_steps(work), steps)
+
+    def test_mark_fixes_needs_no_test_pass_when_tests_area_does_not_apply(self):
+        cases = (
+            ("not in areas", {"areas": ["correctness"]}),
+            ("skipped", {"areas": ["correctness", "tests"], "areasSkipped": {"tests": "no test code"}}),
+            ("section does not apply",
+             {"areas": ["correctness", "tests"], "sections": {"tests": {"applies": False, "reason": "no tests"}}}),
+        )
+        for name, fields in cases:
+            with self.subTest(name=name):
+                work = self.write_marked_review(fields, ["triage", "group-1", "group-2", "seams"])
+
+                output = self.review("mark", "fixes")
+
+                self.assertEqual(output, "steps done: triage, group-1, group-2, seams, fixes\n")
+                self.assertEqual(load_steps(work), ["triage", "group-1", "group-2", "seams", "fixes"])
+
+    def test_mark_fixes_refuses_without_reading_groups(self):
+        work, _state = self.init_review()
+        (work / "review.json").write_text(json.dumps({"areas": ["correctness"]}))
+
+        error = self.read_review_error("mark", "fixes")
+
+        self.assertIn("record the reading groups in review.json before mark fixes", error)
+
+    def test_mark_report_refuses_before_fixes(self):
+        work = self.write_marked_review({"areas": ["correctness"]}, ["triage", "group-1", "group-2", "seams"])
+
+        error = self.read_review_error("mark", "report")
+
+        self.assertIn("mark report comes after fixes; finish and mark them first", error)
+        self.assertNotIn("report", load_steps(work))
+
+    def test_mark_report_follows_fixes(self):
+        work = self.write_marked_review({"areas": ["correctness"]}, ["fixes"])
+
+        output = self.review("mark", "report")
+
+        self.assertEqual(output, "steps done: fixes, report\n")
+        self.assertEqual(load_steps(work), ["fixes", "report"])
 
     def write_two_group_triage(self, sessions_answer=None):
         work, _state = self.init_review("--whole")
@@ -758,13 +835,14 @@ class ReviewScriptTest(unittest.TestCase):
 
     def test_handoff_refuses_while_auto_is_off_without_progress_or_after_the_report(self):
         cases = (
-            ("off", ["auto", "off"], "no handoff: automatic sessions are off"),
-            ("no progress", [], None),
-            ("finished", ["mark", "report"], "no handoff: the review is finished"),
+            ("off", [], ["auto", "off"], "no handoff: automatic sessions are off"),
+            ("no progress", [], [], None),
+            ("finished", ["fixes"], ["mark", "report"], "no handoff: the review is finished"),
         )
-        for name, command, expected in cases:
+        for name, steps_done, command, expected in cases:
             with self.subTest(name=name):
-                self.write_one_group_review()
+                work = self.write_one_group_review()
+                write_steps(work, steps_done)
                 self.env["CLAUDE_CODE_SESSION_ID"] = "session-1"
                 self.review("auto", "on")
                 if command:
@@ -1030,6 +1108,7 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertTrue(self.review("status").startswith("state: in-progress\n"))
         finding = {"id": "B1", "severity": "blocker"}
         (work / "review.json").write_text(json.dumps({"sections": {"correctness": {"findings": [finding]}}}))
+        write_steps(work, ["fixes"])
         self.review("mark", "report")
         self.assertTrue(self.review("status").startswith("state: findings-open\n"))
         finding["status"] = "fixed"

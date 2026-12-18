@@ -12,7 +12,9 @@ Commands (run inside the reviewed repo or folder):
   tree-key
   mark STEP          (mark triage refuses while a source or test file is in no group and not excluded;
                       mark group-N refuses while an area other than tests lacks a file of group N in
-                      groups[N-1].judged.<area>; inside a Claude Code session it records the context size)
+                      groups[N-1].judged.<area>; inside a Claude Code session it records the context size;
+                      mark fixes refuses before triage, every group, seams and, when the tests area applies,
+                      tests are marked; mark report refuses before fixes)
   auto [on [--max N] | off]   (automatic sessions for this review; off by default, at most N in a row, 20)
   handoff            (inside a Claude Code session: the plugin clears the context and continues the review when the
                       turn ends; refused while auto is off, after the report, without a step marked since the last
@@ -2022,6 +2024,33 @@ def require_group_judged(work, number):
         )
 
 
+def has_test_pass(review):
+    """Returns True when the tests area applies: recorded in areas, not skipped, and its section not marked as
+    not applying."""
+    areas = review.get("areas") if isinstance(review.get("areas"), list) else []
+    skipped = review.get("areasSkipped") if isinstance(review.get("areasSkipped"), dict) else {}
+    sections = review.get("sections") if isinstance(review.get("sections"), dict) else {}
+    section = sections.get("tests")
+    is_marked_not_applying = isinstance(section, dict) and section.get("applies") is False
+    return "tests" in areas and "tests" not in skipped and not is_marked_not_applying
+
+
+def require_earlier_steps(work, state, step):
+    """Raises ReviewError naming the missing steps when mark fixes comes before triage, every group, the seam pass
+    and the test pass, or mark report before fixes."""
+    if step == "fixes":
+        review = load_triage(work, "mark fixes")
+        group_count = len(review["groups"]) if isinstance(review["groups"], list) else 0
+        needed = ["triage", *(f"group-{number}" for number in range(1, group_count + 1)), "seams"]
+        if has_test_pass(review):
+            needed.append("tests")
+    else:
+        needed = ["fixes"]
+    missing = [name for name in needed if name not in state["steps"]]
+    if missing:
+        raise ReviewError(f"mark {step} comes after {', '.join(missing)}; finish and mark them first")
+
+
 def run_mark(arguments):
     work = find_work(arguments)
     state = load_state(work)
@@ -2032,6 +2061,8 @@ def run_mark(arguments):
         require_earlier_answer(review, state)
     elif group_step:
         require_group_judged(work, int(group_step.group(1)))
+    elif arguments.step in ("fixes", "report"):
+        require_earlier_steps(work, state, arguments.step)
     if arguments.step not in state["steps"]:
         state["steps"].append(arguments.step)
     context = read_session_context_tokens() if group_step else None
