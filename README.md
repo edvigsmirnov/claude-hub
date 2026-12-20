@@ -59,9 +59,9 @@ when Claude reads or edits a matching file. Format:
   `## What it does` and `## How to use`, optional `## Install notes`. It addresses the people who install and use
   the item: what they run and what they get.
 - Python scripts and their tests use the standard library only (Python 3.10 or later), plus the skill scripts of
-  another hub item that the README's `requires` names; installed, that item's skills sit beside the item's own. Every skill or plugin
-  folder with Python code has a `tests/` folder with `unittest` suites (`test_*.py`) that cover its scripts and
-  hooks. A change to a script comes with a test that fails without the change.
+  another hub item that the README's `requires` names; installed, that item's skills sit beside the item's own.
+  Every skill or plugin folder with Python code has a `tests/` folder with `unittest` suites (`test_*.py`) that cover
+  its scripts and hooks. A change to a script comes with a test that fails without the change.
 - No personal paths, preferences or reply styles in item files. Examples use placeholders (`PROJ-101`,
   `feature-x`), never names, tickets or details of real projects. Settings a user may want to change are
   environment variables with documented defaults, set in the `env` key of `settings.json`.
