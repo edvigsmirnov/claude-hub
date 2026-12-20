@@ -1976,7 +1976,7 @@ class ClosedGateWarningTest(TaskFolderTest):
         self.assertEqual(self.gate_warnings(), [])
 
 
-HUB_REVIEW_SCRIPT =SCRIPT.parents[4] / "code-review" / "hey-review-my-code" / "skills" / "hey-review-my-code" / "review.py"
+HUB_REVIEW_SCRIPT = SCRIPT.parents[4] / "code-review" / "hey-review-my-code" / "skills" / "hey-review-my-code" / "review.py"
 HUB_WORK_SCRIPT = SCRIPT.parents[4] / "code-review" / "hey-review-my-work" / "skills" / "hey-review-my-work" / "work.py"
 
 
@@ -2076,6 +2076,16 @@ class GateTest(TaskFolderTest):
 
         self.assertEqual(self.run_view("gate"),
                          (0, f"gate: due (2 review sessions since {base[:7]}: code 0, work 2)\n", ""))
+
+    def test_failed_work_estimate_makes_the_size_unknown_and_names_the_skill(self):
+        self.install_work_script()
+        work_script = self.claude_dir / "skills" / "hey-review-my-work" / "work.py"
+        work_script.write_text("import sys\nsys.exit('error: unknown command estimate')\n")
+        self.start_phase()
+        self.write_code_tokens("src/app.py", 200_000)
+
+        self.assertEqual(self.run_view("gate"), (0, "gate: unknown (hey-review-my-work estimate failed: error: unknown "
+                                                    "command estimate)\n", ""))
 
     def test_closed_steps_make_gate_due_at_phase_end(self):
         base = self.start_phase()

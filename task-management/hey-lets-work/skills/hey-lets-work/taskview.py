@@ -1425,18 +1425,19 @@ def find_review_script(root, skill="hey-review-my-code", file_name="review.py"):
 
 def run_review_estimate(root, script, base):
     """Return (sessions, None) from a review skill's estimate since the base tree, or (None, reason): review.py
-    sizes code, hey-review-my-work's work.py documents, data and images."""
+    sizes code, hey-review-my-work's work.py documents, data and images. The reason names the skill."""
+    skill = script.parent.name
     try:
         result = subprocess.run([sys.executable, "-I", str(script), "estimate", "--since", base], cwd=root,
                                 capture_output=True, text=True, timeout=ESTIMATE_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
-        return None, f"estimate took over {ESTIMATE_TIMEOUT_SECONDS} s"
+        return None, f"{skill} estimate took over {ESTIMATE_TIMEOUT_SECONDS} s"
     except OSError as error:
-        return None, f"estimate did not start: {error}"
+        return None, f"{skill} estimate did not start: {error}"
     match = ESTIMATE_SESSIONS.search(result.stdout)
     if result.returncode != 0 or not match:
         problem = (result.stderr.strip().splitlines() or ["no sessions line"])[-1]
-        return None, f"estimate failed: {problem}"
+        return None, f"{skill} estimate failed: {problem}"
     return int(match.group(1)), None
 
 
