@@ -1977,6 +1977,7 @@ class ClosedGateWarningTest(TaskFolderTest):
 
 
 HUB_REVIEW_SCRIPT =SCRIPT.parents[4] / "code-review" / "hey-review-my-code" / "skills" / "hey-review-my-code" / "review.py"
+HUB_WORK_SCRIPT = SCRIPT.parents[4] / "code-review" / "hey-review-my-work" / "skills" / "hey-review-my-work" / "work.py"
 
 
 class GateTest(TaskFolderTest):
@@ -2038,6 +2039,43 @@ class GateTest(TaskFolderTest):
         self.write_file("README.md", "# Readme\n")
 
         self.assertEqual(self.run_view("gate"), (0, f"gate: not due (no code since {base[:7]})\n", ""))
+
+    def install_work_script(self):
+        """Copies the hub's hey-review-my-work work.py beside the copied review.py, as an install puts it."""
+        if not HUB_WORK_SCRIPT.is_file():
+            self.skipTest("hey-review-my-work is not in this repository, as it is in the hub")
+        script = self.claude_dir / "skills" / "hey-review-my-work" / "work.py"
+        script.parent.mkdir(parents=True)
+        shutil.copy2(HUB_WORK_SCRIPT, script)
+
+    def test_work_sizes_documents_and_data_beside_the_code(self):
+        cases = [
+            ("small document", {"README.md": 10}, "not due (1 review session since {base}: code 0, work 1)"),
+            ("code and document", {"src/app.py": 10, "README.md": 10},
+             "due (2 review sessions since {base}: code 1, work 1)"),
+            ("nothing changed", {}, "not due (no code or work since {base})"),
+        ]
+        self.install_work_script()
+        base = self.start_phase()
+        for name, files, verdict in cases:
+            with self.subTest(name):
+                git(self.root, "reset", "-q", "--hard")
+                git(self.root, "clean", "-q", "-fd", "--", "README.md", "docs", "src")
+                for path, tokens in files.items():
+                    self.write_code_tokens(path, tokens)
+
+                self.assertEqual(self.run_view("gate"), (0, f"gate: {verdict.format(base=base[:7])}\n", ""))
+
+    def test_line_changed_in_a_document_over_one_session_is_due(self):
+        self.install_work_script()
+        self.write_code_tokens("docs/large.md", 90_000)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "large document")
+        base = self.start_phase()
+        self.write_file("docs/large.md", "CD = 34\n" + "AB = 12\n" * 44_999)
+
+        self.assertEqual(self.run_view("gate"),
+                         (0, f"gate: due (2 review sessions since {base[:7]}: code 0, work 2)\n", ""))
 
     def test_closed_steps_make_gate_due_at_phase_end(self):
         base = self.start_phase()

@@ -1414,16 +1414,18 @@ def find_gate_base(folder, phase_id):
     return start["tree"] if start else None
 
 
-def find_review_script(root):
+def find_review_script(root, skill="hey-review-my-code", file_name="review.py"):
+    """Return the installed script of a review skill, user scope first, else None."""
     for claude_dir in (get_claude_dir(), root / ".claude"):
-        script = claude_dir / "skills" / "hey-review-my-code" / "review.py"
+        script = claude_dir / "skills" / skill / file_name
         if script.is_file():
             return script
     return None
 
 
 def run_review_estimate(root, script, base):
-    """Return (sessions, None) from hey-review-my-code's estimate since the base tree, or (None, reason)."""
+    """Return (sessions, None) from a review skill's estimate since the base tree, or (None, reason): review.py
+    sizes code, hey-review-my-work's work.py documents, data and images."""
     try:
         result = subprocess.run([sys.executable, "-I", str(script), "estimate", "--since", base], cwd=root,
                                 capture_output=True, text=True, timeout=ESTIMATE_TIMEOUT_SECONDS)
@@ -1438,10 +1440,31 @@ def run_review_estimate(root, script, base):
     return int(match.group(1)), None
 
 
-def describe_sessions(sessions, base):
-    if sessions == 0:
-        return f"no code since {base[:7]}"
-    return f"{sessions} review session{'s' if sessions != 1 else ''} since {base[:7]}"
+def describe_sessions(code_sessions, work_sessions, base):
+    """Words for the review size since the base; work_sessions is None when hey-review-my-work is not installed."""
+    total = code_sessions + (work_sessions or 0)
+    if total == 0:
+        return f"no code since {base[:7]}" if work_sessions is None else f"no code or work since {base[:7]}"
+    size = f"{total} review session{'s' if total != 1 else ''} since {base[:7]}"
+    return size if work_sessions is None else f"{size}: code {code_sessions}, work {work_sessions}"
+
+
+def estimate_gate_sessions(root, base):
+    """Return (code sessions, work sessions or None, None) for the change since the base, or (None, None, reason).
+    Work sessions are None when hey-review-my-work is not installed: then only code is sized."""
+    script = find_review_script(root)
+    if script is None:
+        return None, None, "hey-review-my-code is not installed"
+    code_sessions, reason = run_review_estimate(root, script, base)
+    if code_sessions is None:
+        return None, None, reason
+    work_script = find_review_script(root, "hey-review-my-work", "work.py")
+    if work_script is None:
+        return code_sessions, None, None
+    work_sessions, reason = run_review_estimate(root, work_script, base)
+    if work_sessions is None:
+        return None, None, reason
+    return code_sessions, work_sessions, None
 
 
 def build_gate(folder, root, phase_id):
@@ -1455,19 +1478,17 @@ def build_gate(folder, root, phase_id):
         return [f"gate: none (Approach says review: {placement})"]
     is_phase_end = all(is_closed(mark) for _, mark in parse_steps(body))
     base = find_gate_base(folder, phase_id)
-    script = find_review_script(root)
     if base is None:
-        sessions, reason = None, f"no start or gate recorded for phase {phase_id}; run taskview.py phase start {phase_id}"
-    elif script is None:
-        sessions, reason = None, "hey-review-my-code is not installed"
+        code_sessions, work_sessions = None, None
+        reason = f"no start or gate recorded for phase {phase_id}; run taskview.py phase start {phase_id}"
     else:
-        sessions, reason = run_review_estimate(root, script, base)
-    size = reason if sessions is None else describe_sessions(sessions, base)
+        code_sessions, work_sessions, reason = estimate_gate_sessions(root, base)
+    size = reason if code_sessions is None else describe_sessions(code_sessions, work_sessions, base)
     if is_phase_end:
         return [f"gate: due at phase end ({size})"]
-    if sessions is None:
+    if code_sessions is None:
         return [f"gate: unknown ({size})"]
-    if sessions > 1:
+    if code_sessions + (work_sessions or 0) > 1:
         return [f"gate: due ({size})"]
     return [f"gate: not due ({size})"]
 

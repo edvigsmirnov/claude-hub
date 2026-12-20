@@ -11,8 +11,8 @@ hey-lets-work gates: review gates, follows: and research:, phase records.
 - A build phase ends with a review of its changes since the last gate:
   /hey-review-my-code for code, /hey-review-my-work for other work.
 - A gate also runs mid-phase when the change since the last gate needs
-  more than one review session by hey-review-my-code's estimate, which
-  sizes code only: other work gets its gate at the phase end.
+  more than one review session: code and other work are sized by the
+  estimates of both review skills, added together.
 - The review phase covers only what changed since the gates, plus where
   phases meet. `review: none (reason)` in Approach turns gates off.
 
