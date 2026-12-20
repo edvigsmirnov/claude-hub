@@ -123,15 +123,16 @@ tools, methods or the areas that are checked:
 - **Sessions**, only when `status` plans more than one session: "This review needs <k> sessions; each next one
   starts with /clear and /hey-review-my-work continue. Go on?" Go on, or narrow the scope.
 
-The answers are the approval. Then, per field without a saved file, build its criteria, ask their approval and save
-them (`criteria.md` § Build, § Approve and save); a saved file the work outgrows gets its additions the same way
-(§ Reuse and update). Record the answered triage at the top level of `<work>/review.json`: `"task"`,
-`"taskSource"`, `"fields": ["level design"]` (empty when none), `"criteriaFiles": {"level design":
-".claude/review-criteria/level-design.md"}`, `"areas": ["task", ..., "field-level-design"]` (a field whose criteria
-were dropped has no area), `"groups": [{"name": "...", "files": ["..."], "judged": {}}]`,
-`"excluded": {"<path>": "<reason>"}` and, with more than one session, `"sessions": "manual"`. Then run `mark
-triage`; it refuses and names each missing part, each field area without an approved criteria file, and each file
-in no group and not excluded.
+The answers are the approval. Record the answered triage at once at the top level of `<work>/review.json`, so a
+new session finds it in `status`: `"task"`, `"taskSource"`, `"fields": ["level design"]` (empty when none),
+`"criteriaFiles": {"level design": ".claude/review-criteria/level-design.md"}` (the saved files reused),
+`"areas": ["task", ..., "field-level-design"]`, `"groups": [{"name": "...", "files": ["..."], "judged": {}}]`,
+`"excluded": {"<path>": "<reason>"}` and, with more than one session, `"sessions": "manual"`. Then, per field
+without a saved file, build its criteria, ask their approval, save them and add the file to `criteriaFiles`
+(`criteria.md` § Build, § Approve and save); a saved file the work outgrows gets its additions the same way
+(§ Reuse and update). A field whose criteria were dropped leaves `areas`. Then run `mark triage`; it refuses and
+names each missing part, each field area without an approved criteria file, and each file in no group and not
+excluded.
 
 ## 2. Review group by group
 

@@ -46,14 +46,12 @@ from review import (  # noqa: E402
     DATA_SUFFIXES,
     DOC_SUFFIXES,
     GROUP_STEP,
-    SESSION_READ_TOKENS,
     SKIPPED_FOLDERS,
     ReviewError,
     apply_patch,
     archive_earlier_reviews,
     archive_review,
     classify_file,
-    count_sessions,
     create_work_folder,
     create_worktrees,
     decode_source,
@@ -82,6 +80,7 @@ from review import (  # noqa: E402
     locate_root,
     open_snapshot_index,
     plan_sessions,
+    print_estimate_size,
     read_context_budget,
     read_file_diff,
     read_generated_attributes,
@@ -575,14 +574,7 @@ def run_estimate(arguments):
     the triage packs them into. Code is left out: hey-review-my-code's own estimate sizes it."""
     root, root_kind = locate_root()
     _mode, base_ref, base, _head, files = read_work_target(root, root_kind, arguments)
-    base_text = f"{base_ref} ({base[:7]})" if base else "none, whole files"
-    print(f"estimate: base {base_text}; files {format_file_totals(files)}")
-    reading = sum(entry.get("tokens") or 0 for entry in files)
-    work_tokens = sum(entry.get("tokens") or 0 for entry in files if entry["class"] in GROUPED_CLASSES)
-    sessions = count_sessions(work_tokens) if work_tokens else 0
-    print(f"estimate: reading ~{format_tokens(reading)} tokens, work ~{format_tokens(work_tokens)}; sessions "
-          f"{sessions} ({format_tokens(SESSION_READ_TOKENS)} tokens of prose, data and images each, the triage's "
-          "packing)")
+    work_tokens = print_estimate_size(base_ref, base, files, GROUPED_CLASSES, "work", "prose, data and images")
     growth, label = estimate_work_group_context(work_tokens, 1)
     print(f"estimate: one group of this size grows the context ~{format_tokens(growth)} tokens ({label})")
 
@@ -615,7 +607,8 @@ def run_criteria(arguments):
         header, criteria, problems = check_criteria(path.read_text(encoding="utf-8", errors="replace"))
         line = f"{relative}: {describe_criteria(header, criteria)}"
         if problems:
-            line += f"; {len(problems)} problems, shown by: criteria {relative}"
+            count = f"{len(problems)} problem{'s' if len(problems) != 1 else ''}"
+            line += f"; {count}, shown by: criteria {relative}"
         print(line)
 
 
@@ -680,7 +673,7 @@ def require_triage_record(work, state):
     if not isinstance(review.get("areas"), list) or not review["areas"]:
         problems.append("\"areas\": the ids of the areas that judge every group")
     problems += find_criteria_problems(Path(state["root"]), review)
-    groups =review["groups"] if isinstance(review.get("groups"), list) else []
+    groups = review["groups"] if isinstance(review.get("groups"), list) else []
     session_count = count_planned_sessions(state, groups)
     if session_count > 1 and review.get("sessions") != "manual":
         problems.append(f"\"sessions\": \"manual\", the answer to the Sessions question for {session_count} sessions")
@@ -759,7 +752,7 @@ def build_group_record(state, review, number, counts):
         work_tokens[file_class] = work_tokens.get(file_class, 0) + (entry.get("tokens") or 0)
     return {
         "session": session,
-        "position": 1 + sum(1 for point in earlier if GROUP_STEP.match(point["step"])) if session else None,
+        "position": get_next_group_position(state) if session else None,
         "context_before": earlier[-1]["context"] if earlier else None,
         "context_after": counts["context"],
         "work_tokens": work_tokens,
@@ -788,11 +781,13 @@ def run_mark(arguments):
     elif group_step:
         number = int(group_step.group(1))
         require_group_judged(work, number)
-        counts = {"context": read_session_context_tokens(), "candidates": arguments.candidates,
-                  "proofs": arguments.proofs}
-        record = build_group_record(state, load_review(work), number, counts)
-        state.setdefault("groups", {})[step] = record
-        record_context_point(state, step, counts["context"])
+        # A group marked again keeps the record of its first mark, which measured the group's review.
+        if step not in state.get("groups", {}):
+            counts = {"context": read_session_context_tokens(), "candidates": arguments.candidates,
+                      "proofs": arguments.proofs}
+            record = build_group_record(state, load_review(work), number, counts)
+            state.setdefault("groups", {})[step] = record
+            record_context_point(state, step, counts["context"])
     if arguments.step not in state["steps"]:
         state["steps"].append(arguments.step)
     save_state(work, state)

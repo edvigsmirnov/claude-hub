@@ -566,6 +566,19 @@ class GroupRecordTest(TriageBase):
         self.assertEqual({key: record[key] for key in ("session", "position", "context_before", "context_after")},
                          {"session": "session-b", "position": 1, "context_before": 30_000, "context_after": 90_000})
 
+    def test_group_marked_again_keeps_the_record_of_its_first_mark(self):
+        self.enter_session("session-a", 50_000)
+        self.mark_in_order("triage")
+        self.enter_session("session-a", 120_000)
+        self.mark_in_order("group-1")
+        self.enter_session("session-a", 125_000)
+
+        self.mark_in_order("group-1")
+
+        record = self.read_group_records()["group-1"]
+        self.assertEqual({key: record[key] for key in ("position", "context_before", "context_after")},
+                         {"position": 1, "context_before": 50_000, "context_after": 120_000})
+
     def test_group_outside_a_session_records_sizes_without_context(self):
         self.mark_in_order("triage")
 
@@ -602,7 +615,7 @@ class GroupRecordTest(TriageBase):
                                                                  "run for them\n"))
 
 
-APPROVED_HEADER ="Approved: 2026-12-20\n"
+APPROVED_HEADER = "Approved: 2026-12-20\n"
 LEVEL_DESIGN_CRITERIA = (
     "# Review criteria: level design\n\n"
     "Field: level design\n"
@@ -773,6 +786,15 @@ class CriteriaCommandTest(WorkScriptTest):
             f"{LEVEL_DESIGN_PATH}: level design, approved 2026-12-20, 1 criterion",
         ])
 
+    def test_list_names_one_problem_in_the_singular(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA.replace(APPROVED_HEADER, ""))
+
+        result = self.run_work("criteria")
+
+        self.assertEqual((result.returncode, result.stdout), (0, f"{LEVEL_DESIGN_PATH}: level design, not approved, "
+                                                                 f"1 criterion; 1 problem, shown by: criteria "
+                                                                 f"{LEVEL_DESIGN_PATH}\n"))
+
     def test_list_without_saved_files_says_so(self):
         result = self.run_work("criteria")
 
@@ -789,6 +811,23 @@ class CriteriaCommandTest(WorkScriptTest):
                          (0, "criteria ok: level design, not approved, 1 criterion\n"))
         self.assertEqual((as_saved.returncode, as_saved.stderr),
                          (2, f"error: {draft} is not valid criteria:\nheader Approved: missing\n"))
+
+
+class EstimateTest(WorkScriptTest):
+    def test_sessions_count_prose_and_data_but_not_code(self):
+        code = "x = 1\n" * (SESSION_READ_TOKENS * BYTES_PER_TOKEN // 6 + 1)
+        notes = "# Notes\n\nForty units.\n"
+        self.write(self.repo, "tools/build.py", code)
+        self.write(self.repo, "docs/notes.md", notes)
+        notes_tokens = -(-len(notes.encode()) // BYTES_PER_TOKEN)
+
+        result = self.run_work("estimate", "--since", "HEAD")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _reading, _, sizes = result.stdout.splitlines()[1].partition(" tokens, ")
+        self.assertEqual(sizes, f"work ~{work.format_tokens(notes_tokens)}; sessions 1 "
+                                f"({work.format_tokens(SESSION_READ_TOKENS)} tokens of prose, data and images each, "
+                                "the triage's packing)")
 
 
 class FixTest(WorkScriptTest):
