@@ -29,10 +29,10 @@ A project rule that conflicts with field practice gets a judgement entry, not a 
 
 ## Coverage
 
-Every applied area judges every file of every group and records them per group in `groups[n].judged.<area>`. Every
-applied area has at least one `checked` entry naming what was found sound. Only `research` and field areas may record
-`"applies": false`, with the reason. Excluded files and parts not judged are named with their reason, so the report
-shows what the review did not cover [ACM General, Instructions to reviewers].
+Every applied area judges every file of every group and records them per group, for group n in
+`groups[n-1].judged.<area>`. Every applied area has at least one `checked` entry naming what was found sound. Only
+`research` and field areas may record `"applies": false`, with the reason. Excluded files and parts not judged are
+named with their reason, so the report shows what the review did not cover [ACM General, Instructions to reviewers].
 
 ## Filing
 

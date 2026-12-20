@@ -128,6 +128,9 @@ CLOSING_STEPS = ("seams", "fixes", "report", "code")
 FIT_LABEL = "provisional, from code reviews"
 HUNK_HEADER = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 MARKDOWN_HEADING = re.compile(r"^(#{1,6})\s")
+# Per heading format, the line that opens or closes a block whose lines are never headings: a Markdown code fence,
+# an AsciiDoc listing or literal block.
+BLOCK_DELIMITERS = {".md": re.compile(r"^ {0,3}(`{3,}|~{3,})"), ".adoc": re.compile(r"^(-{4,}|\.{4,})\s*$")}
 # The general areas of every work review, in report order; a finding id is the area letter and a number. Research
 # adequacy applies only to research and decision records. Each field the work belongs to adds one area after these.
 GENERAL_AREAS = [
@@ -299,15 +302,36 @@ def get_heading_level(line, suffix):
     return len(match.group(1)) if match else None
 
 
+def list_heading_levels(lines, suffix):
+    """Returns the heading level of each line, None for a line that is no heading; a line inside a Markdown code
+    fence or an AsciiDoc listing or literal block is no heading, so a shell comment there does not end a section."""
+    block_delimiter = BLOCK_DELIMITERS[suffix]
+    levels = []
+    open_block = None
+    for line in lines:
+        delimiter = block_delimiter.match(line)
+        if open_block:
+            if delimiter and delimiter.group(1)[0] == open_block[0] and len(delimiter.group(1)) >= len(open_block):
+                open_block = None
+            levels.append(None)
+        elif delimiter:
+            open_block = delimiter.group(1)
+            levels.append(None)
+        else:
+            levels.append(get_heading_level(line, suffix))
+    return levels
+
+
 def find_section(lines, index, suffix):
     """Returns the 0-based first and last line of the section around a line: from the nearest heading above to
     the line before the next heading; in a file without headings, the paragraph between blank lines."""
-    if suffix in (".md", ".adoc"):
+    if suffix in BLOCK_DELIMITERS:
+        levels = list_heading_levels(lines, suffix)
         first = index
-        while first > 0 and get_heading_level(lines[first], suffix) is None:
+        while first > 0 and levels[first] is None:
             first -= 1
         last = index
-        while last + 1 < len(lines) and get_heading_level(lines[last + 1], suffix) is None:
+        while last + 1 < len(lines) and levels[last + 1] is None:
             last += 1
         return first, last
     first = index
@@ -456,6 +480,13 @@ def format_work_coverage(coverage):
             f"code for hey-review-my-code: {coverage['code']}; excluded: {len(coverage['excluded'])}")
 
 
+def count_planned_sessions(state, groups):
+    """Returns how many review sessions the groups are packed into, as status plans them; 0 without groups."""
+    file_tokens = {entry["path"]: entry.get("tokens") for entry in state["files"]}
+    planned = plan_sessions([{"files": list_group_files(group)} for group in groups], file_tokens)
+    return planned[-1][3] if planned else 0
+
+
 def require_triage_record(work, state):
     """Returns review.json as a dict; raises ReviewError naming every part of the triage record that is missing or
     leaves a file out."""
@@ -472,9 +503,10 @@ def require_triage_record(work, state):
         problems.append("\"fields\": the list of fields the work belongs to, such as [\"level design\"]")
     if not isinstance(review.get("areas"), list) or not review["areas"]:
         problems.append("\"areas\": the ids of the areas that judge every group")
-    group_count = len(review["groups"]) if isinstance(review.get("groups"), list) else 0
-    if group_count > 1 and review.get("sessions") != "manual":
-        problems.append(f"\"sessions\": \"manual\", the answer to the Sessions question for {group_count} groups")
+    groups = review["groups"] if isinstance(review.get("groups"), list) else []
+    session_count = count_planned_sessions(state, groups)
+    if session_count > 1 and review.get("sessions") != "manual":
+        problems.append(f"\"sessions\": \"manual\", the answer to the Sessions question for {session_count} sessions")
     coverage = get_work_coverage(state["files"], review)
     problems += coverage["problems"]
     if problems:

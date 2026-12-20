@@ -112,6 +112,8 @@ INVALID_CASES = [
     ("unknown area", "areas.0", "tests", "areas: unknown tests"),
     ("optional area applies outside areas", "sections.research", {"checked": ["Sources."]},
      "sections.research: not in areas, so it must say applies false"),
+    ("optional area left out inside areas", "areas.6", "research",
+     "sections.research: says applies false but is in areas"),
     ("criteria on a general section", "sections.clarity.criteria", [{"name": "x", "result": "y"}],
      "sections.clarity.criteria: only field sections list criteria"),
     ("field criterion without result", f"sections.{FIELD_ID}.criteria.0.result", "",

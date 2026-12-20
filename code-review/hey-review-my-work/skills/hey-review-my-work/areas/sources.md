@@ -42,13 +42,13 @@ review flow never loads this file. Entries marked "shared" are also cited by hey
 - **NN/g**: Nielsen Norman Group, "How to Conduct a Heuristic Evaluation",
   <https://www.nngroup.com/articles/how-to-conduct-a-heuristic-evaluation/>. Part: "heuristics are guidelines, not
   laws". Cited by `proof.md`.
-- **ODC** (shared): Orthogonal Defect Classification, as described in Lopes et al., "Automating Orthogonal Defect
-  Classification using Machine Learning Algorithms", 2020,
-  <https://eden.dei.uc.pt/~cnl/papers/2020-fgcs-odc-fabio-submitted.pdf>. Part: the Impact attribute. Cited by
-  `common.md` (Filing).
 - **Nolan**: Laura Nolan, "SRE Design Review Checklist", USENIX ;login: Fall 2019,
   <https://usenix.org/sites/default/files/fall19_sre_checklist.pdf>. Parts: Who, Robustness, Stickiness,
   Complexity sub-checklists. Cited by `general.md` (Research adequacy, Robustness, Fit with surroundings,
   Simplicity).
+- **ODC** (shared): Orthogonal Defect Classification, as described in Lopes et al., "Automating Orthogonal Defect
+  Classification using Machine Learning Algorithms", 2020,
+  <https://eden.dei.uc.pt/~cnl/papers/2020-fgcs-odc-fabio-submitted.pdf>. Part: the Impact attribute. Cited by
+  `common.md` (Filing).
 - **Scrum Guide**: Schwaber and Sutherland, The Scrum Guide 2020, <https://scrumguides.org/scrum-guide.html>. Part:
   Definition of Done. Cited by `common.md`, `general.md` (Task fit).

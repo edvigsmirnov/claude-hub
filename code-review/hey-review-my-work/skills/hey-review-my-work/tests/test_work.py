@@ -12,6 +12,7 @@ SCRIPT = SKILL / "work.py"
 sys.path.insert(0, str(SKILL))
 # Importing work.py imports every name it takes from review.py, so a rename there fails here.
 import work  # noqa: E402
+from review import BYTES_PER_TOKEN, SESSION_READ_TOKENS  # noqa: E402
 
 REVIEW_SKILL = work.REVIEW_SKILL_FOLDER
 
@@ -256,6 +257,15 @@ class ReadingUnitTest(WorkScriptTest):
 
         self.assertEqual(self.read_units("docs/design.md"), [[9, 10]])
 
+    def test_comment_in_code_fence_does_not_split_the_section(self):
+        guide = "# Install\n\nRun:\n\n```bash\n# fetch the tools\ngit clone x\n```\n\nThen make.\n\n# Usage\nRun it.\n"
+        self.write(self.repo, "docs/guide.md", guide)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "--quiet", "-m", "guide")
+        self.write(self.repo, "docs/guide.md", guide.replace("Then make.", "Then run make."))
+
+        self.assertEqual(self.read_units("docs/guide.md"), [[1, 11]])
+
     def test_changed_data_line_reads_its_record_and_ten_lines_around(self):
         self.write(self.repo, "data/level 1.json", LEVEL.replace('"f1": 1,', '"f1": 2,'))
 
@@ -352,20 +362,36 @@ class TriageTest(WorkScriptTest):
             "\"areas\": the ids of the areas that judge every group",
         ])
 
-    def test_several_groups_need_the_sessions_answer(self):
+    def test_two_groups_in_one_session_need_no_sessions_answer(self):
         two_groups = [{"name": "Design", "files": ["docs/design.md"]}, {"name": "Data", "files": ["data/level 1.json"]}]
         self.write_review(groups=two_groups)
 
         result = self.mark("triage")
 
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def init_with_notes_over_one_session(self):
+        """Adds a document of more than one session's reading and returns the two groups that split the work."""
+        notes = "# Notes\n\n" + "word " * (SESSION_READ_TOKENS * BYTES_PER_TOKEN // 5 + 1) + "\n"
+        self.write(self.repo, "docs/notes.md", notes)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "--quiet", "-m", "notes")
+        self.work, self.state = self.init_work("--whole")
+        return [{"name": "Notes", "files": ["docs/notes.md"]},
+                {"name": "Level 1", "files": ["docs/design.md", "data/level 1.json"]}]
+
+    def test_groups_over_one_session_need_the_sessions_answer(self):
+        self.write_review(groups=self.init_with_notes_over_one_session())
+
+        result = self.mark("triage")
+
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stderr.splitlines()[1:], [
-            "\"sessions\": \"manual\", the answer to the Sessions question for 2 groups",
+            "\"sessions\": \"manual\", the answer to the Sessions question for 2 sessions",
         ])
 
-    def test_several_groups_with_the_sessions_answer_pass(self):
-        two_groups = [{"name": "Design", "files": ["docs/design.md"]}, {"name": "Data", "files": ["data/level 1.json"]}]
-        self.write_review(groups=two_groups, sessions="manual")
+    def test_groups_over_one_session_with_the_sessions_answer_pass(self):
+        self.write_review(groups=self.init_with_notes_over_one_session(), sessions="manual")
 
         result = self.mark("triage")
 

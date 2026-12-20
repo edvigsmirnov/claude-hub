@@ -82,8 +82,11 @@ reformat it, and do not apply any reply style to it.
    one feature's tables with its design doc), each with a short plain name. Order by risk: player-facing numbers,
    entry data and the work that holds the task's decisions first. Every prose, data and image file sits in a group
    or in `excluded` with its reason. Code files sit in no group: exclude each with the reason "reviewed by
-   hey-review-my-code"; § 5 hands them on. Generated and binary files are never read. `status` then plans sessions
-   and prints whether the next group fits this session; its estimate is labelled "provisional, from code reviews".
+   hey-review-my-code", and § 5 hands them on; code that a recorded review already covers and that has not changed
+   since (a hey-lets-work review gate) is excluded with that review as its reason and not handed on. Generated and
+   binary files are never read. Write `groups` and `excluded` into `<work>/review.json`, then run `status`: it plans
+   sessions and prints whether the next group fits this session; its estimate is labelled "provisional, from code
+   reviews".
 7. Post the setup, then ask. Start the review only after the answers:
 
 ```
@@ -113,13 +116,13 @@ tools, methods or the areas that are checked:
   multi-select of the part names).
 - **Goal:** "Is the goal right: <goal>?" Yes; the user may type a correction.
 - **Fields:** "Does the work belong to <fields, or no field>?" Yes; the user may type other fields.
-- **Sessions**, only with more than one group: "This review needs <k> sessions; each next one starts with /clear and
-  /hey-review-my-work continue. Go on?" Go on, or narrow the scope.
+- **Sessions**, only when `status` plans more than one session: "This review needs <k> sessions; each next one
+  starts with /clear and /hey-review-my-work continue. Go on?" Go on, or narrow the scope.
 
 The answers are the approval. Record the answered triage at the top level of `<work>/review.json`: `"task"`,
 `"taskSource"`, `"fields": ["level design"]` (empty when none), `"areas": ["task", ...]`,
 `"groups": [{"name": "...", "files": ["..."], "judged": {}}]`, `"excluded": {"<path>": "<reason>"}` and, with more
-than one group, `"sessions": "manual"`. Then run `mark triage`; it refuses and names each missing part and each file
+than one session, `"sessions": "manual"`. Then run `mark triage`; it refuses and names each missing part and each file
 in no group and not excluded.
 
 ## 2. Review group by group
