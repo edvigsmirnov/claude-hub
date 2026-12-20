@@ -19,6 +19,11 @@ work belongs to, and how the review is split into groups and sessions, with a fe
 It works on a branch, uncommitted changes, a path, a whole project or a folder outside git, with or without a task.
 Code inside the work is passed to `hey-review-my-code`; this review checks where code and data meet.
 
+Each field gets its own review criteria, built from the field's own sources (an overview of the field for the
+topics, then its canon and its failure reports) and from the project's docs when it has them. You approve them
+before the review uses them; they are saved in the project's `.claude/review-criteria/<field>.md` with their
+sources, and the next review of the same field reuses them and only adds to them.
+
 The review ends with a report page and a chat summary whose sections are numbered, so "2.1 fix" or "fix C1"
 applies one finding.
 
@@ -45,6 +50,9 @@ folder.
 Each review keeps its report and fix patches in a folder under `.git/hey-review-my-work/`
 (`~/.cache/hey-review-my-work/` outside git). Your files stay untouched until fix mode, and fix mode never stages or
 commits.
+
+`work.py estimate` sizes a review of documents, data and images without starting one; hey-lets-work's review gates
+add it to hey-review-my-code's estimate for code.
 
 A long review runs over several sessions: when a session reaches its stop, it says so, and `/clear` followed by
 `/hey-review-my-work continue` goes on.

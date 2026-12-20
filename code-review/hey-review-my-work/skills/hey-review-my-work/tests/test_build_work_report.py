@@ -118,6 +118,8 @@ INVALID_CASES = [
      "sections.clarity.criteria: only field sections list criteria"),
     ("field criterion without result", f"sections.{FIELD_ID}.criteria.0.result", "",
      f"sections.{FIELD_ID}.criteria[0].result: missing text"),
+    ("applied field without its criteria", f"sections.{FIELD_ID}.criteria", None,
+     f"sections.{FIELD_ID}.criteria: list each criterion of the field's saved file with its result"),
     ("nothing checked", "sections.evidence.checked", [], "sections.evidence.checked: list what was checked"),
     ("finding letter of another area", f"{ROBUSTNESS_FINDING}.id", "C1",
      "sections.robustness.findings[0].id: 'C1' must be R and a number in robustness"),
@@ -193,11 +195,11 @@ class ValidateTest(unittest.TestCase):
         del data["groups"][0]["judged"][FIELD_ID]
         self.assertEqual(build_work_report.validate(data, self.folder), [])
 
-    def test_field_without_criteria_is_named_but_left_out(self):
+    def test_field_with_dropped_criteria_is_named_but_left_out(self):
         data = make_valid_review()
         data["areas"].remove(FIELD_ID)
         del data["groups"][0]["judged"][FIELD_ID]
-        data["sections"][FIELD_ID] = {"applies": False, "reason": "No approved criteria for level design yet."}
+        data["sections"][FIELD_ID] = {"applies": False, "reason": "Criteria for level design not approved."}
         self.assertEqual(build_work_report.validate(data, self.folder), [])
 
     def test_field_letters_set_in_section_replace_derived_ones(self):

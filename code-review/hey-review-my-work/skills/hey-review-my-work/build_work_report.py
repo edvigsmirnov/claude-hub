@@ -98,7 +98,7 @@ def get_sections(data, problems):
             problems.append(f"{where}: letters {letters} are taken; set sections.{area_id}.letter")
         taken_ids.add(area_id)
         taken_letters.add(letters)
-        # A field without approved criteria is named but not reviewed, so its section may say applies false.
+        # A field whose criteria the user dropped is named but not reviewed, so its section may say applies false.
         sections.append({"id": area_id, "letter": letters, "title": field, "optional": True})
     return sections
 
@@ -200,6 +200,8 @@ def check_section(problems, section, content, seen_ids, base_folder, mode):
     checked = content.get("checked")
     if not isinstance(checked, list) or not any(has_text(item) for item in checked):
         problems.append(f"{where}.checked: list what was checked")
+    if section["id"].startswith(work.FIELD_AREA_PREFIX) and "criteria" not in content:
+        problems.append(f"{where}.criteria: list each criterion of the field's saved file with its result")
     for index, finding in enumerate(findings):
         check_finding(problems, finding, f"{where}.findings[{index}]", section, seen_ids, base_folder, mode)
 

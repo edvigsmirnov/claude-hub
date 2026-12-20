@@ -14,6 +14,7 @@ Commands:
 """
 import argparse
 import datetime
+import hashlib
 import os
 import re
 import shutil
@@ -45,12 +46,14 @@ from review import (  # noqa: E402
     DATA_SUFFIXES,
     DOC_SUFFIXES,
     GROUP_STEP,
+    SESSION_READ_TOKENS,
     SKIPPED_FOLDERS,
     ReviewError,
     apply_patch,
     archive_earlier_reviews,
     archive_review,
     classify_file,
+    count_sessions,
     create_work_folder,
     create_worktrees,
     decode_source,
@@ -124,8 +127,12 @@ COPY_PATCH_STRIP = 2
 # Steps after the groups, in order: where code and data meet, fixes, report, then the code hand-off (started or not
 # needed), so the user reads the work report before hey-review-my-code starts its own setup.
 CLOSING_STEPS = ("seams", "fixes", "report", "code")
-# The work skill sizes sessions with hey-review-my-code's model until its own is fitted from recorded groups.
-FIT_LABEL = "provisional, from code reviews"
+# Context growth of one reviewed group by its place in the session ("first" after a session start, else "later"):
+# the median growth of the groups `mark group-N` recorded in earlier work reviews, fitted offline. None while no
+# group at that place is recorded; hey-review-my-code's code model stands in, labelled as such.
+WORK_GROUP_GROWTH_TOKENS = {"first": None, "later": None}
+WORK_MODEL_RUNS = 0
+CODE_MODEL_LABEL = "provisional, from code reviews"
 HUNK_HEADER = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 MARKDOWN_HEADING = re.compile(r"^(#{1,6})\s")
 # Per heading format, the line that opens or closes a block whose lines are never headings: a Markdown code fence,
@@ -143,6 +150,16 @@ GENERAL_AREAS = [
     {"id": "simplicity", "letter": "S", "title": "Simplicity", "optional": False},
 ]
 FIELD_AREA_PREFIX = "field-"
+# Saved field criteria, one file per field in the reviewed project (areas/criteria.md § Saved criteria).
+CRITERIA_FOLDER = ".claude/review-criteria"
+CRITERIA_HEADER_KEYS = ("Field", "Built", "Approved", "Topics from", "Decisions applied", "Sources")
+CRITERIA_DATE_KEYS = ("Built", "Approved")
+CRITERION_KEYS = ("Check", "Sources", "Proof", "Added")
+CRITERION_UNDERSTOOD = "named only"
+CRITERIA_HEADER_LINE = re.compile(r"^([A-Z][a-z]*(?: [a-z]+)*): (.*)$")
+CRITERION_HEADING = re.compile(r"^## (\d+)\. (\S.*)$")
+CRITERION_LINE = re.compile(r"^- ([A-Z][a-z]*): (.*)$")
+ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def get_field_area_id(field):
@@ -158,6 +175,102 @@ def get_field_letters(field):
     if len(words) > 1:
         return "".join(word[0] for word in words[:3]).upper()
     return words[0][:2].upper() if words else ""
+
+
+def get_criteria_path(field):
+    """Returns the project-relative path of a field's saved criteria: the area id without its prefix, as .md."""
+    return f"{CRITERIA_FOLDER}/{get_field_area_id(field)[len(FIELD_AREA_PREFIX):]}.md"
+
+
+def parse_criteria(text):
+    """Returns (header, criteria) of a criteria file: header keys before the first criterion heading, and per
+    criterion its number, name and entries. A line indented by spaces continues the line before it."""
+    header = {}
+    criteria = []
+    target = None
+    key = None
+    for line in text.splitlines():
+        heading = CRITERION_HEADING.match(line)
+        if heading:
+            criteria.append({"number": int(heading.group(1)), "name": heading.group(2).strip(), "entries": {}})
+            target, key = criteria[-1]["entries"], None
+            continue
+        if line.startswith(" ") and key is not None:
+            target[key] += " " + line.strip()
+            continue
+        match = (CRITERION_LINE if criteria else CRITERIA_HEADER_LINE).match(line)
+        if match:
+            target = criteria[-1]["entries"] if criteria else header
+            key = match.group(1)
+            target[key] = match.group(2).strip()
+        else:
+            key = None
+    return header, criteria
+
+
+def check_criteria(text, is_draft=False):
+    """Returns (header, criteria, problems) of a criteria file; a draft may lack its Approved date."""
+    header, criteria = parse_criteria(text)
+    problems = []
+    for key in CRITERIA_HEADER_KEYS:
+        value = header.get(key, "")
+        if key == "Approved" and is_draft and not value:
+            continue
+        if not value:
+            problems.append(f"header {key}: missing")
+        elif key in CRITERIA_DATE_KEYS and not ISO_DATE.match(value):
+            problems.append(f"header {key}: {value} is not a date like 2026-12-20")
+    if not criteria:
+        problems.append("no criteria: each is a heading like '## 1. <name>'")
+    previous = 0
+    for criterion in criteria:
+        where = f"criterion {criterion['number']}"
+        if criterion["number"] <= previous:
+            problems.append(f"{where}: numbers must rise in the order the criteria were added")
+        previous = max(previous, criterion["number"])
+        entries = criterion["entries"]
+        for key in CRITERION_KEYS:
+            if not entries.get(key):
+                problems.append(f"{where}: '- {key}:' missing")
+        if entries.get("Added") and not ISO_DATE.match(entries["Added"]):
+            problems.append(f"{where}: Added {entries['Added']} is not a date like 2026-12-20")
+        unknown = sorted(set(entries) - set(CRITERION_KEYS) - {"Understood"})
+        if unknown:
+            problems.append(f"{where}: unknown entries {', '.join(unknown)}")
+        if "Understood" in entries and entries["Understood"] != CRITERION_UNDERSTOOD:
+            problems.append(f"{where}: Understood may only say '{CRITERION_UNDERSTOOD}'")
+    return header, criteria, problems
+
+
+def find_criteria_problems(root, review):
+    """Returns the problems of the triage record's field areas: each names a field and an approved, valid
+    criteria file at that field's saved path."""
+    fields = [field for field in review.get("fields") or [] if isinstance(field, str)]
+    areas = [area for area in review.get("areas") or [] if isinstance(area, str)]
+    files = review.get("criteriaFiles") if isinstance(review.get("criteriaFiles"), dict) else {}
+    fields_by_area = {get_field_area_id(field): field for field in fields}
+    problems = []
+    for area in areas:
+        if not area.startswith(FIELD_AREA_PREFIX):
+            continue
+        field = fields_by_area.get(area)
+        if field is None:
+            problems.append(f"\"areas\": {area} names no field of \"fields\"")
+            continue
+        expected = get_criteria_path(field)
+        where = f"\"criteriaFiles\": \"{field}\""
+        path = files.get(field)
+        if path != expected:
+            problems.append(f"{where}: must be {expected}, the approved criteria the area applies")
+            continue
+        if not (root / path).is_file():
+            problems.append(f"{where}: {path} does not exist; save the approved criteria there first")
+            continue
+        header, _, file_problems = check_criteria((root / path).read_text(encoding="utf-8", errors="replace"))
+        problems += [f"{where}: {path}: {problem}" for problem in file_problems]
+        if header.get("Field") and header["Field"].casefold() != field.casefold():
+            problems.append(f"{where}: {path} is for the field '{header['Field']}'")
+    return problems
 
 
 def get_work_base(root, root_kind):
@@ -277,15 +390,17 @@ def find_reading_units(entry, lines, changed):
     """Returns the merged 1-based line ranges to read for the changed lines of one prose or data file."""
     suffix = os.path.splitext(entry["path"].lower())[1]
     last_index = len(lines) - 1
+    sections = list_sections(lines, suffix) if entry["class"] == "prose" else None
+    known_records = {}
     ranges = []
     for line_number in changed:
         index = min(line_number, last_index + 1) - 1
-        if entry["class"] == "prose":
-            ranges.append(find_section(lines, index, suffix))
+        if sections is not None:
+            ranges.append(sections[index])
         elif suffix in TABLE_SUFFIXES:
             ranges += [(0, 0), (index, index)]
         else:
-            first, last = find_record(lines, index)
+            first, last = find_record(lines, index, known_records)
             ranges.append((min(first, max(index - DATA_CONTEXT_LINES, 0)),
                            max(last, min(index + DATA_CONTEXT_LINES, last_index))))
     return merge_ranges([(first + 1, last + 1) for first, last in ranges])
@@ -322,49 +437,61 @@ def list_heading_levels(lines, suffix):
     return levels
 
 
-def find_section(lines, index, suffix):
-    """Returns the 0-based first and last line of the section around a line: from the nearest heading above to
-    the line before the next heading; in a file without headings, the paragraph between blank lines."""
+def list_sections(lines, suffix):
+    """Returns, per line, the 0-based first and last line of the section around it: from the nearest heading above
+    to the line before the next heading; in a file without a heading format, the paragraph between blank lines (a
+    blank line joins the paragraphs on both sides). One pass each way, so many changed lines stay linear."""
     if suffix in BLOCK_DELIMITERS:
         levels = list_heading_levels(lines, suffix)
-        first = index
-        while first > 0 and levels[first] is None:
-            first -= 1
-        last = index
-        while last + 1 < len(lines) and levels[last + 1] is None:
-            last += 1
-        return first, last
-    first = index
-    while first > 0 and lines[first - 1].strip():
-        first -= 1
-    last = index
-    while last + 1 < len(lines) and lines[last + 1].strip():
-        last += 1
-    return first, last
+        starts_section = [level is not None for level in levels]
+    else:
+        # A line starts its own range unless the line above is part of the same paragraph.
+        starts_section = [index == 0 or not lines[index - 1].strip() for index in range(len(lines))]
+    firsts = []
+    for index in range(len(lines)):
+        firsts.append(index if index == 0 or starts_section[index] else firsts[index - 1])
+    lasts = [0] * len(lines)
+    for index in reversed(range(len(lines))):
+        if suffix in BLOCK_DELIMITERS:
+            ends_section = index + 1 == len(lines) or starts_section[index + 1]
+        else:
+            ends_section = index + 1 == len(lines) or not lines[index + 1].strip()
+        lasts[index] = index if ends_section else lasts[index + 1]
+    return list(zip(firsts, lasts))
 
 
 def get_indent(line):
     return len(line) - len(line.lstrip())
 
 
-def find_record(lines, index):
+def find_record(lines, index, known):
     """Returns the 0-based first and last line of the innermost indented block around a line: its opening line
     with less indentation, the block, and a closing bracket line at the opener's indentation (JSON). A line at
-    the top level, or directly inside the bracket that opens the whole document, is its own record."""
+    the top level, or directly inside the bracket that opens the whole document, is its own record. `known`
+    is a dict kept across the calls for one file ({} at first), so many changed lines stay linear."""
+    openers = known.setdefault("openers", {})
+    block_ends = known.setdefault("block_ends", {})
     indent = get_indent(lines[index])
     first = index
     while first > 0 and (not lines[first].strip() or get_indent(lines[first]) >= indent):
-        first -= 1
+        # Every line between a non-blank line and its opener is blank or indented at least as deep as that line,
+        # so the walk jumps over them.
+        is_jump = lines[first].strip() and openers.get(first, first) < first
+        first = openers[first] if is_jump else first - 1
+    if lines[index].strip():
+        openers[index] = first
     opener_indent = get_indent(lines[first])
     opens_document = first == 0 and lines[first].strip() in ("{", "[")
     if opener_indent >= indent or opens_document:
         return index, index
-    last = index
-    while last + 1 < len(lines) and (not lines[last + 1].strip() or get_indent(lines[last + 1]) > opener_indent):
-        last += 1
-    if last + 1 < len(lines) and lines[last + 1].strip()[:1] in ("}", "]"):
-        last += 1
-    return first, last
+    if first not in block_ends:
+        last = index
+        while last + 1 < len(lines) and (not lines[last + 1].strip() or get_indent(lines[last + 1]) > opener_indent):
+            last += 1
+        if last + 1 < len(lines) and lines[last + 1].strip()[:1] in ("}", "]"):
+            last += 1
+        block_ends[first] = last
+    return first, block_ends[first]
 
 
 def merge_ranges(ranges):
@@ -443,6 +570,55 @@ def run_list(arguments):
     print_files(load_state(find_work(arguments))["files"])
 
 
+def run_estimate(arguments):
+    """Sizes a work review of the target without starting one: the prose, data and images it reads and the sessions
+    the triage packs them into. Code is left out: hey-review-my-code's own estimate sizes it."""
+    root, root_kind = locate_root()
+    _mode, base_ref, base, _head, files = read_work_target(root, root_kind, arguments)
+    base_text = f"{base_ref} ({base[:7]})" if base else "none, whole files"
+    print(f"estimate: base {base_text}; files {format_file_totals(files)}")
+    reading = sum(entry.get("tokens") or 0 for entry in files)
+    work_tokens = sum(entry.get("tokens") or 0 for entry in files if entry["class"] in GROUPED_CLASSES)
+    sessions = count_sessions(work_tokens) if work_tokens else 0
+    print(f"estimate: reading ~{format_tokens(reading)} tokens, work ~{format_tokens(work_tokens)}; sessions "
+          f"{sessions} ({format_tokens(SESSION_READ_TOKENS)} tokens of prose, data and images each, the triage's "
+          "packing)")
+    growth, label = estimate_work_group_context(work_tokens, 1)
+    print(f"estimate: one group of this size grows the context ~{format_tokens(growth)} tokens ({label})")
+
+
+def describe_criteria(header, criteria):
+    approved = f"approved {header['Approved']}" if header.get("Approved") else "not approved"
+    count = f"{len(criteria)} criteri{'on' if len(criteria) == 1 else 'a'}"
+    return f"{header.get('Field', '?')}, {approved}, {count}"
+
+
+def run_criteria(arguments):
+    """Checks one criteria file (a draft with --draft) or lists the project's saved criteria with their state."""
+    if arguments.file:
+        path = Path(arguments.file)
+        if not path.is_file():
+            raise ReviewError(f"{path} does not exist")
+        header, criteria, problems = check_criteria(path.read_text(encoding="utf-8", errors="replace"),
+                                                    arguments.draft)
+        if problems:
+            raise ReviewError(f"{path} is not valid criteria:\n" + "\n".join(problems))
+        print(f"criteria ok: {describe_criteria(header, criteria)}")
+        return
+    folder = locate_root()[0] / CRITERIA_FOLDER
+    paths = sorted(folder.glob("*.md")) if folder.is_dir() else []
+    if not paths:
+        print(f"no saved criteria in {CRITERIA_FOLDER}/")
+        return
+    for path in paths:
+        relative = f"{CRITERIA_FOLDER}/{path.name}"
+        header, criteria, problems = check_criteria(path.read_text(encoding="utf-8", errors="replace"))
+        line = f"{relative}: {describe_criteria(header, criteria)}"
+        if problems:
+            line += f"; {len(problems)} problems, shown by: criteria {relative}"
+        print(line)
+
+
 def get_work_coverage(files, review):
     """Returns how many prose, data and image files the groups read, the code files handed on, the excluded files
     and the triage problems."""
@@ -503,7 +679,8 @@ def require_triage_record(work, state):
         problems.append("\"fields\": the list of fields the work belongs to, such as [\"level design\"]")
     if not isinstance(review.get("areas"), list) or not review["areas"]:
         problems.append("\"areas\": the ids of the areas that judge every group")
-    groups = review["groups"] if isinstance(review.get("groups"), list) else []
+    problems += find_criteria_problems(Path(state["root"]), review)
+    groups =review["groups"] if isinstance(review.get("groups"), list) else []
     session_count = count_planned_sessions(state, groups)
     if session_count > 1 and review.get("sessions") != "manual":
         problems.append(f"\"sessions\": \"manual\", the answer to the Sessions question for {session_count} sessions")
@@ -545,6 +722,55 @@ def require_earlier_steps(work, state, step):
         raise ReviewError(f"mark {step} comes after {', '.join(missing)}; finish and mark them first")
 
 
+def get_skill_version():
+    """Returns the start of SKILL.md's SHA-256: the hub file and its installed copy give the same value."""
+    return hashlib.sha256((SKILL_FOLDER / "SKILL.md").read_bytes()).hexdigest()[:12]
+
+
+def record_context_point(state, step, context):
+    """Appends the session's context size at a step to state["contexts"]; group records measure growth from it."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    state.setdefault("contexts", []).append({"session": session, "step": step, "context": context})
+
+
+def count_criteria_tokens(state, review):
+    """Returns the size in tokens of the saved criteria files the review's field areas load."""
+    root = Path(state["root"])
+    files = review.get("criteriaFiles") if isinstance(review.get("criteriaFiles"), dict) else {}
+    total = 0
+    for path in files.values():
+        if isinstance(path, str) and (root / path).is_file():
+            total += estimate_tokens((root / path).stat().st_size)
+    return total
+
+
+def build_group_record(state, review, number, counts):
+    """Returns what the model fit needs about a reviewed group: its session and place in it, the context before
+    and after, the work and criteria it read, its candidates and proofs, the skill version and the host. The
+    context before is the session's latest recorded point (mark triage, an earlier group, or the first status of
+    the session); without a session id the session, position and context before are None."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    earlier = [point for point in state.get("contexts", []) if session and point["session"] == session]
+    classes = {entry["path"]: entry for entry in state["files"]}
+    work_tokens = {}
+    for path in list_group_files(read_group(review, number)):
+        entry = classes.get(path, {})
+        file_class = entry.get("class", "unknown")
+        work_tokens[file_class] = work_tokens.get(file_class, 0) + (entry.get("tokens") or 0)
+    return {
+        "session": session,
+        "position": 1 + sum(1 for point in earlier if GROUP_STEP.match(point["step"])) if session else None,
+        "context_before": earlier[-1]["context"] if earlier else None,
+        "context_after": counts["context"],
+        "work_tokens": work_tokens,
+        "criteria_tokens": count_criteria_tokens(state, review),
+        "candidates": counts["candidates"],
+        "proofs": counts["proofs"],
+        "skill_version": get_skill_version(),
+        "host": os.environ.get("CLAUDE_CODE_ENTRYPOINT"),
+    }
+
+
 def run_mark(arguments):
     work = find_work(arguments)
     state = load_state(work)
@@ -552,26 +778,55 @@ def run_mark(arguments):
     group_step = GROUP_STEP.match(step)
     if step not in ("triage", *CLOSING_STEPS) and not group_step:
         raise ReviewError(f"unknown step {step}; steps: triage, group-N, {', '.join(CLOSING_STEPS)}")
+    if group_step and (arguments.candidates is None or arguments.proofs is None):
+        raise ReviewError(f"mark {step} needs --candidates C --proofs P: the candidates noted in the group and the "
+                          "proofs run for them")
     require_earlier_steps(work, state, step)
     if step == "triage":
         require_triage_record(work, state)
+        record_context_point(state, step, read_session_context_tokens())
     elif group_step:
-        require_group_judged(work, int(group_step.group(1)))
+        number = int(group_step.group(1))
+        require_group_judged(work, number)
+        counts = {"context": read_session_context_tokens(), "candidates": arguments.candidates,
+                  "proofs": arguments.proofs}
+        record = build_group_record(state, load_review(work), number, counts)
+        state.setdefault("groups", {})[step] = record
+        record_context_point(state, step, counts["context"])
     if arguments.step not in state["steps"]:
         state["steps"].append(arguments.step)
     save_state(work, state)
     print(f"steps done: {', '.join(state['steps'])}")
 
 
-def print_next_group_fit(tokens, budget):
-    growth = estimate_group_context(tokens)
+def estimate_work_group_context(tokens, position):
+    """Returns (growth in tokens, label) expected from reviewing a group of this size at this place in its session
+    (1 for the first group after a session start): the work model's median for the place when one is recorded,
+    else hey-review-my-code's code model."""
+    median = WORK_GROUP_GROWTH_TOKENS["first" if position <= 1 else "later"]
+    if median is None:
+        return estimate_group_context(tokens), CODE_MODEL_LABEL
+    return median, f"provisional, from {WORK_MODEL_RUNS} run{'s' if WORK_MODEL_RUNS != 1 else ''}"
+
+
+def get_next_group_position(state):
+    """Returns the place the next group takes in this session: 1 + the groups marked in it, 1 outside a session."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session:
+        return 1
+    points = state.get("contexts", [])
+    return 1 + sum(1 for point in points if point["session"] == session and GROUP_STEP.match(point["step"]))
+
+
+def print_next_group_fit(tokens, position, budget):
+    growth, label = estimate_work_group_context(tokens, position)
     context = read_session_context_tokens()
     if context is None:
-        print(f"next group expected context growth: ~{format_tokens(growth)} tokens ({FIT_LABEL}); "
+        print(f"next group expected context growth: ~{format_tokens(growth)} tokens ({label}); "
               "context now: unknown")
         return
     verdict = "fits" if context + growth <= budget else "stop before it"
-    print(f"next group expected context growth: ~{format_tokens(growth)} tokens ({FIT_LABEL}); context now: "
+    print(f"next group expected context growth: ~{format_tokens(growth)} tokens ({label}); context now: "
           f"~{format_tokens(context)}; together ~{format_tokens(context + growth)} of ~{format_tokens(budget)}: "
           f"{verdict}")
 
@@ -593,7 +848,7 @@ def print_session_plan(state, review):
     if pending:
         number, name, tokens, session = pending[0]
         print(f"next: group-{number} {name} (session {session} of {sessions})")
-        print_next_group_fit(tokens or 0, read_context_budget())
+        print_next_group_fit(tokens or 0, get_next_group_position(state), read_context_budget())
 
 
 def print_triage_record(review):
@@ -614,6 +869,11 @@ def run_status(arguments):
         print("state: none")
         return
     state = load_state(work)
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if session and not any(point["session"] == session for point in state.get("contexts", [])):
+        # The first status of a session is where its first group starts, so its growth is measured from here.
+        record_context_point(state, "status", read_session_context_tokens())
+        save_state(work, state)
     review = load_review(work)
     print(f"state: {get_review_state(state, review)}")
     print(f"work dir: {work}")
@@ -840,6 +1100,12 @@ def run_finish(arguments):
     print(f"archived: {archived_folder} ({review_state})")
 
 
+def count_argument(text):
+    if not text.isdigit():
+        raise argparse.ArgumentTypeError(f"{text} is not a count (0 or more)")
+    return int(text)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work", help="work folder; default: newest of this repository or folder")
@@ -855,9 +1121,23 @@ def build_parser():
     init.set_defaults(handler=run_init, mr=None, remote="origin")
 
     commands.add_parser("list", help="list the files of the newest review again").set_defaults(handler=run_list)
+    estimate = commands.add_parser("estimate", help="size a work review of the target without starting one")
+    estimate_target = estimate.add_mutually_exclusive_group()
+    estimate_target.add_argument("--base", help="size the changes since the merge base with REF")
+    estimate_target.add_argument("--since", metavar="TREEISH", help="size the changes since exactly this commit or "
+                                                                    "tree")
+    estimate_target.add_argument("--whole", action="store_true", help="size every file as new work")
+    estimate.add_argument("--path", nargs="+", default=[], help="limit the estimate to these paths")
+    estimate.set_defaults(handler=run_estimate, mr=None, remote="origin")
+    criteria = commands.add_parser("criteria", help="list the project's saved field criteria, or check one file")
+    criteria.add_argument("file", nargs="?", help="a criteria file to check")
+    criteria.add_argument("--draft", action="store_true", help="the file is a draft, not approved yet")
+    criteria.set_defaults(handler=run_criteria)
     commands.add_parser("status", help="show the state of the newest review").set_defaults(handler=run_status)
     mark = commands.add_parser("mark", help="record a finished step")
     mark.add_argument("step", help="triage, group-N, seams, fixes, report or code")
+    mark.add_argument("--candidates", type=count_argument, help="group-N: candidates noted in the group")
+    mark.add_argument("--proofs", type=count_argument, help="group-N: proofs run for them")
     mark.set_defaults(handler=run_mark)
 
     worktree = commands.add_parser("worktree", help="manage the git worktree, or outside git the folder copy, "

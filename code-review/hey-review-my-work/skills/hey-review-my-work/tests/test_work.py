@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "work.py"
@@ -293,7 +295,9 @@ class ReadingUnitTest(WorkScriptTest):
         self.assertTrue(work.is_dir())
 
 
-class TriageTest(WorkScriptTest):
+class TriageBase(WorkScriptTest):
+    """A whole review of the test repository with helpers to record its triage and mark steps; no tests."""
+
     def setUp(self):
         super().setUp()
         self.write(self.repo, "tools/build.py", "print(1)\n")
@@ -312,8 +316,21 @@ class TriageTest(WorkScriptTest):
         review.update(changes)
         (self.work / "review.json").write_text(json.dumps(review))
 
-    def mark(self, step):
-        return self.run_work("mark", step)
+    def mark(self, step, candidates=0, proofs=0):
+        counts = ["--candidates", str(candidates), "--proofs", str(proofs)] if step.startswith("group-") else []
+        return self.run_work("mark", step, *counts)
+
+    def judged_group(self):
+        files = ["docs/design.md", "data/level 1.json"]
+        return {"name": "Level 1", "files": files, "judged": {"task": files, "evidence": files}}
+
+    def mark_in_order(self, *steps):
+        for step in steps:
+            result = self.mark(step)
+            self.assertEqual(result.returncode, 0, f"mark {step}: {result.stderr}")
+
+
+class TriageTest(TriageBase):
 
     def test_complete_triage_is_marked_with_its_coverage(self):
         self.write_review()
@@ -420,15 +437,6 @@ class TriageTest(WorkScriptTest):
             "tokens (provisional, from code reviews); context now: unknown",
         ])
 
-    def judged_group(self):
-        files = ["docs/design.md", "data/level 1.json"]
-        return {"name": "Level 1", "files": files, "judged": {"task": files, "evidence": files}}
-
-    def mark_in_order(self, *steps):
-        for step in steps:
-            result = self.mark(step)
-            self.assertEqual(result.returncode, 0, f"mark {step}: {result.stderr}")
-
     def test_group_before_triage_is_refused(self):
         self.write_review(groups=[self.judged_group()])
 
@@ -494,6 +502,293 @@ class TriageTest(WorkScriptTest):
         result = self.run_work("status", cwd=folder)
 
         self.assertEqual((result.returncode, result.stdout), (0, "state: none\n"))
+
+
+class GroupRecordTest(TriageBase):
+    """mark group-N records what the work model is fitted from (session, position, context growth, sizes)."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+        design, level = ["docs/design.md"], ["data/level 1.json"]
+        self.write_review(groups=[
+            {"name": "Design", "files": design, "judged": {"task": design, "evidence": design}},
+            {"name": "Level 1", "files": level, "judged": {"task": level, "evidence": level}},
+        ])
+
+    def enter_session(self, session_id, context_tokens):
+        """Points CLAUDE_CODE_SESSION_ID at a transcript whose last main-loop entry holds context_tokens."""
+        claude_dir = self.top / "claude config"
+        transcript = claude_dir / "projects" / "-work-repo" / f"{session_id}.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        usage = {"input_tokens": 1_000, "cache_read_input_tokens": context_tokens - 1_000}
+        transcript.write_text(json.dumps({"type": "assistant", "message": {"usage": usage}}) + "\n")
+        self.env["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+        self.env["CLAUDE_CODE_SESSION_ID"] = session_id
+
+    def read_group_records(self):
+        return json.loads((self.work / "state.json").read_text())["groups"]
+
+    def file_tokens(self, path):
+        return next(entry["tokens"] for entry in self.state["files"] if entry["path"] == path)
+
+    def test_groups_of_one_session_record_position_and_growth_from_the_previous_mark(self):
+        self.enter_session("session-a", 40_000)
+        self.run_work("status")
+        self.enter_session("session-a", 50_000)
+        self.mark_in_order("triage")
+        self.enter_session("session-a", 120_000)
+        first = self.mark("group-1", candidates=3, proofs=2)
+        self.enter_session("session-a", 170_000)
+        second = self.mark("group-2", candidates=1, proofs=1)
+
+        self.assertEqual((first.returncode, second.returncode), (0, 0), first.stderr + second.stderr)
+        records = self.read_group_records()
+        skill_version = hashlib.sha256((SKILL / "SKILL.md").read_bytes()).hexdigest()[:12]
+        self.assertEqual(records["group-1"], {
+            "session": "session-a", "position": 1, "context_before": 50_000, "context_after": 120_000,
+            "work_tokens": {"prose": self.file_tokens("docs/design.md")}, "criteria_tokens": 0,
+            "candidates": 3, "proofs": 2, "skill_version": skill_version, "host": "cli",
+        })
+        self.assertEqual({key: records["group-2"][key] for key in ("position", "context_before", "context_after")},
+                         {"position": 2, "context_before": 120_000, "context_after": 170_000})
+
+    def test_first_group_of_a_new_session_grows_from_its_first_status(self):
+        self.enter_session("session-a", 50_000)
+        self.mark_in_order("triage", "group-1")
+        self.enter_session("session-b", 30_000)
+        self.run_work("status")
+        self.enter_session("session-b", 90_000)
+
+        self.mark_in_order("group-2")
+
+        record = self.read_group_records()["group-2"]
+        self.assertEqual({key: record[key] for key in ("session", "position", "context_before", "context_after")},
+                         {"session": "session-b", "position": 1, "context_before": 30_000, "context_after": 90_000})
+
+    def test_group_outside_a_session_records_sizes_without_context(self):
+        self.mark_in_order("triage")
+
+        self.mark_in_order("group-2")
+
+        record = self.read_group_records()["group-2"]
+        self.assertEqual({key: record[key] for key in ("session", "position", "context_before", "context_after",
+                                                       "work_tokens")},
+                         {"session": None, "position": None, "context_before": None, "context_after": None,
+                          "work_tokens": {"data": self.file_tokens("data/level 1.json")}})
+
+    def test_field_criteria_size_is_recorded(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA)
+        review = json.loads((self.work / "review.json").read_text())
+        review["areas"].append("field-level-design")
+        review["criteriaFiles"] = {"level design": LEVEL_DESIGN_PATH}
+        for group in review["groups"]:
+            group["judged"]["field-level-design"] = group["files"]
+        (self.work / "review.json").write_text(json.dumps(review))
+        self.mark_in_order("triage")
+
+        self.mark_in_order("group-1")
+
+        self.assertEqual(self.read_group_records()["group-1"]["criteria_tokens"],
+                         -(-len(LEVEL_DESIGN_CRITERIA.encode()) // BYTES_PER_TOKEN))
+
+    def test_group_mark_without_counts_is_refused(self):
+        self.mark_in_order("triage")
+
+        result = self.run_work("mark", "group-1")
+
+        self.assertEqual((result.returncode, result.stderr), (2, "error: mark group-1 needs --candidates C --proofs "
+                                                                 "P: the candidates noted in the group and the proofs "
+                                                                 "run for them\n"))
+
+
+APPROVED_HEADER ="Approved: 2026-12-20\n"
+LEVEL_DESIGN_CRITERIA = (
+    "# Review criteria: level design\n\n"
+    "Field: level design\n"
+    "Built: 2026-12-20\n"
+    + APPROVED_HEADER
+    + "Topics from: Unity, \"Level design basics\", <https://unity.com/blog/level-design-basics>\n"
+    "Decisions applied: none\n"
+    "Sources: 4 opened, the last 3 added no criterion\n\n"
+    "## 1. Landmarks orient the player\n\n"
+    "- Check: each area has a landmark visible from its entries.\n"
+    "- Sources: Unity, <https://unity.com/blog/level-design-basics>\n"
+    "  § Landmarks.\n"
+    "- Proof: quote of the level's layout data.\n"
+    "- Added: 2026-12-20\n"
+)
+LEVEL_DESIGN_PATH = ".claude/review-criteria/level-design.md"
+
+
+class ReadingUnitLookupTest(unittest.TestCase):
+    """Sections and records of one file are found once for all its changed lines, with the same ranges per line."""
+
+    def test_every_line_of_nested_data_reads_its_innermost_record(self):
+        lines = ["{", '  "a": {', '    "x": 1,', '    "y": 2', "  },", '  "b": 3', "}"]
+        known = {}
+
+        records = [work.find_record(lines, index, known) for index in range(len(lines))]
+
+        self.assertEqual(records, [(0, 0), (1, 1), (1, 4), (1, 4), (4, 4), (5, 5), (6, 6)])
+
+    def test_every_line_of_markdown_reads_its_section_and_plain_text_its_paragraph(self):
+        lines = ["intro", "# One", "a", "", "b", "## Two", "c"]
+        cases = [(".md", [(0, 0), (1, 4), (1, 4), (1, 4), (1, 4), (5, 6), (5, 6)]),
+                 (".txt", [(0, 2), (0, 2), (0, 2), (0, 6), (4, 6), (4, 6), (4, 6)])]
+        for suffix, sections in cases:
+            with self.subTest(suffix):
+                self.assertEqual(work.list_sections(lines, suffix), sections)
+
+
+class WorkModelTest(unittest.TestCase):
+    """The next group's growth: the work model's median for its place in the session, else the code model."""
+
+    def test_without_recorded_groups_the_code_model_stands_in(self):
+        with mock.patch.dict(work.WORK_GROUP_GROWTH_TOKENS, {"first": None, "later": None}):
+            result = work.estimate_work_group_context(9_500, 1)
+
+        self.assertEqual(result, (work.estimate_group_context(9_500), "provisional, from code reviews"))
+
+    def test_recorded_medians_apply_by_place_in_the_session(self):
+        cases = [(1, 1, 60_000, "provisional, from 1 run"), (2, 3, 25_000, "provisional, from 3 runs"),
+                 (5, 3, 25_000, "provisional, from 3 runs")]
+        for position, runs, growth, label in cases:
+            with self.subTest(position=position, runs=runs), \
+                    mock.patch.dict(work.WORK_GROUP_GROWTH_TOKENS, {"first": 60_000, "later": 25_000}), \
+                    mock.patch.object(work, "WORK_MODEL_RUNS", runs):
+                self.assertEqual(work.estimate_work_group_context(9_500, position), (growth, label))
+
+    def test_next_group_position_counts_the_groups_marked_in_this_session(self):
+        state = {"contexts": [
+            {"session": "a", "step": "triage", "context": 1}, {"session": "a", "step": "group-1", "context": 2},
+            {"session": "b", "step": "status", "context": 3}, {"session": "b", "step": "group-2", "context": 4},
+            {"session": "b", "step": "group-3", "context": 5},
+        ]}
+        cases = [("a", 2), ("b", 3), ("c", 1), (None, 1)]
+        for session, position in cases:
+            environment = {"CLAUDE_CODE_SESSION_ID": session} if session else {}
+            with self.subTest(session=session), mock.patch.dict(os.environ, environment, clear=True):
+                self.assertEqual(work.get_next_group_position(state), position)
+
+
+class CriteriaFileTest(unittest.TestCase):
+    def test_valid_file_gives_header_and_criteria_with_wrapped_lines_joined(self):
+        header, criteria, problems = work.check_criteria(LEVEL_DESIGN_CRITERIA)
+
+        self.assertEqual(problems, [])
+        self.assertEqual((header["Field"], header["Approved"]), ("level design", "2026-12-20"))
+        self.assertEqual(criteria, [{"number": 1, "name": "Landmarks orient the player", "entries": {
+            "Check": "each area has a landmark visible from its entries.",
+            "Sources": "Unity, <https://unity.com/blog/level-design-basics> § Landmarks.",
+            "Proof": "quote of the level's layout data.",
+            "Added": "2026-12-20",
+        }}])
+
+    def test_draft_needs_no_approval_date(self):
+        draft = LEVEL_DESIGN_CRITERIA.replace(APPROVED_HEADER, "")
+
+        self.assertEqual(work.check_criteria(draft, is_draft=True)[2], [])
+
+    def test_broken_files_name_their_problem(self):
+        second = "\n## 1. Paths lead somewhere\n\n- Check: x\n- Sources: y\n- Proof: z\n- Added: 2026-12-21\n"
+        cases = [
+            ("not approved", LEVEL_DESIGN_CRITERIA.replace(APPROVED_HEADER, ""), "header Approved: missing"),
+            ("bad date", LEVEL_DESIGN_CRITERIA.replace("Built: 2026-12-20", "Built: today"),
+             "header Built: today is not a date like 2026-12-20"),
+            ("no criteria", LEVEL_DESIGN_CRITERIA.split("## 1.")[0],
+             "no criteria: each is a heading like '## 1. <name>'"),
+            ("entry missing", LEVEL_DESIGN_CRITERIA.replace("- Proof: quote of the level's layout data.\n", ""),
+             "criterion 1: '- Proof:' missing"),
+            ("number reused", LEVEL_DESIGN_CRITERIA + second,
+             "criterion 1: numbers must rise in the order the criteria were added"),
+            ("unknown entry", LEVEL_DESIGN_CRITERIA + "- Severity: high\n", "criterion 1: unknown entries Severity"),
+            ("understood value", LEVEL_DESIGN_CRITERIA + "- Understood: partly\n",
+             "criterion 1: Understood may only say 'named only'"),
+        ]
+        for name, text, problem in cases:
+            with self.subTest(name):
+                self.assertEqual(work.check_criteria(text)[2], [problem])
+
+    def test_saved_path_follows_the_field_area_id(self):
+        self.assertEqual(work.get_criteria_path("Level Design"), LEVEL_DESIGN_PATH)
+
+
+class FieldCriteriaTriageTest(TriageBase):
+    def write_field_review(self, **changes):
+        review = {"areas": ["task", "evidence", "field-level-design"],
+                  "criteriaFiles": {"level design": LEVEL_DESIGN_PATH}}
+        review.update(changes)
+        self.write_review(**review)
+
+    def test_field_area_with_approved_criteria_is_marked(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA)
+        self.write_field_review()
+
+        result = self.mark("triage")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], "steps done: triage")
+
+    def test_field_area_without_approved_criteria_is_refused(self):
+        cases = [
+            ("no file named", {"criteriaFiles": {}}, None,
+             f"\"criteriaFiles\": \"level design\": must be {LEVEL_DESIGN_PATH}, the approved criteria the area "
+             "applies"),
+            ("file not saved", {}, None,
+             f"\"criteriaFiles\": \"level design\": {LEVEL_DESIGN_PATH} does not exist; save the approved criteria "
+             "there first"),
+            ("not approved", {}, LEVEL_DESIGN_CRITERIA.replace(APPROVED_HEADER, ""),
+             f"\"criteriaFiles\": \"level design\": {LEVEL_DESIGN_PATH}: header Approved: missing"),
+            ("another field", {}, LEVEL_DESIGN_CRITERIA.replace("Field: level design", "Field: economy"),
+             f"\"criteriaFiles\": \"level design\": {LEVEL_DESIGN_PATH} is for the field 'economy'"),
+            ("area of no field", {"fields": []}, None, "\"areas\": field-level-design names no field of \"fields\""),
+        ]
+        for name, changes, text, problem in cases:
+            with self.subTest(name):
+                saved = self.repo / LEVEL_DESIGN_PATH
+                saved.unlink(missing_ok=True)
+                if text is not None:
+                    self.write(self.repo, LEVEL_DESIGN_PATH, text)
+                self.write_field_review(**changes)
+
+                result = self.mark("triage")
+
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr.splitlines(),
+                                 ["error: the triage record in review.json is not complete:", problem])
+
+
+class CriteriaCommandTest(WorkScriptTest):
+    def test_list_names_each_saved_file_with_its_state(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA)
+        self.write(self.repo, ".claude/review-criteria/economy.md", "Field: economy\n")
+
+        result = self.run_work("criteria")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            ".claude/review-criteria/economy.md: economy, not approved, 0 criteria; 6 problems, shown by: criteria "
+            ".claude/review-criteria/economy.md",
+            f"{LEVEL_DESIGN_PATH}: level design, approved 2026-12-20, 1 criterion",
+        ])
+
+    def test_list_without_saved_files_says_so(self):
+        result = self.run_work("criteria")
+
+        self.assertEqual((result.returncode, result.stdout), (0, "no saved criteria in .claude/review-criteria/\n"))
+
+    def test_draft_check_passes_without_approval_and_a_saved_check_refuses_it(self):
+        draft = self.top / "draft.md"
+        draft.write_text(LEVEL_DESIGN_CRITERIA.replace(APPROVED_HEADER, ""))
+
+        as_draft = self.run_work("criteria", str(draft), "--draft")
+        as_saved = self.run_work("criteria", str(draft))
+
+        self.assertEqual((as_draft.returncode, as_draft.stdout),
+                         (0, "criteria ok: level design, not approved, 1 criterion\n"))
+        self.assertEqual((as_saved.returncode, as_saved.stderr),
+                         (2, f"error: {draft} is not valid criteria:\nheader Approved: missing\n"))
 
 
 class FixTest(WorkScriptTest):

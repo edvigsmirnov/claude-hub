@@ -13,8 +13,9 @@ hey-review-my-work: review non-code work and report only proven findings.
 ## Words
 - [target]: in words: my branch, docs/design, the whole project, since
   a1b2c3d. Add task: PROJ-101 to check it against what its ticket asks.
-- field: what the work belongs to, such as level design or economy. The
-  report names each field; the general areas review the work.
+- field: what the work belongs to, such as level design or economy. Its
+  criteria come from the field's own sources; once you approve them they
+  are saved in .claude/review-criteria/ and reused.
 - finding: a problem the review proved by a run, a calculation or a
   quote. Its ID is the area letter and a number, such as C1.
 - needs your judgement: criteria only you can apply; never findings.

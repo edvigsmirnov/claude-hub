@@ -25,6 +25,10 @@ review flow never loads this file. Entries marked "shared" are also cited by hey
   <https://www.industrialempathy.com/posts/design-docs-at-google/>. Parts: Goals and non-goals, Alternatives
   considered, Cross-cutting concerns, the implementation manual warning. Cited by `common.md`, `general.md` (Task
   fit, Research adequacy, Fit with surroundings, Simplicity).
+- **Hennink**: Hennink, Kaiser, Marconi, "Code Saturation Versus Meaning Saturation", Qualitative Health Research
+  2017, <https://pmc.ncbi.nlm.nih.gov/articles/PMC9359070>. Parts: code saturation against meaning saturation; the
+  stopping rule of Francis et al. 2010 it cites (stop after three interviews in a row with no new concept). Cited by
+  `criteria.md` (Build).
 - **IEEE 1028**: Wikipedia, "Software review", § IEEE 1028 generic process for formal reviews,
   <https://en.wikipedia.org/wiki/Software_review>, summarising IEEE Std 1028-2008
   (<https://standards.ieee.org/ieee/1028/4402>, paywalled, not opened). Part: individual preparation before the
@@ -40,8 +44,8 @@ review flow never loads this file. Entries marked "shared" are also cited by hey
   demonstrated under which conditions, the lowest readiness bounding the system. Cited by `general.md` (Evidence),
   `proof.md`.
 - **NN/g**: Nielsen Norman Group, "How to Conduct a Heuristic Evaluation",
-  <https://www.nngroup.com/articles/how-to-conduct-a-heuristic-evaluation/>. Part: "heuristics are guidelines, not
-  laws". Cited by `proof.md`.
+  <https://www.nngroup.com/articles/how-to-conduct-a-heuristic-evaluation/>. Parts: "heuristics are guidelines, not
+  laws"; general heuristics with domain-specific ones in addition. Cited by `proof.md`, `criteria.md` (Build).
 - **Nolan**: Laura Nolan, "SRE Design Review Checklist", USENIX ;login: Fall 2019,
   <https://usenix.org/sites/default/files/fall19_sre_checklist.pdf>. Parts: Who, Robustness, Stickiness,
   Complexity sub-checklists. Cited by `general.md` (Research adequacy, Robustness, Fit with surroundings,
@@ -50,5 +54,12 @@ review flow never loads this file. Entries marked "shared" are also cited by hey
   Classification using Machine Learning Algorithms", 2020,
   <https://eden.dei.uc.pt/~cnl/papers/2020-fgcs-odc-fabio-submitted.pdf>. Part: the Impact attribute. Cited by
   `common.md` (Filing).
+- **PROMETHEUS**: Jimenez, Allende-Cid, Figueroa, "PROMETHEUS: PROcedural METhodology for developing HEuristics of
+  USability", 2018, <https://arxiv.org/abs/1802.10121> (abstract). Part: domain heuristics built in stages and
+  refined by use. Cited by `criteria.md` (Build).
 - **Scrum Guide**: Schwaber and Sutherland, The Scrum Guide 2020, <https://scrumguides.org/scrum-guide.html>. Part:
   Definition of Done. Cited by `common.md`, `general.md` (Task fit).
+- **Washburn**: Washburn, Sathiyanarayanan, Nagappan, Zimmermann, Bird, "What Went Right and What Went Wrong: An
+  Analysis of 155 Postmortems from Game Development", ICSE 2016 SEIP,
+  <https://thomas-zimmermann.com/publications/files/washburn-icse-2016.pdf>. Parts: categories added in rounds of
+  postmortems until a round added none; failure reports as a source of criteria. Cited by `criteria.md` (Build).
