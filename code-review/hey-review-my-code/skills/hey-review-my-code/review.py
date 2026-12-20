@@ -1370,17 +1370,25 @@ def read_review_target(root, root_kind, arguments):
     return mode, base_ref, base, head, files
 
 
+def print_estimate_size(base_ref, base, files, grouped_classes, kind, kind_words):
+    """Prints an estimate's base, files, reading size and sessions, and returns the tokens of the grouped classes.
+    `kind` names the grouped size ("code"), `kind_words` what a session packs. taskview.py's review gate reads the
+    sessions from the second line."""
+    base_text = f"{base_ref} ({base[:7]})" if base else "none, whole files"
+    print(f"estimate: base {base_text}; files {format_file_totals(files)}")
+    reading = sum(entry.get("tokens") or 0 for entry in files)
+    grouped = sum(entry.get("tokens") or 0 for entry in files if entry["class"] in grouped_classes)
+    sessions = count_sessions(grouped) if grouped else 0
+    print(f"estimate: reading ~{format_tokens(reading)} tokens, {kind} ~{format_tokens(grouped)}; sessions {sessions} "
+          f"({format_tokens(SESSION_READ_TOKENS)} tokens of {kind_words} each, the triage's packing)")
+    return grouped
+
+
 def run_estimate(arguments):
     root, root_kind = locate_root()
     _mode, base_ref, base, _head, files = read_review_target(root, root_kind, arguments)
     budget = read_context_budget()
-    base_text = f"{base_ref} ({base[:7]})" if base else "none, whole files"
-    print(f"estimate: base {base_text}; files {format_file_totals(files)}")
-    reading = sum(entry.get("tokens") or 0 for entry in files)
-    code = sum(entry.get("tokens") or 0 for entry in files if entry["class"] in GROUPED_CLASSES)
-    sessions = count_sessions(code) if code else 0
-    print(f"estimate: reading ~{format_tokens(reading)} tokens, code ~{format_tokens(code)}; sessions {sessions} "
-          f"({format_tokens(SESSION_READ_TOKENS)} tokens of code each, the triage's packing)")
+    code = print_estimate_size(base_ref, base, files, GROUPED_CLASSES, "code", "code")
     growth = estimate_group_context(code)
     fits = "yes" if REVIEW_SESSION_START_TOKENS + growth <= budget else "no"
     print(f"estimate: one group of this size grows the context ~{format_tokens(growth)} tokens; start "
