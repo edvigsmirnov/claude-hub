@@ -1,8 +1,8 @@
 hey-lets-work gates: review gates, follows: and research:, phase records.
 
 ## Build entries
-- Every build phase and step names follows: [file:line], the code whose
-  pattern it repeats, or research: [id], the research that settled it.
+- Every build phase and step names follows: [file:line], the code or
+  work it repeats, or research: [id], the research that settled it.
 - Research comes first when no pattern settles it, a pattern meets a
   new context, its size is unknown, only trying shows cause and effect,
   a second fix hits the same symptom, or it touches a whole system.
@@ -11,7 +11,8 @@ hey-lets-work gates: review gates, follows: and research:, phase records.
 - A build phase ends with a review of its changes since the last gate:
   /hey-review-my-code for code, /hey-review-my-work for other work.
 - A gate also runs mid-phase when the change since the last gate needs
-  more than one review session by hey-review-my-code's estimate.
+  more than one review session by hey-review-my-code's estimate, which
+  sizes code only: other work gets its gate at the phase end.
 - The review phase covers only what changed since the gates, plus where
   phases meet. `review: none (reason)` in Approach turns gates off.
 

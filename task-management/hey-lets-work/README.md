@@ -14,11 +14,12 @@ goal, scope, decisions and phases, a status file that says where the task stands
 approach sets the phases: research, design, build and review by default, research and design before every build
 phase, before every build step, or your own list. Each research phase names its depth: code only, established
 practice from official docs and known implementations, or papers and primary sources. Each phase sets when Claude
-runs on and when it stops for your approval. Every build phase and step names the existing code it follows or the
-research behind it. Each build phase ends with a review gate over its changes, and a gate runs earlier when the
-change would outgrow one review session; the final review covers only what changed since the gates. Phase starts
-and closes, with planned and final step counts, are recorded in the task's `phases.jsonl`. Ideas and remarks that come up during the work go to the
-plan's inbox; Claude sorts them in at each step end without breaking off the current step.
+runs on and when it stops for your approval. Every build phase and step names the existing code or work it follows
+or the research behind it. Each build phase ends with a review gate over its changes, and a gate runs earlier when a
+change of code would outgrow one review session; the final review covers only what changed since the gates. Phase
+starts and closes, with planned and final step counts, are recorded in the task's `phases.jsonl`. Ideas and remarks
+that come up during the work go to the plan's inbox; Claude sorts them in at each step end without breaking off the
+current step.
 
 Several tasks can run at once in one repository. Every worktree of the repository shares the task folders of the
 main checkout, each Claude Code session keeps the task it was given whatever other sessions do, and
@@ -66,8 +67,9 @@ managed settings block skills-directory plugins, use `/hey-lets-work-save`, `/cl
 Automatic sessions need the plugin's mod too; without it a handoff marker is never taken and the session waits as
 with `Sessions: manual`.
 
-Install `code-review/hey-review-my-code` too: review gates run it on code, and `taskview.py gate` sizes the change
-since the last gate with its `estimate`. Without it, the gate at each build phase end still applies.
+Install `code-review/hey-review-my-code` and `code-review/hey-review-my-work` too: review gates run the first on code
+and the second on other work, and `taskview.py gate` sizes the change since the last gate with hey-review-my-code's
+`estimate`. Without the estimate, `gate` still asks for the gate at each build phase end.
 
 Install `context-efficiency/context-guard` too. A session stops for its context on the guard's note, or before its
 context would pass `CONTEXT_GUARD_FIRST_WARNING` tokens (default `350000`); the skill cannot measure the context
