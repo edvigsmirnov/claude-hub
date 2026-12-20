@@ -382,6 +382,7 @@ class TriageTest(WorkScriptTest):
         self.assertEqual(lines[0], "state: in-progress")
         self.assertEqual(lines[4:], [
             "steps done: none",
+            "artifact: none",
             "task: Level 1 matches the design",
             "fields: level design",
             "areas: task, evidence",
@@ -424,10 +425,10 @@ class TriageTest(WorkScriptTest):
     def test_closing_steps_follow_every_group_in_order(self):
         self.write_review(groups=[self.judged_group()])
 
-        self.mark_in_order("triage", "group-1", "seams", "code", "fixes")
-        result = self.mark("report")
+        self.mark_in_order("triage", "group-1", "seams", "fixes", "report")
+        result = self.mark("code")
 
-        self.assertEqual(result.stdout, "steps done: triage, group-1, seams, code, fixes, report\n")
+        self.assertEqual(result.stdout, "steps done: triage, group-1, seams, fixes, report, code\n")
 
     def test_seams_before_every_group_is_refused(self):
         self.write_review(groups=[self.judged_group()])
@@ -437,19 +438,28 @@ class TriageTest(WorkScriptTest):
 
         self.assertEqual(result.stderr, "error: mark seams comes after group-1; finish and mark them first\n")
 
-    def test_report_names_every_missing_closing_step(self):
+    def test_code_hand_off_names_every_missing_closing_step(self):
         self.write_review(groups=[self.judged_group()])
         self.mark_in_order("triage", "group-1", "seams")
 
-        result = self.mark("report")
+        result = self.mark("code")
 
-        self.assertEqual(result.stderr, "error: mark report comes after code, fixes; finish and mark them first\n")
+        self.assertEqual(result.stderr, "error: mark code comes after fixes, report; finish and mark them first\n")
 
     def test_unknown_step_is_refused(self):
         result = self.mark("tests")
 
         self.assertEqual(result.stderr,
-                         "error: unknown step tests; steps: triage, group-N, seams, code, fixes, report\n")
+                         "error: unknown step tests; steps: triage, group-N, seams, fixes, report, code\n")
+
+    def test_recorded_report_page_shows_in_status(self):
+        self.write_review()
+
+        recorded = self.run_work("artifact", "a1b2-page", "v3")
+        result = self.run_work("status")
+
+        self.assertEqual(recorded.stdout, "artifact: a1b2-page version v3\n")
+        self.assertIn("artifact: a1b2-page version v3", result.stdout.splitlines())
 
     def test_status_without_a_review(self):
         folder = self.top / "empty folder"

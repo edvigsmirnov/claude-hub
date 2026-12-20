@@ -6,6 +6,11 @@ Commands:
   list        list the files of the newest review again
   status      show the review's state, triage record, session plan and the next group's fit
   mark STEP   record a finished step; mark triage checks the triage record in review.json first
+  worktree create|reset|remove   the git worktree, or outside git the folder copy, that fixes are made in
+  patch save ID                  save the edits of the worktree or copy as fixes/ID.patch and reset it
+  apply ID...|all                apply saved patches to the user's files
+  artifact SLUG VERSION          record the published report page
+  finish                         archive the review without its worktree, copies and scratch files
 """
 import argparse
 import datetime
@@ -58,6 +63,7 @@ from review import (  # noqa: E402
     format_file_totals,
     format_path,
     format_tokens,
+    get_area_coverage,
     get_cache_folder,
     get_review_state,
     get_tree_key,
@@ -115,12 +121,40 @@ FINDING_ID = re.compile(r"^([A-Z]{1,3})([0-9]+)$")
 COPY_FOLDER = "copies"
 # Path parts git diff --no-index puts before a file of a folder copy: a/<copy name>/ and b/<copy name>/.
 COPY_PATCH_STRIP = 2
-# Steps after the groups, in order: where code and data meet, the code hand-off (done or not needed), fixes, report.
-CLOSING_STEPS = ("seams", "code", "fixes", "report")
+# Steps after the groups, in order: where code and data meet, fixes, report, then the code hand-off (started or not
+# needed), so the user reads the work report before hey-review-my-code starts its own setup.
+CLOSING_STEPS = ("seams", "fixes", "report", "code")
 # The work skill sizes sessions with hey-review-my-code's model until its own is fitted from recorded groups.
 FIT_LABEL = "provisional, from code reviews"
 HUNK_HEADER = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 MARKDOWN_HEADING = re.compile(r"^(#{1,6})\s")
+# The general areas of every work review, in report order; a finding id is the area letter and a number. Research
+# adequacy applies only to research and decision records. Each field the work belongs to adds one area after these.
+GENERAL_AREAS = [
+    {"id": "task", "letter": "T", "title": "Task fit", "optional": False},
+    {"id": "research", "letter": "Q", "title": "Research adequacy", "optional": True},
+    {"id": "robustness", "letter": "R", "title": "Robustness", "optional": False},
+    {"id": "evidence", "letter": "E", "title": "Evidence", "optional": False},
+    {"id": "fit", "letter": "F", "title": "Fit with surroundings", "optional": False},
+    {"id": "clarity", "letter": "C", "title": "Clarity", "optional": False},
+    {"id": "simplicity", "letter": "S", "title": "Simplicity", "optional": False},
+]
+FIELD_AREA_PREFIX = "field-"
+
+
+def get_field_area_id(field):
+    """Returns the area id of a field name: "field-" and the name in lower case, each run of other characters a
+    hyphen ("Level design" gives field-level-design). Report anchors use it, so it holds no spaces."""
+    return FIELD_AREA_PREFIX + re.sub(r"[\W_]+", "-", field.lower()).strip("-")
+
+
+def get_field_letters(field):
+    """Returns the finding letters of a field: the initials of its first three words, or the first two letters of a
+    one-word name, in upper case; only Latin letters count, so a name without any gives an empty string."""
+    words = re.findall(r"[A-Za-z]+", field)
+    if len(words) > 1:
+        return "".join(word[0] for word in words[:3]).upper()
+    return words[0][:2].upper() if words else ""
 
 
 def get_work_base(root, root_kind):
@@ -362,6 +396,7 @@ def run_init(arguments):
         "worktree_base": None,
         "copy": None,
         "applied": [],
+        "artifact": None,
         "files": files,
     }
     if root_kind == "folder" or head is not None:
@@ -464,7 +499,7 @@ def require_group_judged(work, number):
 
 def require_earlier_steps(work, state, step):
     """Raises ReviewError naming the steps that must be marked before this one: triage before a group; triage and
-    every group before seams; then code, fixes and report in that order."""
+    every group before seams; then fixes, report and code in that order."""
     if step == "triage":
         return
     if GROUP_STEP.match(step):
@@ -555,6 +590,8 @@ def run_status(arguments):
     if state["tree_key"]:
         print(f"work since init: {'unchanged' if get_tree_key(state) == state['tree_key'] else 'changed'}")
     print(f"steps done: {', '.join(state['steps']) or 'none'}")
+    artifact = state.get("artifact")
+    print(f"artifact: {artifact['slug']} version {artifact['version']}" if artifact else "artifact: none")
     if isinstance(review, str):
         print(f"review.json: {review}")
         return
@@ -743,6 +780,14 @@ def run_apply(arguments):
         sys.exit(1)
 
 
+def run_artifact(arguments):
+    work = find_work(arguments)
+    state = load_state(work)
+    state["artifact"] = {"slug": arguments.slug, "version": arguments.version}
+    save_state(work, state)
+    print(f"artifact: {arguments.slug} version {arguments.version}")
+
+
 def run_finish(arguments):
     work = find_work(arguments)
     if work.parent.name == ARCHIVE_FOLDER:
@@ -780,7 +825,7 @@ def build_parser():
     commands.add_parser("list", help="list the files of the newest review again").set_defaults(handler=run_list)
     commands.add_parser("status", help="show the state of the newest review").set_defaults(handler=run_status)
     mark = commands.add_parser("mark", help="record a finished step")
-    mark.add_argument("step", help="triage, group-N, seams, code, fixes or report")
+    mark.add_argument("step", help="triage, group-N, seams, fixes, report or code")
     mark.set_defaults(handler=run_mark)
 
     worktree = commands.add_parser("worktree", help="manage the git worktree, or outside git the folder copy, "
@@ -794,6 +839,10 @@ def build_parser():
     apply = commands.add_parser("apply", help="apply saved fix patches to the user's files")
     apply.add_argument("ids", nargs="+", metavar="ID")
     apply.set_defaults(handler=run_apply)
+    artifact = commands.add_parser("artifact", help="record the published report page")
+    artifact.add_argument("slug")
+    artifact.add_argument("version")
+    artifact.set_defaults(handler=run_artifact)
     commands.add_parser(
         "finish", help="archive the review to _done/ without its worktree, copies and scratch files"
     ).set_defaults(handler=run_finish)
