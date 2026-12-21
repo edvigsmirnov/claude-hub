@@ -37,6 +37,8 @@ STEP_NAME_WIDTH = 40
 PHASE_ID = re.compile(r"\d+")
 STEP_ID = re.compile(r"\d+\.\d+")
 NUMBERING_IDS_SHOWN = 8
+# The step cap of SKILL.md § Phases, Numbering: a default without a measured source.
+PHASE_STEP_CAP = 12
 UPDATED = re.compile(r"^Updated:\s*(\d{4}-\d{2}-\d{2})")
 STATE_LINE = re.compile(r"^State:\s*([a-z-]+)")
 SPLIT_TARGET = re.compile(r"^(NOTES\.md|notes/[^/]+\.md|drop)$")
@@ -475,6 +477,16 @@ def find_numbering_problems(phases):
     return problems
 
 
+def find_size_problems(phases):
+    """Return a warning per open phase whose step entries, closed and dropped ones included, pass the step cap."""
+    return [
+        f"! Phase: phase {phase_id} has {len(parse_steps(body))} steps, over the cap of {PHASE_STEP_CAP}; move a group"
+        " of steps with its own goal into a new phase (SKILL.md § Phases, Numbering)."
+        for phase_id, mark, body in phases
+        if not is_closed(mark) and len(parse_steps(body)) > PHASE_STEP_CAP
+    ]
+
+
 def split_step_texts(body):
     """Return the phase's own lines and (id, mark, text) per step, each text joined with its continuation lines."""
     own, steps = [], []
@@ -673,6 +685,7 @@ def build_resume(folder, holders, directory, with_status, session_name_line=None
             out.append(describe_position(phases, current))
             out += describe_phase_start(folder, phase_id, phases[current][2])
         out += find_numbering_problems(phases)
+        out += find_size_problems(phases)
         out += find_build_problems(phases)
         out += find_gate_problems(folder, phases)
         if current is not None:
@@ -846,7 +859,7 @@ def build_state(folder, directory, transcript=None):
     stale = is_status_stale(folder, directory, transcript)
     phases = read_phases(folder)
     return [f"state: {read_task_state(folder)}", f"stale: {'yes' if stale else 'no'}",
-            *find_build_problems(phases), *find_gate_problems(folder, phases)]
+            *find_size_problems(phases), *find_build_problems(phases), *find_gate_problems(folder, phases)]
 
 
 def read_exact_lines(path):

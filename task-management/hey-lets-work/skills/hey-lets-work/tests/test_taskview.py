@@ -1076,6 +1076,29 @@ class NumberingTest(unittest.TestCase):
         self.assertIn("1.8a and 2 more break", problems[0])
 
 
+def make_phase_lines(phase_mark, step_count):
+    """Return the plan lines of phase 1 with the given mark and step_count steps, the first one dropped."""
+    steps = [f"   - 1.{n} [{'-' if n == 1 else 'x'}] step" for n in range(1, step_count + 1)]
+    return [f"1. [{phase_mark}] build — one"] + steps
+
+
+class PhaseSizeTest(unittest.TestCase):
+    def test_open_phase_at_the_cap_has_no_warning(self):
+        phases = taskview.parse_phases(make_phase_lines(" ", 12))
+        self.assertEqual(taskview.find_size_problems(phases), [])
+
+    def test_open_phase_over_the_cap_is_named_with_its_count(self):
+        phases = taskview.parse_phases(make_phase_lines(" ", 13))
+        self.assertEqual(taskview.find_size_problems(phases), [
+            "! Phase: phase 1 has 13 steps, over the cap of 12; move a group of steps with its own goal into a new"
+            " phase (SKILL.md § Phases, Numbering).",
+        ])
+
+    def test_closed_phase_over_the_cap_has_no_warning(self):
+        phases = taskview.parse_phases(make_phase_lines("x", 13))
+        self.assertEqual(taskview.find_size_problems(phases), [])
+
+
 class HeadingTest(unittest.TestCase):
     def test_section_ends_at_same_or_higher_level(self):
         lines = NOTES.splitlines()
