@@ -102,9 +102,9 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
    except those another running Claude Code session holds: they stay open, named on `held:` lines. The new review
    reads nothing from the archived ones unless the Earlier review question says so. It prints the work folder,
    base, and per file its class, lens and reading size in tokens (code: the whole file, or in a diff its changed
-   functions in full; other work: its reading units), the total and the sessions it needs. When `init` stops for a
-   missing merge base or unmerged files, tell the user what it printed; for the base, offer `--base HEAD` or the base
-   it names.
+   functions in full, and a test data file its reading units; other work: its reading units), the total and the
+   sessions it needs. When `init` stops for a missing merge base or unmerged files, tell the user what it printed;
+   for the base, offer `--base HEAD` or the base it names.
 3. Find the task, first match wins: the argument; a plan or task file the repository keeps for this branch or work;
    an issue key in the branch name or commits (read it when an issue-tracker tool is connected); the MR or PR
    description; commit messages. With none, the Goal question asks (offering the purpose the README or the work's own

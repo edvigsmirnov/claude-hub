@@ -4184,7 +4184,7 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertIn("read 1 of 1 files: code 1 of 1; excluded: 0", self.review("mark", "triage"))
         self.assertEqual(self.review("new-names").splitlines(), ["new names: 0 declared on added lines, 0 new words"])
 
-    def test_file_over_two_megabytes_is_unread_binary_in_every_mode(self):
+    def test_new_file_over_two_megabytes_is_unread_binary_in_every_mode(self):
         self.write("src/large.py", "X = 1\n" * 360_000)
         for arguments in (["--base", "HEAD"], ["--whole", "--path", "src/large.py"]):
             with self.subTest(arguments=arguments):
@@ -4570,6 +4570,36 @@ class ReadingUnitTest(OtherWorkScriptTest):
         self.write(self.repo, "data/level 1.json", LEVEL.replace('"f1": 1,', '"f1": 2,'))
 
         self.assertEqual(self.read_units("data/level 1.json"), [[1, 29]])
+
+    def test_changed_line_in_data_file_over_two_megabytes_reads_its_record_in_a_diff_with_or_without_minus_diff(self):
+        padding = '  "pad": [\n' + "    0,\n" * 300_000 + "    0\n  ]\n}\n"
+        large = LEVEL.replace('  "outro": 2\n}\n', '  "outro": 2,\n') + padding
+        self.assertGreater(len(large), 2_000_000)
+        self.write(self.repo, ".gitattributes", "data/marked.json -diff\n")
+        self.write(self.repo, "data/large.json", large)
+        self.write(self.repo, "data/marked.json", large)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "--quiet", "-m", "large")
+        self.write(self.repo, "data/large.json", large.replace('"f1": 1,', '"f1": 2,'))
+        self.write(self.repo, "data/marked.json", large.replace('"f1": 1,', '"f1": 2,'))
+
+        _work, state = self.init_work("--since", "HEAD")
+
+        reading = {entry["path"]: (entry["binary"], entry.get("note"), entry.get("units")) for entry in state["files"]}
+        self.assertEqual(reading, {"data/large.json": (False, None, [[1, 29]]),
+                                   "data/marked.json": (False, None, [[1, 29]])})
+
+    def test_changed_line_in_test_folder_data_file_reads_its_record_not_the_whole_file(self):
+        self.write(self.repo, "tests/fixtures/level.json", LEVEL)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "--quiet", "-m", "fixture")
+        self.write(self.repo, "tests/fixtures/level.json", LEVEL.replace('"f1": 1,', '"f1": 2,'))
+
+        _work, state = self.init_work("--since", "HEAD")
+
+        files = {entry["path"]: entry for entry in state["files"]}
+        fixture = files["tests/fixtures/level.json"]
+        self.assertEqual((fixture["class"], fixture["lens"], fixture.get("units")), ("test", "code", [[1, 29]]))
 
     def test_added_yaml_list_item_at_its_key_indent_reads_the_item_and_ten_lines_around(self):
         entries = "".join(f"  - m_GUID: g{number}\n    m_Address: a{number}\n" for number in range(30))

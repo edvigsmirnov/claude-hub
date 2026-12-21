@@ -992,6 +992,8 @@ def list_changed_files(root, mode, base, head, pathspec, env=None):
 
     git counts a file as binary by a NUL byte or by a -diff attribute; a file that is_binary_content does not
     count as binary is counted again from its text patch, so a -diff source or a UTF-16 source is still read.
+    A text file over 2 MB stays readable while its patch is under 2 MB: a large data file changed in a few
+    records is read at those records.
     """
     def run_diff(*options, paths=pathspec):
         command = build_diff_command(mode, base, head, "-z", "-M", *options)
@@ -1003,17 +1005,26 @@ def list_changed_files(root, mode, base, head, pathspec, env=None):
     recount = []
     for entry in files:
         kind = FILE_KINDS.get(modes.get(entry["path"]))
+        is_text_file = not kind and not entry["binary"]
         if kind:
             entry["kind"] = kind
         elif entry["binary"] and not is_binary_content(read_content_sample(root, mode, base, head, entry)):
             recount.append(entry)
-        if get_head_size(root, head_sizes, entry["path"]) > LARGEST_COUNTED_FILE:
+            is_text_file = True
+        if get_head_size(root, head_sizes, entry["path"]) > LARGEST_COUNTED_FILE and not (
+                is_text_file and is_patch_within_limit(root, mode, base, head, entry, env)):
             entry.update(binary=True, note=LARGE_FILE_NOTE)
     for entry in recount:
         patch = read_line_diff(root, mode, base, head, entry["path"], env, entry.get("renamed_from"))
         added, deleted = count_patch_lines(patch)
         entry.update(added=added, deleted=deleted, binary=bool(entry.get("note")))
     return files
+
+
+def is_patch_within_limit(root, mode, base, head, entry, env):
+    """Returns True when the -U0 patch of a changed text file is at most the 2 MB reading limit."""
+    patch = read_line_diff(root, mode, base, head, entry["path"], env, entry.get("renamed_from"))
+    return len(patch) <= LARGEST_COUNTED_FILE
 
 
 def count_patch_lines(patch):
@@ -1057,8 +1068,8 @@ def read_generated_files(root, mode, base, head, files):
     generated = set()
     for path in read_generated_attributes(root, list(entries)):
         entry = entries[path]
-        is_text = not entry["binary"] and not entry.get("kind")
-        if is_text and UNITY_YAML_HEADER.match(read_content_sample(root, mode, base, head, entry)):
+        is_text_file = not entry["binary"] and not entry.get("kind")
+        if is_text_file and UNITY_YAML_HEADER.match(read_content_sample(root, mode, base, head, entry)):
             continue
         generated.add(path)
     return generated
@@ -1491,9 +1502,10 @@ def get_rename_sources(state):
 
 def add_reading_sizes(root, mode, base, head, files):
     """Sets each read text file's size in tokens. A whole review reads whole files. In a change, a code-lens file
-    reads its diff with whole changed functions; a work-lens file reads its diff and, in the file as it is now, the
-    line ranges in its "units": the section around each changed prose line, the record and ten lines around each
-    changed data line, the header row and changed rows of a table. Images and converted files get no size."""
+    reads its diff with whole changed functions; a work-lens file and a data file in a test folder read their diff
+    and, in the file as it is now, the line ranges in their "units": the section around each changed prose line,
+    the record and ten lines around each changed data line, the header row and changed rows of a table. Images and
+    converted files get no size."""
     for entry in files:
         entry["tokens"] = None
     readable = [
@@ -1508,16 +1520,22 @@ def add_reading_sizes(root, mode, base, head, files):
     with index as env:
         for entry in readable:
             renamed_from = entry.get("renamed_from")
-            if entry["lens"] == "code":
+            if entry["lens"] == "code" and not is_test_data(entry):
                 diff = read_file_diff(root, mode, base, head, entry["path"], env, renamed_from=renamed_from)
                 entry["tokens"] = estimate_tokens(len(diff))
             else:
                 add_reading_units(root, mode, base, head, entry, env)
 
 
+def is_test_data(entry):
+    """Returns True for a data file in a test folder, such as a JSON fixture. Data has no functions, so its
+    function-context diff can span the whole file; its changed records are read instead."""
+    return entry["class"] == "test" and os.path.splitext(entry["path"].lower())[1] in DATA_SUFFIXES
+
+
 def add_reading_units(root, mode, base, head, entry, env):
-    """Sets a changed work-lens text file's reading units and its size: the units plus the deleted lines of the
-    diff, whose added lines are inside the units. Without units, the diff."""
+    """Sets a changed text file's reading units and its size: the units plus the deleted lines of the diff, whose
+    added lines are inside the units. Without units, the diff."""
     patch = read_line_diff(root, mode, base, head, entry["path"], env, entry.get("renamed_from"))
     changed = list_changed_lines(patch)
     lines = read_reviewed_lines(root, mode, head, entry["path"], env) if changed else None

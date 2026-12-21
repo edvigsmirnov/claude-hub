@@ -105,7 +105,9 @@ lines, which are leads (`common.md` § Leads), and a warning present on the base
 ## Reading
 
 - In a diff, `git diff --function-context <base> -- <files>` (`<base> <head>` for a merge request) and new untracked
-  files in full, then only the line ranges of callers and siblings that you need.
+  files in full, then only the line ranges of callers and siblings that you need. A data file in a test folder
+  (a fixture): its `-U0` diff and the line ranges `init` prints for it (`lines ...`), since its function-context
+  diff can span the whole file.
 - In a whole review, outline each file, then read it in full once.
 - Find the callers and siblings of every new or changed symbol (`ast-grep`, else `grep`), reading their matches
   rather than their files.
