@@ -4330,6 +4330,17 @@ class ReadingUnitTest(OtherWorkScriptTest):
 
         self.assertEqual(self.read_units("data/level 1.json"), [[1, 29]])
 
+    def test_added_yaml_list_item_at_its_key_indent_reads_the_item_and_ten_lines_around(self):
+        entries = "".join(f"  - m_GUID: g{number}\n    m_Address: a{number}\n" for number in range(30))
+        group = "MonoBehaviour:\n  m_Name: Shared\n  m_SerializedEntries:\n" + entries
+        self.write(self.repo, "data/group.asset", group)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "--quiet", "-m", "group")
+        added = "  - m_GUID: new\n    m_Address: new\n"
+        self.write(self.repo, "data/group.asset", group.replace("  - m_GUID: g15\n", added + "  - m_GUID: g15\n"))
+
+        self.assertEqual(self.read_units("data/group.asset"), [[24, 45]])
+
     def test_top_level_data_line_reads_ten_lines_around(self):
         self.write(self.repo, "data/level 1.json", LEVEL.replace('"outro": 2', '"outro": 3'))
 

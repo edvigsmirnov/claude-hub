@@ -1638,11 +1638,17 @@ def get_indent(line):
 def find_record(lines, index, known):
     """Returns the 0-based first and last line of the innermost indented block around a line: its opening line
     with less indentation, the block, and a closing bracket line at the opener's indentation (JSON). A line at
-    the top level, or directly inside the bracket that opens the whole document, is its own record. `known`
-    is a dict kept across the calls for one file ({} at first), so many changed lines stay linear."""
+    the top level, or directly inside the bracket that opens the whole document, is its own record. A YAML list
+    item line opens its own record: the item and the lines indented deeper. `known` is a dict kept across the calls
+    for one file ({} at first), so many changed lines stay linear."""
     openers = known.setdefault("openers", {})
     block_ends = known.setdefault("block_ends", {})
     indent = get_indent(lines[index])
+    item_text = lines[index].lstrip()
+    if item_text == "-" or item_text.startswith("- "):
+        # Unity YAML writes list items at their key's indentation, so walking up from one would take the whole
+        # document as its record.
+        return index, find_block_end(lines, index, indent, block_ends)
     first = index
     while first > 0 and (not lines[first].strip() or get_indent(lines[first]) >= indent):
         # Every line between a non-blank line and its opener is blank or indented at least as deep as that line,
@@ -1655,14 +1661,21 @@ def find_record(lines, index, known):
     opens_document = first == 0 and lines[first].strip() in ("{", "[")
     if opener_indent >= indent or opens_document:
         return index, index
+    return first, find_block_end(lines, first, opener_indent, block_ends)
+
+
+def find_block_end(lines, first, opener_indent, block_ends):
+    """Returns the 0-based last line of the block that line `first` opens: the following blank lines and lines
+    indented deeper than `opener_indent`, plus a closing bracket line at that indentation (JSON). `block_ends`
+    caches the result per opener for one file."""
     if first not in block_ends:
-        last = index
+        last = first
         while last + 1 < len(lines) and (not lines[last + 1].strip() or get_indent(lines[last + 1]) > opener_indent):
             last += 1
         if last + 1 < len(lines) and lines[last + 1].strip()[:1] in ("}", "]"):
             last += 1
         block_ends[first] = last
-    return first, block_ends[first]
+    return block_ends[first]
 
 
 def merge_ranges(ranges):
