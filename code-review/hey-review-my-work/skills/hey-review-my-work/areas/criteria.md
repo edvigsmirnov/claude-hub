@@ -65,10 +65,13 @@ new session goes on from it.
 
 ## Approve and save
 
-Check the draft with `review.py criteria <work>/criteria/<name>.md --draft` and fix what it names. Post the draft as a
-short list, each criterion as its name and its sources, then ask one question through the question dialog: Approve
-(recommended), Change (the user types what to change), or Drop the field (it is reviewed with the general areas
-only, its section `"applies": false` with the reason "Criteria for <field> not approved.").
+Check the draft with `review.py criteria <work>/criteria/<name>.md --draft` and fix what it names. Post the draft in
+the chat before the question, so the user judges the criteria and not only their titles: per criterion its number and
+name, its `Check:` text word for word and its sources by author or publisher, without links. Then ask one question
+through the question dialog. The dialog hides the chat, so the question names the field and the count of criteria,
+and each option description says the criteria are listed above the dialog: Approve (recommended), Change (the user
+types what to change, by criterion number), or Drop the field (it is reviewed with the general areas only, its
+section `"applies": false` with the reason "Criteria for <field> not approved.").
 On approval, set `Approved:` to today, copy the draft to `.claude/review-criteria/<name>.md` and name the file in
 `criteriaFiles` of the triage record.
 
@@ -78,7 +81,7 @@ On approval, set `Approved:` to today, copy the draft to `.claude/review-criteri
   user's approval of the review's Fields answer, which names the file and its date.
 - When the work touches a topic the file has no criterion for, or the project made a decision since `Approved:`
   that touches a criterion, research only that topic or decision by § Build, add the new criteria at the end with
-  today's `Added:`, and ask the approval question for the additions only.
+  today's `Added:`, and post and ask for the additions only, as § Approve and save says.
 - A criterion is never dropped or rewritten without the user: a criterion that no longer fits goes to the questions
   with the reason.
 
