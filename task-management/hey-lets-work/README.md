@@ -72,6 +72,10 @@ Install `code-review/hey-review-my-work` too: review gates run it on code and ot
 `taskview.py gate` sizes the change since the last gate, code, documents, data and images together, with its
 `estimate` command. Without it, `gate` still asks for the gate at each build phase end.
 
+Install `writing/writing-standard` too: task setup then asks who reads the texts the task writes, records them in
+the plan's `Readers:` line, and the task's documents, comments and commit messages are written for those readers.
+Without it, setup skips the readers question.
+
 Install `context-efficiency/context-guard` too. A session stops for its context on the guard's note, or before its
 context would pass `CONTEXT_GUARD_FIRST_WARNING` tokens (default `350000`); the skill cannot measure the context
 itself, so without the guard Claude estimates the size, and saves and automatic handoffs come late or not at all.
