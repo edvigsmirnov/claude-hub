@@ -1,9 +1,9 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-const COMMAND_NAME = 'hey-review-my-code-fresh-session'
+const COMMAND_NAME = 'hey-review-my-work-fresh-session'
 const RETRY_DELAY_MS = 300
 const RETRY_COUNT = 20
-const FALLBACK_TEXT = `${COMMAND_NAME} failed; run /clear and /hey-review-my-code by hand.`
+const FALLBACK_TEXT = `${COMMAND_NAME} failed; run /clear and /hey-review-my-work by hand.`
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -36,11 +36,11 @@ async function takeHandoff($: EngineInterface, reason: string, isAnswerEmpty: bo
     const sessionId = await $.session.id()
     // The same path as review.py get_handoff_path; checked first so a turn without a marker starts no process.
     const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
-    const marker = `${home}/.cache/hey-review-my-code/handoff/${sessionId}.json`
+    const marker = `${home}/.cache/hey-review-my-work/handoff/${sessionId}.json`
     if (home !== undefined && !(await $.fs.exists(marker))) {
       return
     }
-    const script = `${hookEnv.CLAUDE_PLUGIN_ROOT}/../hey-review-my-code/review.py`
+    const script = `${hookEnv.CLAUDE_PLUGIN_ROOT}/../hey-review-my-work/review.py`
     const command = ['python3', '-I', script, 'handoff', 'take', '--session', sessionId, '--reason', reason]
     if (isAnswerEmpty) {
       command.push('--empty-answer')
@@ -61,7 +61,7 @@ async function takeHandoff($: EngineInterface, reason: string, isAnswerEmpty: bo
 
 async function clearAndContinue($: EngineInterface) {
   await clearContext($)
-  await $.command.run({ command: 'hey-review-my-code', args: 'continue' })
+  await $.command.run({ command: 'hey-review-my-work', args: 'continue' })
 }
 
 // $.session.load refuses where a host such as the desktop app owns the conversation; there the built-in /clear
