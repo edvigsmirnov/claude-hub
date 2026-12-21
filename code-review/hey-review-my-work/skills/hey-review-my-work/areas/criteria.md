@@ -51,8 +51,11 @@ new session goes on from it.
    local terms and decided exceptions. None of them is required.
 2. Take the topic list from an overview source of the field (a standard, a curriculum, a canonical book or talk, a
    field guide by a maintainer of the field's main tool), never from the work under review.
-3. Per topic, open at least two independent sources: one from the field's canon, one from its failure reports where
-   the field publishes them (postmortems, incident reports, named failure patterns) [Washburn].
+3. Research the field in depth unless the request asks for less: per topic, open at least two independent sources,
+   one from the field's canon and one from its failure reports where the field publishes them (postmortems,
+   incident reports, named failure patterns) [Washburn]; across the field, also read papers, talks and primary
+   sources, and compare at least three approaches to judging work of the field (for example a standard's
+   checklist, a practitioner's heuristics and an empirical study) before choosing the criteria.
 4. Write criteria in rounds, one round per source. Stop when three sources in a row add no criterion [Hennink]. When
    the session's context stops the build first, write `Sources:` with the count and `stopped before saturation`.
 5. Drop or change a criterion that a project decision contradicts, and name the decision in `Decisions applied:`. A
@@ -62,7 +65,7 @@ new session goes on from it.
 
 ## Approve and save
 
-Check the draft with `work.py criteria <work>/criteria/<name>.md --draft` and fix what it names. Post the draft as a
+Check the draft with `review.py criteria <work>/criteria/<name>.md --draft` and fix what it names. Post the draft as a
 short list, each criterion as its name and its sources, then ask one question through the question dialog: Approve
 (recommended), Change (the user types what to change), or Drop the field (it is reviewed with the general areas
 only, its section `"applies": false` with the reason "Criteria for <field> not approved.").

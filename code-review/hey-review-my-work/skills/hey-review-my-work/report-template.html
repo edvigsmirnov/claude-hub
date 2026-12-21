@@ -135,6 +135,7 @@ const PROOF_LABELS = SCHEMA.proofLabels;
 const PROOF_EXCEPTIONS = SCHEMA.proofExceptions;
 const PROFILE = SCHEMA.profile;
 const SPECIALIST = new Set(SCHEMA.sections.filter((section) => section.specialist).map((section) => section.id));
+const CRITERIA_LABELS = Object.fromEntries(SCHEMA.sections.map((section) => [section.id, section.criteriaLabel]));
 const ORIGINS = SCHEMA.origins;
 const STATUSES = SCHEMA.statuses;
 const PAGE = SCHEMA.page;
@@ -434,7 +435,7 @@ function renderRecord() {
     if (content.depth) area.append(...renderDepth(id, content.depth));
     if (content.mutations) area.append(renderMutations(content));
     if (content.testMap) area.append(renderTestMap(content.testMap));
-    if (content.criteria) area.append(renderCriteria(content.criteria));
+    if (content.criteria) area.append(renderCriteria(content.criteria, CRITERIA_LABELS[id]));
     record.append(area);
   });
   return record;
@@ -465,9 +466,9 @@ function renderTestMap(entries) {
   return block;
 }
 
-function renderCriteria(criteria) {
+function renderCriteria(criteria, label) {
   const block = make("div", "checked");
-  block.append(make("h4", null, PAGE.criteria));
+  block.append(make("h4", null, label));
   const list = make("ul");
   for (const criterion of criteria) list.append(make("li", null, criterion.name + ": " + criterion.result));
   block.append(list);
@@ -489,13 +490,13 @@ function renderMutations(content) {
   return block;
 }
 
-function renderQuestions() {
+function renderOpenPoints(id, title, points) {
   const section = make("section", "review");
-  section.id = "questions";
+  section.id = id;
   const head = make("div", "section-head");
-  head.append(make("h2", null, PAGE.questions));
+  head.append(make("h2", null, title));
   const list = make("ul");
-  for (const question of data.questions) list.append(makeProse("li", null, question));
+  for (const point of points) list.append(makeProse("li", null, point));
   section.append(head, list);
   return section;
 }
@@ -519,7 +520,8 @@ SECTIONS.forEach(([id, title], index) => {
   if (hasFindings(id)) root.append(renderSection(id, title, index));
 });
 if (SECTIONS.some(([id]) => !hasFindings(id))) root.append(renderNoFindings());
-if (data.questions && data.questions.length) root.append(renderQuestions());
+if (data.questions && data.questions.length) root.append(renderOpenPoints("questions", PAGE.questions, data.questions));
+if (data.judgement && data.judgement.length) root.append(renderOpenPoints("judgement", PAGE.judgement, data.judgement));
 root.append(renderRecord(), renderLog());
 const next = make("p", "next");
 next.append(make("strong", null, PAGE.next + " "), data.next);

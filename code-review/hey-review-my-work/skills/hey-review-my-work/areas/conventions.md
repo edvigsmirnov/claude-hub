@@ -1,6 +1,8 @@
 # Conventions and docs (`conventions`, V)
 
-Group C; never optional; `depth` required (the stated-limits line below); `code` allowed.
+Code lens, plus repository docs and any document naming code the change touches (`common.md` § Lenses); group C;
+never optional; `depth` required (the stated-limits line below); `code` allowed. Owner of each documented command,
+path, option and name checked against the code; Evidence keeps claims about results, quality and readiness.
 
 ## Owns
 

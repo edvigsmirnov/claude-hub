@@ -21,6 +21,8 @@ Borders:
   rename part of the fix.
 - Names users type (configuration keys, flags, environment variables, routes) are here for form and meaning.
 - Two functions doing one job under two names are Reuse and simplicity; two words for one concept are here.
+- Counted terms: Naming owns them in identifiers, User experience in shown text, Clarity in documents and data
+  labels (`common.md` § Lenses).
 
 ## Applies
 

@@ -1,65 +1,553 @@
 # Sources
 
-Every short name the area files cite in brackets, with the source it names, its link, the parts cited and the files
-that cite it. What a source sets is the criterion written beside its bracket. For people tracing a criterion; the
-review flow never loads this file. Entries marked "shared" are also cited by hey-review-my-code's area files.
+Every short name the area files and `flows/code.md` cite in brackets, with the source it names, its link, the parts
+cited and the areas or sections that cite it. What a source sets is the criterion written beside its bracket. For people tracing a
+criterion; the review flow never loads this file. A source marked as not opened carries no criterion alone.
 
-- **ACM General**: ACM SIGSOFT Empirical Standards, General Standard,
-  <https://raw.githubusercontent.com/acmsigsoft/EmpiricalStandards/master/docs/standards/GeneralStandard.md>.
-  Parts: Essential and Desirable attributes, Instructions to reviewers. Cited by `common.md`, `general.md`
-  (Research adequacy, Evidence, Clarity), `proof.md`.
-- **Beller** (shared): Beller, Bacchelli, Zaidman, Juergens, "Modern Code Reviews in Open-Source Projects: Which
-  Problems Do They Fix?", 2014, <https://repository.tudelft.nl/file/File_9eb1b79b-a0f2-4631-9e2c-d71d4081a138>.
-  Part: the defect type order. Cited by `common.md` (Filing).
-- **Clean as You Code** (shared): SonarQube, Clean as You Code,
-  <https://docs.sonarsource.com/sonarqube-server/10.6/user-guide/clean-as-you-code>. Part: new code against old
-  issues. Cited by `common.md` (Origin).
-- **Conventional Comments** (shared): Conventional Comments, <https://conventionalcomments.org/>. Part: blocking and
-  non-blocking labels. Cited by `common.md` (Severity).
-- **Google** (shared): Google eng-practices, The Standard of Code Review,
-  <https://google.github.io/eng-practices/review/reviewer/standard.html>, part: "Nit:" for a point of polish; and
-  Handling pushback, <https://google.github.io/eng-practices/review/reviewer/pushback.html>, part: Cleaning It Up
-  Later (a clean-up left for later rarely happens, so problems of the change are fixed now). Cited by `common.md`
-  (Severity, Origin).
-- **Google design docs**: Malte Ubl, "Design Docs at Google",
-  <https://www.industrialempathy.com/posts/design-docs-at-google/>. Parts: Goals and non-goals, Alternatives
-  considered, Cross-cutting concerns, the implementation manual warning. Cited by `common.md`, `general.md` (Task
-  fit, Research adequacy, Fit with surroundings, Simplicity).
-- **Hennink**: Hennink, Kaiser, Marconi, "Code Saturation Versus Meaning Saturation", Qualitative Health Research
-  2017, <https://pmc.ncbi.nlm.nih.gov/articles/PMC9359070>. Parts: code saturation against meaning saturation; the
-  stopping rule of Francis et al. 2010 it cites (stop after three interviews in a row with no new concept). Cited by
-  `criteria.md` (Build).
-- **IEEE 1028**: Wikipedia, "Software review", § IEEE 1028 generic process for formal reviews,
-  <https://en.wikipedia.org/wiki/Software_review>, summarising IEEE Std 1028-2008
-  (<https://standards.ieee.org/ieee/1028/4402>, paywalled, not opened). Part: individual preparation before the
-  examination. Cited by `common.md` (Reading).
-- **IEEE 1044** (shared): IEEE Std 1044-2009, Classification for Software Anomalies,
-  <https://standards.ieee.org/ieee/1044/4607>, paywalled; read through ODC, which builds on it. Part: the Effect
-  attribute. Cited by `common.md` (Filing).
-- **Klein**: Gary Klein, "Performing a Project Premortem", Harvard Business Review, September 2007,
-  <https://comprobo24.github.io/assignments/performing_a_project_premortem.pdf>. Part: the premortem steps. Cited by
-  `general.md` (Robustness).
-- **NASA TA**: NASA Systems Engineering Handbook, Appendix G, Technology Assessment and Insertion,
-  <https://www.nasa.gov/reference/appendix-g-technology-assessment-insertion/>. Parts: readiness as what was
-  demonstrated under which conditions, the lowest readiness bounding the system. Cited by `general.md` (Evidence),
-  `proof.md`.
-- **NN/g**: Nielsen Norman Group, "How to Conduct a Heuristic Evaluation",
-  <https://www.nngroup.com/articles/how-to-conduct-a-heuristic-evaluation/>. Parts: "heuristics are guidelines, not
-  laws"; general heuristics with domain-specific ones in addition. Cited by `proof.md`, `criteria.md` (Build).
-- **Nolan**: Laura Nolan, "SRE Design Review Checklist", USENIX ;login: Fall 2019,
-  <https://usenix.org/sites/default/files/fall19_sre_checklist.pdf>. Parts: Who, Robustness, Stickiness,
-  Complexity sub-checklists. Cited by `general.md` (Research adequacy, Robustness, Fit with surroundings,
-  Simplicity).
-- **ODC** (shared): Orthogonal Defect Classification, as described in Lopes et al., "Automating Orthogonal Defect
-  Classification using Machine Learning Algorithms", 2020,
-  <https://eden.dei.uc.pt/~cnl/papers/2020-fgcs-odc-fabio-submitted.pdf>. Part: the Impact attribute. Cited by
-  `common.md` (Filing).
-- **PROMETHEUS**: Jimenez, Allende-Cid, Figueroa, "PROMETHEUS: PROcedural METhodology for developing HEuristics of
-  USability", 2018, <https://arxiv.org/abs/1802.10121> (abstract). Part: domain heuristics built in stages and
-  refined by use. Cited by `criteria.md` (Build).
-- **Scrum Guide**: Schwaber and Sutherland, The Scrum Guide 2020, <https://scrumguides.org/scrum-guide.html>. Part:
-  Definition of Done. Cited by `common.md`, `general.md` (Task fit).
-- **Washburn**: Washburn, Sathiyanarayanan, Nagappan, Zimmermann, Bird, "What Went Right and What Went Wrong: An
-  Analysis of 155 Postmortems from Game Development", ICSE 2016 SEIP,
-  <https://thomas-zimmermann.com/publications/files/washburn-icse-2016.pdf>. Parts: categories added in rounds of
-  postmortems until a round added none; failure reports as a source of criteria. Cited by `criteria.md` (Build).
+- **.NET**:
+  - Compatibility: .NET breaking change rules, <https://raw.githubusercontent.com/dotnet/runtime/main/docs/coding-guidelines/breaking-change-rules.md>.
+  - Naming: .NET Framework Design Guidelines, General Naming Conventions, <https://learn.microsoft.com/en-us/dotnet/standard/design-guidelines/general-naming-conventions>.
+- **.NET breaking changes**:
+  - Compatibility: .NET breaking change rules, <https://raw.githubusercontent.com/dotnet/runtime/main/docs/coding-guidelines/breaking-change-rules.md>.
+- **.NET date and time**:
+  - Correctness: .NET, Compare types related to date and time, <https://learn.microsoft.com/en-us/dotnet/standard/datetime/choosing-between-datetime>.
+- **.NET platform support**:
+  - Compatibility: .NET breaking change rules, <https://raw.githubusercontent.com/dotnet/runtime/main/docs/coding-guidelines/breaking-change-rules.md>.
+- **.NET strings**:
+  - Correctness: .NET, Best practices for comparing strings, <https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings>.
+- **2503.15223**:
+  - Task fit: Wang, Pradel, Liu, <https://arxiv.org/html/2503.15223v2>.
+- **2508.12358** (cited as § 4.3.2):
+  - Task fit: Jin and Chen 2025, <https://arxiv.org/html/2508.12358v1>.
+- **2603.00539** (cited as § 5.3, § 5.3, § 7):
+  - Task fit: Jin and Chen 2026, <https://arxiv.org/html/2603.00539v1>.
+- **2603.00539 Added Requirement**:
+  - Task fit: Jin and Chen 2026, <https://arxiv.org/html/2603.00539v1>.
+- **2AD**:
+  - Concurrency: Warszawski and Bailis 2017, <http://www.bailis.org/papers/acidrain-sigmod2017.pdf>.
+- **A01**:
+  - Security: OWASP Top 10 2025, <https://top10.owasp.org/2025>.
+- **A02**:
+  - Security: OWASP Top 10 2025, <https://top10.owasp.org/2025>.
+- **A03**:
+  - Security: OWASP Top 10 2025 A03 Software Supply Chain Failures, <https://top10.owasp.org/2025/A03_2025-Software_Supply_Chain_Failures/>.
+- **A04**:
+  - Security: OWASP Top 10 2025, <https://top10.owasp.org/2025>.
+- **A05**:
+  - Security: OWASP Top 10 2025, <https://top10.owasp.org/2025>.
+- **A06**:
+  - Security: OWASP Top 10 2025, <https://top10.owasp.org/2025>.
+- **A07**:
+  - Security: OWASP Top 10 2025, <https://top10.owasp.org/2025>.
+- **A08**:
+  - Security: OWASP Top 10 2025, <https://top10.owasp.org/2025>.
+- **A09**:
+  - Security: OWASP Top 10 2025, <https://top10.owasp.org/2025>.
+- **A10**:
+  - Security: OWASP Top 10 2025 A10 Mishandling of Exceptional Conditions, <https://top10.owasp.org/2025/A10_2025-Mishandling_of_Exceptional_Conditions/>.
+- **A5B**:
+  - Concurrency: Berenson et al. 1995, <https://arxiv.org/pdf/cs/0701157>.
+- **ACIDRain**:
+  - Concurrency: Warszawski and Bailis 2017, <http://www.bailis.org/papers/acidrain-sigmod2017.pdf>.
+- **ACM General**:
+  - Common rules, Clarity, Evidence, Proof, Research adequacy: ACM SIGSOFT Empirical Standards, General Standard, Essential and Desirable attributes, Instructions to reviewers, <https://raw.githubusercontent.com/acmsigsoft/EmpiricalStandards/master/docs/standards/GeneralStandard.md>.
+- **Aghajani**:
+  - Conventions and docs: Aghajani et al., Software Documentation Issues Unveiled, ICSE 2019, <https://emadpres.github.io/pdfs/icse2019.pdf>.
+- **AIP-180**:
+  - Compatibility: Google AIP-180 Backwards compatibility, <https://google.aip.dev/180>.
+- **Alshayban**:
+  - User experience: Alshayban, Ahmed, Malek, Accessibility Issues in Android Apps, ICSE 2020, <https://par.nsf.gov/servlets/purl/10179940>.
+- **An**:
+  - Correctness: An, Khomh, Adams 2014, <https://le-an.gitlab.io/publications/suppl_reop.pdf>.
+- **Android**:
+  - Concurrency: Android Developers, Processes and threads, <https://developer.android.com/guide/components/processes-and-threads>.
+  - User experience: Android, Make apps more accessible, <https://developer.android.com/guide/topics/ui/accessibility/apps>.
+- **Android ANR**:
+  - Performance and resources: Android, "ANRs", <https://developer.android.com/topic/performance/vitals/anr>.
+- **Android Compose testing**:
+  - Tests: Android, Make apps more accessible, <https://developer.android.com/guide/topics/ui/accessibility/apps>.
+- **Android pseudolocales**:
+  - User experience: Android, Pseudolocales, <https://developer.android.com/guide/topics/resources/pseudolocales>.
+- **Android UI layer**:
+  - User experience: Android, UI layer, <https://developer.android.com/topic/architecture/ui-layer>.
+- **Android uses-sdk**:
+  - Compatibility: Android `<uses-sdk>`, <https://developer.android.com/google/play/requirements/target-sdk>.
+- **Apple**:
+  - User experience: Apple HIG, Loading, <https://developer.apple.com/design/human-interface-guidelines/loading>.
+  - User experience: Apple HIG, Feedback, <https://developer.apple.com/design/human-interface-guidelines/feedback>.
+- **Apple alerts**:
+  - User experience: Apple HIG, Alerts, <https://developer.apple.com/design/human-interface-guidelines/alerts>.
+- **Apple text size**:
+  - User experience: Apple HIG, Accessibility, <https://developer.apple.com/design/human-interface-guidelines/accessibility>.
+- **ArchUnit**:
+  - Design and architecture: ArchUnit User Guide, <https://www.archunit.org/userguide/html/000_Index.html>.
+- **Arnaoudova**:
+  - Naming: Arnaoudova, Linguistic Anti-Patterns catalogue, <https://www.veneraarnaoudova.com/linguistic-anti-pattern-detector-lapd/las/>.
+- **ASVS** (cited as 15.2.2, 15.2.4, 15.3.3, 15.3.5, 15.3.6, 16.3.1-16.3.3, 16.2.5, 16.5.3, 2.2, 2.3.1, 2.3.2, 2.4.1, 8.1.1, V1, V3, V11, V12, V13, V14, V5, V6, V7, 8.3.2, V8, V9, 8.3.1):
+  - Security: OWASP ASVS 5.0 chapter list, <https://github.com/OWASP/ASVS/tree/master/5.0/en>.
+- **Avidan**:
+  - Naming: Avidan and Feitelson, Effects of Variable Names on Comprehension, ICPC 2017, <https://www.cse.huji.ac.il/~feit/papers/Names17ICPC.pdf>.
+- **Avidan and Feitelson**:
+  - Naming: Avidan and Feitelson, Effects of Variable Names on Comprehension, ICPC 2017, <https://www.cse.huji.ac.il/~feit/papers/Names17ICPC.pdf>.
+- **AWS**:
+  - Correctness: AWS Builders' Library, Making retries safe with idempotent APIs, <https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/>.
+- **Bandit** (cited as B101):
+  - Correctness: Bandit B101 assert_used, <https://bandit.readthedocs.io/en/latest/plugins/b101_assert_used.html>.
+- **Beck**:
+  - Tests: Kent Beck, Test Desiderata, <https://testdesiderata.com/>.
+- **Beller**:
+  - Common rules, Correctness: Beller, Bacchelli, Zaidman, Juergens 2014, <https://repository.tudelft.nl/file/File_9eb1b79b-a0f2-4631-9e2c-d71d4081a138>.
+- **Berenson** (cited as P4):
+  - Concurrency: Berenson et al. 1995, <https://arxiv.org/pdf/cs/0701157>.
+- **Braz**:
+  - Security: Braz, Fregnan, Çalikli, Bacchelli, "Why Don't Developers Detect Improper Input Validation?", ICSE 2021, <https://arxiv.org/abs/2102.06251>.
+- **Brito**:
+  - Compatibility: Brito, Xavier, Hora, Valente, Why and How Java Developers Break APIs, SANER 2018, <https://arxiv.org/pdf/1801.05198>.
+- **C++ ES.5, ES.26**:
+  - Reuse and simplicity: C++ Core Guidelines, <https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines>.
+- **C++ ES.79**:
+  - Correctness: C++ Core Guidelines, <https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines>.
+- **CA2000**:
+  - Performance and resources: Microsoft, "CA2000: Dispose objects before losing scope", <https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca2000>.
+- **CERT INT32-C**:
+  - Correctness: CERT C INT32-C, <https://cmu-sei.github.io/secure-coding-standards/sei-cert-c-coding-standard/rules/integers-int/int32-c>.
+- **Charoenwet EMSE**:
+  - Security: Charoenwet, Thongtanunam, Pham, Treude, "Toward Effective Secure Code Reviews", EMSE 2024, <https://arxiv.org/abs/2311.16396>.
+- **Charoenwet ISSTA**:
+  - Security: Charoenwet, Thongtanunam, Pham, Treude, "An Empirical Study of Static Analysis Tools for Secure Code Review", ISSTA 2024, <https://arxiv.org/abs/2407.12241>.
+- **Cheat Sheet**:
+  - Security: OWASP Secure Code Review Cheat Sheet, <https://cheatsheetseries.owasp.org/cheatsheets/Secure_Code_Review_Cheat_Sheet.html>.
+- **Chen and Jiang**:
+  - Conventions and docs: Chen and Jiang, Characterizing and Detecting Anti-patterns in the Logging Code, ICSE 2017, <https://www.eecs.yorku.ca/~zmjiang/publications/icse2017_chen.pdf>.
+- **Chen and Shang**:
+  - Performance and resources: Chen and Shang, "An Exploratory Study of Performance Regression Introducing Code Changes", ICSME 2017, <https://ece.uwaterloo.ca/~wshang/pubs/icsme2017_jinfuchen.pdf>.
+- **Chromium**:
+  - Task fit: Chromium, Tips for productive code reviews, <https://chromium.googlesource.com/chromium/src/+/HEAD/docs/cl_tips.md>.
+- **CLDR**:
+  - User experience: Unicode CLDR, Plural rules, <https://cldr.unicode.org/index/cldr-spec/plural-rules>.
+- **Clean as You Code**:
+  - Common rules: SonarQube Clean as You Code, <https://docs.sonarsource.com/sonarqube-server/10.6/user-guide/clean-as-you-code>.
+- **Cleary**:
+  - Concurrency: Cleary 2013, <https://learn.microsoft.com/en-us/archive/msdn-magazine/2013/march/async-await-best-practices-in-asynchronous-programming>.
+- **Confluent**:
+  - Compatibility: Confluent Schema Registry, compatibility types, <https://docs.confluent.io/platform/current/schema-registry/fundamentals/schema-evolution.html>.
+- **Conventional Comments**:
+  - Common rules: Conventional Comments, <https://conventionalcomments.org/>.
+- **Coyote**:
+  - Concurrency: Microsoft Coyote, <https://microsoft.github.io/coyote/>.
+- **CWE-1077**:
+  - Correctness: MITRE CWE-1077, Floating Point Comparison with Incorrect Operator, a member of CWE-1306 CISQ Quality Measures - Reliability, <https://cwe.mitre.org/data/definitions/1306.html>.
+- **CWE-20**:
+  - Security: CWE Top 25 2025, <https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html>.
+- **CWE-252**:
+  - Correctness: CWE-252, <https://cwe.mitre.org/data/definitions/252.html>.
+- **CWE-284** (cited as 862, 863, 639, 306):
+  - Security: CWE Top 25 2025, <https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html>.
+- **CWE-345**:
+  - Security: MITRE CWE-345, Insufficient Verification of Data Authenticity: named in the research from the source's own catalogue; no page of it was opened
+- **CWE-434** (cited as 22, 502, 918):
+  - Security: CWE Top 25 2025, <https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html>.
+- **CWE-478**:
+  - Correctness: CWE-478, <https://cwe.mitre.org/data/definitions/478.html>.
+- **CWE-636**:
+  - Security: OWASP Top 10 2025 A10 Mishandling of Exceptional Conditions, <https://top10.owasp.org/2025/A10_2025-Mishandling_of_Exceptional_Conditions/>.
+- **CWE-668** (cited as 200):
+  - Security: MITRE CWE-668, Exposure of Resource to Wrong Sphere: named in the research from the source's own catalogue; no page of it was opened
+- **CWE-672**:
+  - Security: MITRE CWE-672, Operation on a Resource after Expiration or Release: named in the research from the source's own catalogue; no page of it was opened
+- **CWE-704**:
+  - Security: MITRE CWE-704, Incorrect Type Conversion or Cast: named in the research from the source's own catalogue; no page of it was opened
+- **CWE-770**:
+  - Security: CWE Top 25 2025, <https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html>.
+- **CWE-772**:
+  - Performance and resources: MITRE, "CWE-772: Missing Release of Resource after Effective Lifetime", <https://cwe.mitre.org/data/definitions/772.html>.
+- **CWE-787** (cited as 416, 125, 120, 476, 121, 122):
+  - Security: CWE Top 25 2025, <https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html>.
+- **CWE-79** (cited as 89, 352, 22, 78, 94, 77):
+  - Security: CWE Top 25 2025, <https://cwe.mitre.org/top25/archive/2025/2025_cwe_top25.html>.
+- **CWE-835**:
+  - Correctness: CWE-835, <https://cwe.mitre.org/data/definitions/835.html>.
+- **Deissenboeck and Pizka**:
+  - Naming: Deissenboeck and Pizka, Concise and Consistent Naming, Software Quality Journal 14, 2006, <https://itestra.com/media/publications/concise-consistent-naming-journal.pdf>.
+- **Demeter, with Fowler's caveat**:
+  - Design and architecture: Lieberherr, Law of Demeter page, <https://www.ccs.neu.edu/home/lieber/LoD.html>.
+- **Deque**:
+  - User experience: Deque, automated testing study, <https://www.deque.com/blog/automated-testing-study-identifies-57-percent-of-digital-accessibility-issues/>.
+- **DesignLore**:
+  - Design and architecture: Zhou, Yu, Wang, Yuan, Zeng, Wu, Wang, Peng, Benchmarking and Enhancing Design-Aware Code Review in the Linux Kernel, arXiv 2610.21925, 2026, <https://arxiv.org/html/2610.21925>.
+- **di Biase**:
+  - Task fit: di Biase, Bruntink, van Deursen, Bacchelli 2019, <https://pmc.ncbi.nlm.nih.gov/articles/PMC7924728/>.
+- **DOCER**:
+  - Conventions and docs: Tan, Wagner, Treude, Detecting Outdated Code Element References in Software Repository Documentation, EMSE 2024, <https://arxiv.org/pdf/2212.01479>.
+- **El Zanaty**:
+  - Design and architecture: El Zanaty, Hirao, McIntosh, Ihara, Matsumoto, An Empirical Study of Design Discussions in Code Review, ESEM 2018, <https://swag.uwaterloo.ca/publications/an-empirical-study-of-design-discussions-in-code-review.html>.
+- **Escobar-Velásquez**:
+  - User experience: Escobar-Velásquez et al., An Empirical Study of i18n Collateral Changes and Bugs in GUIs of Android apps, <https://thesoftwaredesignlab.github.io/ITDroid/assets/pdfs/escobar2020internationalization.pdf>.
+- **ESLint reportUnusedDisableDirectives**:
+  - Conventions and docs: ESLint, Configure Rules § Disable Rules, <https://eslint.org/docs/latest/use/configure/rules>.
+- **Feitelson**:
+  - Naming: Feitelson, Mizrahi, Noy, Ben Shabat, Eliyahu and Sheffer, How Developers Choose Names, 2021, <https://arxiv.org/pdf/2103.07487.pdf>.
+- **Flexcoin**:
+  - Concurrency: Warszawski and Bailis 2017, <http://www.bailis.org/papers/acidrain-sigmod2017.pdf>.
+- **Flutter**:
+  - Performance and resources: Flutter, "Performance best practices", <https://docs.flutter.dev/perf/best-practices>.
+- **Fowler**:
+  - Design and architecture: Fowler, CodeSmell, <https://martinfowler.com/bliki/CodeSmell.html>.
+  - Design and architecture: Fowler and Beck, Refactoring 2nd ed., chapter 3 Bad Smells in Code, <https://www.informit.com/articles/article.aspx?p=2952392>.
+  - Reuse and simplicity: Fowler and Beck, Refactoring 2nd ed., chapter 3, <https://www.informit.com/articles/article.aspx?p=2952392>.
+  - Tests: Martin Fowler, Eradicating Non-Determinism in Tests, 2011, <https://martinfowler.com/articles/nonDeterminism.html>.
+- **Fowler divergent change**:
+  - Design and architecture: Fowler and Beck, Refactoring 2nd ed., chapter 3 Bad Smells in Code, <https://www.informit.com/articles/article.aspx?p=2952392>.
+- **Fowler shotgun surgery**:
+  - Design and architecture: Fowler and Beck, Refactoring 2nd ed., chapter 3 Bad Smells in Code, <https://www.informit.com/articles/article.aspx?p=2952392>.
+- **Fowler YAGNI**:
+  - Reuse and simplicity: Fowler, Yagni, <https://martinfowler.com/bliki/Yagni.html>.
+- **GAG**:
+  - User experience: Game Accessibility Guidelines, full list, <https://gameaccessibilityguidelines.com/full-list/>.
+- **Georges**:
+  - Performance and resources: Georges, Buytaert, Eeckhout, "Statistically Rigorous Java Performance Evaluation", OOPSLA 2007, <https://dri.es/files/oopsla07-georges.pdf>.
+- **Ghanavati**:
+  - Performance and resources, Tests: Ghanavati, Costa, Seboek, Lo, Andrzejak, "Memory and Resource Leak Defects and their Repairs in Java Projects", Empirical Software Engineering 25 (2020), preprint, <https://arxiv.org/pdf/1810.00101>.
+- **GitLab**:
+  - Common rules: GitLab Code Review Guidelines, <https://docs.gitlab.com/development/code_review/>.
+  - Compatibility: GitLab, Avoiding downtime in migrations, <https://docs.gitlab.com/development/database/avoiding_downtime_in_migrations/>.
+  - Compatibility: GitLab, Migration style guide, <https://docs.gitlab.com/development/migration_style_guide/>.
+  - Performance and resources, Tests: GitLab, "Merge Request Performance Guidelines", <https://docs.gitlab.com/development/merge_request_concepts/performance>.
+- **GitLab migrations**:
+  - Tests: GitLab, Avoiding downtime in migrations, <https://docs.gitlab.com/development/database/avoiding_downtime_in_migrations/>.
+- **Go**:
+  - Concurrency: Go documentation, Data Race Detector, <https://go.dev/doc/articles/race_detector>.
+  - Naming: Google Go Style, Decisions, Naming, <https://google.github.io/styleguide/go/decisions>.
+- **Go decisions**:
+  - Naming: Google Go Style, Decisions, Naming, <https://google.github.io/styleguide/go/decisions>.
+- **Go doc comments**:
+  - Comments: Go, Go Doc Comments, <https://go.dev/doc/comment>.
+- **Go race detector**:
+  - Concurrency: Go documentation, Data Race Detector, <https://go.dev/doc/articles/race_detector>.
+- **Go time**:
+  - Correctness: Go standard library, package `time`: named in the research from the source's own catalogue; no page of it was opened
+- **Google** (cited as ch. 11, ch. 12, ch. 12, 13):
+  - Comments: Google, What to look for in a code review, Comments and Documentation, <https://google.github.io/eng-practices/review/reviewer/looking-for.html>.
+  - Common rules: Google eng-practices, The Standard of Code Review, <https://google.github.io/eng-practices/review/reviewer/standard.html>.
+  - Common rules: Google eng-practices, Handling pushback, <https://google.github.io/eng-practices/review/reviewer/pushback.html>.
+  - Conventions and docs: Google eng-practices, The Standard of Code Review, Principles, <https://google.github.io/eng-practices/review/reviewer/standard.html>.
+  - Conventions and docs: Google eng-practices, What to look for in a code review, <https://google.github.io/eng-practices/review/reviewer/looking-for.html>.
+  - Correctness: Google eng-practices, What to look for, <https://google.github.io/eng-practices/review/reviewer/looking-for.html>.
+  - Reuse and simplicity: Google eng-practices, What to look for, <https://google.github.io/eng-practices/review/reviewer/looking-for.html>.
+  - Task fit: Google eng-practices, Small CLs, <https://google.github.io/eng-practices/review/developer/small-cls.html>.
+  - Tests: Google, What to look for in a code review, Tests, <https://google.github.io/eng-practices/review/reviewer/looking-for.html>.
+  - Tests: Google, Software Engineering at Google, chapter 15 Deprecation, <https://abseil.io/resources/swe-book/html/ch15.html>.
+- **Google "in the same CL"**:
+  - Tests: Google, What to look for in a code review, Tests, <https://google.github.io/eng-practices/review/reviewer/looking-for.html>.
+- **Google C++**:
+  - Naming: Google C++ Style Guide, Naming, Choosing Names, <https://google.github.io/styleguide/cppguide.html>.
+- **Google CL descriptions**:
+  - Conventions and docs: Google eng-practices, Writing good CL descriptions, <https://google.github.io/eng-practices/review/developer/cl-descriptions.html>.
+- **Google DAMP**:
+  - Reuse and simplicity: Software Engineering at Google, ch. 12 Unit Testing, <https://abseil.io/resources/swe-book/html/ch12.html>.
+  - Tests: Software Engineering at Google, ch. 12 Unit Testing, <https://abseil.io/resources/swe-book/html/ch12.html>.
+- **Google design**:
+  - Design and architecture: Google eng-practices, What to look for in a code review, <https://google.github.io/eng-practices/review/reviewer/looking-for.html>.
+- **Google design docs**:
+  - Common rules, Fit with surroundings, Research adequacy, Reuse and simplicity, Task fit: Malte Ubl, Design Docs at Google, Goals and non-goals, Alternatives considered, Cross-cutting concerns, the implementation manual warning, <https://www.industrialempathy.com/posts/design-docs-at-google/>.
+- **Google emergencies**:
+  - Profile: Google eng-practices, Emergencies, <https://google.github.io/eng-practices/review/emergencies.html>.
+- **Google Java** (cited as 7.3):
+  - Comments: Google Java Style Guide, 7 Javadoc, <https://google.github.io/styleguide/javaguide.html>.
+  - Naming: Google Java Style Guide, 5 Naming, <https://google.github.io/styleguide/javaguide.html>.
+- **Google mutation**:
+  - Tests: Petrović and Ivanković, State of Mutation Testing at Google, ICSE-SEIP 2018, <https://web.eecs.umich.edu/~weimerw/2022-481W/readings/mutation-google.pdf>.
+- **Google small CLs**:
+  - Design and architecture: Google eng-practices, Small CLs, <https://google.github.io/eng-practices/review/developer/small-cls.html>.
+- **Google style guides**:
+  - Naming: Google C++ Style Guide, Naming, Choosing Names, <https://google.github.io/styleguide/cppguide.html>.
+  - Naming: Google Java Style Guide, 5 Naming, <https://google.github.io/styleguide/javaguide.html>.
+  - Naming: Google Go Style, Decisions, Naming, <https://google.github.io/styleguide/go/decisions>.
+- **Hata**:
+  - Comments: Hata, Treude, Kula, Ishio, 9.6 Million Links in Source Code Comments: Purpose, Evolution, and Decay, ICSE 2019, <https://arxiv.org/abs/1901.07440>.
+- **Hennink**:
+  - Field criteria: Hennink, Kaiser, Marconi, Code Saturation Versus Meaning Saturation, Qualitative Health Research 2017, code saturation against meaning saturation and the stopping rule of Francis et al. 2010 it cites (stop after three interviews in a row with no new concept), <https://pmc.ncbi.nlm.nih.gov/articles/PMC9359070>.
+- **Herzig**:
+  - Conventions and docs: Herzig and Zeller, The Impact of Tangled Code Changes, MSR 2013, <https://www.st.cs.uni-saarland.de/publications/files/herzig-msr-2013.pdf>.
+- **Holzmann** (cited as 10, 2, 5, 6, 7):
+  - Conventions and docs, Correctness, Reuse and simplicity: Holzmann, "The Power of 10: Rules for Developing Safety-Critical Code", <http://web.eecs.umich.edu/~imarkov/10rules.pdf>.
+- **Hypothesis**:
+  - Correctness: Hypothesis documentation, <https://hypothesis.readthedocs.io/en/latest/>.
+- **Hyrum**:
+  - Compatibility, Profile, Task fit: Hyrum's Law, <https://www.hyrumslaw.com/>.
+- **Ibrahim**:
+  - Comments: Ibrahim, Bettenburg, Adams, Hassan, On the Relationship between Comment Update Practices and Software Bugs, JSS 2012, <https://sailresearch.github.io/sail-website/data/pdfs/JSS_OnTheRelationshipBetweenCommentUpdatePracticesAndSoftwareBugs.pdf>.
+- **IEEE 1028**:
+  - Common rules: Wikipedia, Software review, § IEEE 1028 generic process for formal reviews, individual preparation before the examination, <https://en.wikipedia.org/wiki/Software_review>, summarising IEEE Std 1028-2008 (<https://standards.ieee.org/ieee/1028/4402>, paywalled, not opened).
+- **IEEE 1044** (cited as Effect, Standards, Description):
+  - Common rules: IEEE Std 1044-2009, <https://standards.ieee.org/ieee/1044/4607>.
+  - Conventions and docs: IEEE Std 1044-2009, <https://standards.ieee.org/ieee/1044/4607>, read with ODC v5.2 (entry ODC).
+- **import-linter**:
+  - Design and architecture: import-linter, Contract types, <https://import-linter.readthedocs.io/en/stable/contract_types/>.
+- **Inozemtseva**:
+  - Tests: Inozemtseva and Holmes, Coverage Is Not Strongly Correlated with Test Suite Effectiveness, ICSE 2014, <https://cs.ubc.ca/~rtholmes/papers/icse_2014_inozemtseva.pdf>.
+- **ISO 25010** (cited as compatibility, flexibility except scalability, functional correctness, faultlessness, fault tolerance, recoverability, interaction capability, security, stakeholder goals, user error protection):
+  - Common rules, Compatibility, Performance and resources, Security, Reuse and simplicity: ISO/IEC 25010:2023, <https://cdn.standards.iteh.ai/samples/78176/da352588834f46f2a1235f00d1fc23db/ISO-IEC-FDIS-25010.pdf>.
+  - Correctness: ISO/IEC 25010:2023, <https://cdn.standards.iteh.ai/samples/78176/da352588834f46f2a1235f00d1fc23db/ISO-IEC-FDIS-25010.pdf>.
+  - Design and architecture: ISO/IEC 25010:2023, <https://cdn.standards.iteh.ai/samples/78176/da352588834f46f2a1235f00d1fc23db/ISO-IEC-FDIS-25010.pdf>.
+  - User experience: ISO/IEC 25010 interaction capability, <https://iso25000.com/en/iso-25000-standards/iso-25010>.
+- **ISO 29148** (cited as 3.1.19, 3.1.23):
+  - Task fit: ISO/IEC/IEEE 29148:2018, <https://cdn.standards.iteh.ai/samples/72089/62bb2ea1ef8b4f33a80d984f826267c1/ISO-IEC-IEEE-29148-2018.pdf>.
+- **Javadoc**:
+  - Comments: Google Java Style Guide, 7 Javadoc, <https://google.github.io/styleguide/javaguide.html>.
+- **Jesse**:
+  - Correctness: Jesse et al. 2023, <https://arxiv.org/abs/2303.11455>.
+- **Jin** (cited as 4.3, 4.5):
+  - Performance and resources: Jin, Song, Shi, Scherpelz, Lu, "Understanding and Detecting Real-World Performance Bugs", PLDI 2012, <https://ece.uwaterloo.ca/~wshang/soen691/current/papers/pldi118-jin.pdf>.
+- **Jin and Chen** (cited as 5.3):
+  - Correctness: Jin and Chen 2026, <https://arxiv.org/html/2603.00539v1>.
+- **Juergens**:
+  - Correctness: Juergens, Deissenboeck, Hummel, Wagner 2009, <https://arxiv.org/pdf/1701.05472>.
+- **Just**:
+  - Tests: Just, Jalali, Inozemtseva, Ernst, Holmes, Fraser, Are Mutants a Valid Substitute for Real Faults in Software Testing?, FSE 2014, <https://cs.ubc.ca/~rtholmes/papers/fse_2014_just.pdf>.
+- **Kapser**:
+  - Reuse and simplicity: Kapser and Godfrey, "Cloning considered harmful" considered harmful: patterns of cloning in software, EMSE 13(6) 2008, <https://cormack.uwaterloo.ca/~migod/papers/2008/emse08-ClonePatterns.pdf>.
+- **Karampatsis**:
+  - Correctness: Karampatsis and Sutton 2020, <https://arxiv.org/pdf/1905.13334>.
+- **Keep a Changelog**:
+  - Conventions and docs: Keep a Changelog 1.1.0, <https://keepachangelog.com/en/1.1.0/>.
+- **Klein**:
+  - Robustness: Gary Klein, Performing a Project Premortem, Harvard Business Review, September 2007, the premortem steps, <https://comprobo24.github.io/assignments/performing_a_project_premortem.pdf>.
+- **Kubernetes**:
+  - Compatibility: Kubernetes, Changing the API, <https://raw.githubusercontent.com/kubernetes/community/master/contributors/devel/sig-architecture/api_changes.md>.
+- **Kubernetes pod termination**:
+  - Correctness: Kubernetes, Pod Lifecycle § Termination of Pods, <https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/>.
+- **Kubernetes skew policy**:
+  - Compatibility: Kubernetes version skew policy, <https://kubernetes.io/releases/version-skew-policy/>.
+- **Laaber**:
+  - Performance and resources: Laaber, Scheuner, Leitner, "Software Microbenchmarking in the Cloud. How Bad is it Really?", Empirical Software Engineering 24 (2019), <https://research.chalmers.se/en/publication/?id=511491>.
+- **Langhout and Aniche**:
+  - Reuse and simplicity: Langhout and Aniche, Atoms of Confusion in Java, arXiv 2103.05424, <https://ar5iv.labs.arxiv.org/html/2103.05424>.
+- **Li**:
+  - Design and architecture: Li, Soliman, Liang, Avgeriou, Symptoms of Architecture Erosion in Code Reviews: A Study of Two OpenStack Projects, ICSA 2022, <https://ar5iv.labs.arxiv.org/html/2201.01184>.
+  - Design and architecture: Li, Liang, Avgeriou, Warnings: Violation Symptoms Indicating Architecture Erosion, IST 2023, <https://arxiv.org/abs/2212.12168v2>.
+  - Reuse and simplicity: Li, Soliman, Liang, Avgeriou, Symptoms of Architecture Erosion in Code Reviews: A Study of Two OpenStack Projects, ICSA 2022, <https://ar5iv.labs.arxiv.org/html/2201.01184>.
+- **Liskov**:
+  - Design and architecture: Liskov and Wing, A Behavioral Notion of Subtyping (1994): substitutability of a subtype for its base type; named in the research from the source's own catalogue; no page of it was opened
+- **LLM01**:
+  - Security: OWASP Top 10 for LLM Applications 2025, LLM01 Prompt Injection, <https://genai.owasp.org/llmrisk/llm01-prompt-injection/>.
+- **LLVM**:
+  - Tests: LLVM Developer Policy, <https://llvm.org/docs/DeveloperPolicy.html>.
+- **Lu** (cited as 96 %):
+  - Concurrency: Lu et al. 2008, <https://www.cs.columbia.edu/~junfeng/09fa-e6998/papers/concurrency-bugs.pdf>.
+- **Luo**:
+  - Tests: Luo, Hariri, Eloussi, Marinov, An Empirical Analysis of Flaky Tests, FSE 2014, <https://huang.isis.vanderbilt.edu/cs8395/paper/flakytest.pdf>.
+- **Manifesto**:
+  - Security: Threat Modeling Manifesto, <https://www.threatmodelingmanifesto.org/>.
+- **Martin**:
+  - Design and architecture: Martin, Design Principles and Design Patterns, 2000, <https://eli.sdsu.edu/courses/fall19/cs635/Principles_and_Patterns.pdf>.
+- **Martin ADP**:
+  - Design and architecture: Martin, Design Principles and Design Patterns, 2000, <https://eli.sdsu.edu/courses/fall19/cs635/Principles_and_Patterns.pdf>.
+- **Martin SDP, DIP**:
+  - Design and architecture: Martin, Design Principles and Design Patterns, 2000, <https://eli.sdsu.edu/courses/fall19/cs635/Principles_and_Patterns.pdf>.
+- **Maven dependency:analyze**:
+  - Correctness: Maven Dependency Plugin, `dependency:analyze`, <https://maven.apache.org/plugins/maven-dependency-plugin/analyze-mojo.html>.
+- **Metz**:
+  - Reuse and simplicity: Metz, The Wrong Abstraction, 2016, <https://sandimetz.com/blog/2016/1/20/the-wrong-abstraction>.
+- **Microsoft**:
+  - Task fit: Microsoft Engineering Playbook, Reviewer guidance, <https://microsoft.github.io/code-with-engineering-playbook/code-reviews/process-guidance/reviewer-guidance/>.
+  - Tests: Microsoft Learn, Best practices for writing unit tests (.NET), <https://learn.microsoft.com/en-us/dotnet/core/testing/unit-testing-best-practices>.
+- **Mozilla**:
+  - User experience: Mozilla, Localization best practices for developers, <https://mozilla-l10n.github.io/documentation/localization/dev_best_practices.html>.
+- **mypy warn_unused_ignores**:
+  - Conventions and docs: mypy, configuration file, <https://mypy.readthedocs.io/en/stable/config_file.html>.
+- **MySQL locking reads**:
+  - Concurrency: MySQL 8.4 Reference Manual, Locking Reads, <https://dev.mysql.com/doc/refman/8.4/en/innodb-consistent-read.html>.
+- **Mytkowicz**:
+  - Performance and resources: Mytkowicz, Diwan, Hauswirth, Sweeney, "Producing Wrong Data Without Doing Anything Obviously Wrong!", ASPLOS 2009, <https://huang.isis.vanderbilt.edu/cs8395/readings/producing-wrong-data.pdf>.
+- **NASA TA**:
+  - Evidence, Proof: NASA Systems Engineering Handbook, Appendix G, Technology Assessment and Insertion, readiness as what was demonstrated under which conditions and the lowest readiness bounding the system, <https://www.nasa.gov/reference/appendix-g-technology-assessment-insertion/>.
+- **Nielsen** (cited as 1, 2, 9, 3, 5, 4):
+  - User experience: Nielsen, 10 usability heuristics, <https://www.nngroup.com/articles/ten-usability-heuristics/>.
+- **NIST** (cited as 500-235 2.5):
+  - Reuse and simplicity: Watson, McCabe, Wallace, NIST SP 500-235, Structured Testing, 1996, <https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication500-235.pdf>.
+- **NIST SSDF PW.7.1**:
+  - Common rules: NIST SP 800-218 (SSDF 1.1), <https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-218.pdf>.
+- **NN/g**:
+  - Field criteria, Proof: Nielsen Norman Group, How to Conduct a Heuristic Evaluation, "heuristics are guidelines, not laws" and general heuristics with domain-specific ones in addition, <https://www.nngroup.com/articles/how-to-conduct-a-heuristic-evaluation/>.
+- **NN/g error messages**:
+  - User experience: NN/g, Error-message guidelines, <https://www.nngroup.com/articles/error-message-guidelines/>.
+- **NN/g response times**:
+  - User experience: NN/g, Response times: the 3 important limits, <https://www.nngroup.com/articles/response-times-3-important-limits/>.
+- **Nolan**:
+  - Fit with surroundings, Research adequacy, Reuse and simplicity, Robustness: Laura Nolan, SRE Design Review Checklist, USENIX ;login: Fall 2019, the Who, Robustness, Stickiness and Complexity sub-checklists, <https://usenix.org/sites/default/files/fall19_sre_checklist.pdf>.
+- **Nygard**:
+  - Profile: Nygard, Documenting Architecture Decisions, <https://www.cognitect.com/blog/2011/11/15/documenting-architecture-decisions>.
+- **Ochoa**:
+  - Compatibility: Ochoa et al., Breaking Bad? Semantic Versioning and Impact of Breaking Changes in Maven Central, EMSE 2022, <https://arxiv.org/abs/2110.07889v1>.
+- **ODC** (cited as Impact):
+  - Common rules, Correctness: ODC, <https://eden.dei.uc.pt/~cnl/papers/2020-fgcs-odc-fabio-submitted.pdf>.
+- **ODC Build**:
+  - Correctness: ODC, <https://eden.dei.uc.pt/~cnl/papers/2020-fgcs-odc-fabio-submitted.pdf>.
+- **ODC Interface**:
+  - Correctness: ODC, <https://eden.dei.uc.pt/~cnl/papers/2020-fgcs-odc-fabio-submitted.pdf>.
+- **ODC missing**:
+  - Correctness: ODC, <https://eden.dei.uc.pt/~cnl/papers/2020-fgcs-odc-fabio-submitted.pdf>.
+- **ODC qualifier**:
+  - Correctness: ODC, <https://eden.dei.uc.pt/~cnl/papers/2020-fgcs-odc-fabio-submitted.pdf>.
+- **OpenSSF**:
+  - Security: OpenSSF, Concise Guide for Evaluating Open Source Software, 2025-03-28, <https://best.openssf.org/Concise-Guide-for-Evaluating-Open-Source-Software>.
+- **Ousterhout**:
+  - Comments: Ousterhout, CS 190 lecture "Writing Comments", <https://web.stanford.edu/~ouster/cgi-bin/cs190-winter18/lecture.php?topic=comments>.
+  - Design and architecture: Ousterhout, CS190 lecture notes, Modular Design, <https://web.stanford.edu/~ouster/cgi-bin/book.php>.
+- **Ousterhout leakage**:
+  - Design and architecture: Ousterhout, CS190 lecture notes, Modular Design, <https://web.stanford.edu/~ouster/cgi-bin/book.php>.
+- **OWASP Code Review Guide**:
+  - Profile: OWASP Code Review Guide v2, <https://wiki.owasp.org/images/5/53/OWASP_Code_Review_Guide_v2.pdf>.
+- **Owl Eyes**:
+  - User experience: Liu et al., Owl Eyes: Spotting UI Display Issues via Visual Understanding, ASE 2020, <https://arxiv.org/abs/2009.01417>.
+- **Pact**:
+  - Tests: Pact, contract testing, <https://docs.pact.io/>.
+- **Parnas**:
+  - Design and architecture: Parnas, On the Criteria To Be Used in Decomposing Systems into Modules, CACM 15(12) 1972, <https://wstomv.win.tue.nl/edu/2ip30/references/criteria_for_modularization.pdf>.
+- **Pascarella**:
+  - Comments: Pascarella and Bacchelli, Classifying Code Comments in Java Open-Source Software Systems, MSR 2017, <https://repository.tudelft.nl/record/uuid:6efaeda5-76da-48d3-b25a-97eb63038d04>.
+- **Paul**:
+  - Security: Paul, Turzo, Bosu, "Why Security Defects Go Unnoticed during Code Reviews?", ICSE 2021, <https://arxiv.org/abs/2102.06909>.
+- **PCT**:
+  - Concurrency: Burckhardt et al. 2010, <https://people.cs.rutgers.edu/~sn349/papers/asplos2010.pdf>.
+- **PEP 20**:
+  - Conventions and docs: PEP 20, The Zen of Python, <https://peps.python.org/pep-0020/>.
+- **PEP 257**:
+  - Comments: PEP 257, Docstring Conventions, <https://peps.python.org/pep-0257/>.
+- **PEP 8**:
+  - Comments: PEP 8, Comments, <https://peps.python.org/pep-0008/>.
+  - Conventions and docs: PEP 8, A Foolish Consistency is the Hobgoblin of Little Minds, <https://peps.python.org/pep-0008/>.
+  - Naming: PEP 8, Naming Conventions, <https://peps.python.org/pep-0008/>.
+- **Pillai**:
+  - Correctness: Pillai et al. 2014, <https://research.cs.wisc.edu/adsl/Publications/alice-osdi14.html>.
+- **platform guides**:
+  - User experience: Android, Make apps more accessible, <https://developer.android.com/guide/topics/ui/accessibility/apps>.
+  - User experience: Apple HIG, Accessibility, <https://developer.apple.com/design/human-interface-guidelines/accessibility>.
+- **PostgreSQL** (cited as 13.2.3):
+  - Concurrency: PostgreSQL documentation, Transaction Isolation, <https://www.postgresql.org/docs/current/transaction-iso.html>.
+- **PROMETHEUS**:
+  - Field criteria: Jimenez, Allende-Cid, Figueroa, PROMETHEUS: PROcedural METhodology for developing HEuristics of USability, 2018, abstract, domain heuristics built in stages and refined by use, <https://arxiv.org/abs/1802.10121>.
+- **Protobuf**:
+  - Compatibility: Protocol Buffers, Updating a message type, <https://protobuf.dev/programming-guides/proto3/>.
+- **Python reference** (cited as 7.3):
+  - Correctness: Python Language Reference § 7.3 The assert statement, <https://docs.python.org/3/reference/simple_stmts.html>.
+- **Python tutorial** (cited as 15):
+  - Correctness: Python tutorial § 15, Floating-Point Arithmetic, <https://docs.python.org/3/tutorial/floatingpoint.html>.
+- **Python Unicode HOWTO**:
+  - Correctness: Python Unicode HOWTO, <https://docs.python.org/3/howto/unicode.html>, "Tips for Writing Unicode-aware Programs": decode input "as soon as possible" and encode output "only at the end". Sets: the culture and encoding checks.
+- **Qiu**:
+  - Compatibility: Qiu, Li, Su, An Empirical Analysis of the Co-evolution of Schema and Code in Database Applications, ESEC/FSE 2013, <https://www.cs.ucdavis.edu/~su/publications/fse13-db-study.pdf>.
+- **Radmanesh**:
+  - Comments: Radmanesh, Imani, Ahmed, Moshirpour, Investigating the Impact of Code Comment Inconsistency on Bug Introducing, arXiv 2409.10781, 2024, <https://arxiv.org/abs/2409.10781>.
+- **RAIL**:
+  - Performance and resources: web.dev, "RAIL", <https://web.dev/articles/rail>.
+- **Rani**:
+  - Comments: Rani, Blasi, Stulova, Panichella, Gorla, Nierstrasz, A Decade of Code Comment Quality Assessment: A Systematic Literature Review, JSS 195 (2023), <https://arxiv.org/pdf/2209.08165v1>.
+- **Redis**:
+  - Concurrency: Redis documentation, Transactions, <https://redis.io/docs/latest/develop/using-commands/transactions/>.
+- **Roblox**:
+  - Security: Roblox, security tactics, <https://create.roblox.com/docs/scripting/security/security-tactics>.
+- **Rust API guidelines**:
+  - Naming: Rust API Guidelines, Naming, <https://rust-lang.github.io/api-guidelines/naming.html>.
+- **Rust C-CONV**:
+  - Naming: Rust API Guidelines, Naming, <https://rust-lang.github.io/api-guidelines/naming.html>.
+- **rustdoc**:
+  - Comments: The rustdoc book, How to write documentation: named in the research from the source's own catalogue; no page of it was opened
+- **Sadowski**:
+  - Correctness: Sadowski, Aftandilian, Eagle, Miller-Cushon, Jaspan 2018, <https://6826.csail.mit.edu/2020/papers/google-analysis-cacm.pdf>.
+- **Sato**:
+  - Compatibility: Sato, Parallel Change, <https://martinfowler.com/bliki/ParallelChange.html>.
+- **SCARF**:
+  - Reuse and simplicity: Meta Engineering, Automating dead code cleanup (SCARF), 2023, <https://engineering.fb.com/2023/10/24/developer-tools/automating-dead-code-cleanup/>.
+- **Scrum Guide**:
+  - Common rules, Task fit: Schwaber and Sutherland, The Scrum Guide 2020, Definition of Done, <https://scrumguides.org/scrum-guide.html>.
+- **SemVer** (cited as 4, 4-5):
+  - Compatibility, Profile: Semantic Versioning 2.0.0, <https://semver.org/>.
+- **Sonar** (cited as S3776):
+  - Reuse and simplicity: SonarSource, Cognitive Complexity: A new way of measuring understandability, version 1.7, 29 August 2023, <https://www.sonarsource.com/docs/CognitiveComplexity.pdf>.
+- **Spadini**:
+  - Tests: Spadini, Aniche, Storey, Bruntink, Bacchelli, When Testing Meets Code Review: Why and How Developers Review Tests, ICSE 2018, <https://zenodo.org/records/1688846/files/TUD-SERG-2018-004.pdf>.
+- **Spertus**:
+  - Comments: Spertus, Best practices for writing code comments, <https://stackoverflow.blog/2021/12/23/best-practices-for-writing-code-comments/>.
+- **SpotBugs recall**:
+  - Correctness: Karampatsis and Sutton 2020, <https://arxiv.org/pdf/1905.13334>.
+- **SRE**:
+  - Compatibility, Profile: Google SRE book, Introduction, <https://sre.google/sre-book/introduction/>.
+  - Performance and resources: Google SRE book, "Service Level Objectives", <https://sre.google/sre-book/service-level-objectives/>.
+- **SRE PRR**:
+  - Task fit: Google SRE book, The Evolving SRE Engagement Model, <https://sre.google/sre-book/evolving-sre-engagement-model/>.
+- **Steidl**:
+  - Comments: Steidl, Hummel, Juergens, Quality Analysis of Source Code Comments, ICPC 2013, <https://teamscale.com/hubfs/26978363/Publications/2013-quality-analysis-of-source-code-comments.pdf>.
+- **STRIDE**:
+  - Security: Microsoft Threat Modeling Tool, threats, <https://learn.microsoft.com/en-us/azure/security/develop/threat-modeling-tool-threats>.
+- **SWEBOK** (cited as 1.10, 1.4, 4.3, 4.6, 7.3):
+  - Design and architecture: SWEBOK Guide V4.0, chapter 3 Software Design, <https://mycourses.aalto.fi/pluginfile.php/2367766/mod_resource/content/3/swebok-v4.pdf>.
+  - Task fit: SWEBOK Guide V4.0, <https://mycourses.aalto.fi/pluginfile.php/2367766/mod_resource/content/3/swebok-v4.pdf>.
+- **SWEBOK testing** (cited as 3.1):
+  - Correctness: SWEBOK Guide V4.0, chapter 5 Software Testing, <https://mycourses.aalto.fi/pluginfile.php/2367766/mod_resource/content/3/swebok-v4.pdf>.
+- **Swift**:
+  - Naming: Swift API Design Guidelines, Naming, <https://www.swift.org/documentation/api-design-guidelines/>.
+- **Tan**:
+  - Conventions and docs: Tan, Wagner, Treude, Detecting Outdated Code Element References in Software Repository Documentation, EMSE 2024, <https://arxiv.org/pdf/2212.01479>.
+- **Tang**:
+  - Compatibility, Correctness: Tang et al., Holistic Configuration Management at Facebook, SOSP 2015, <https://research.facebook.com/publications/holistic-configuration-management-at-facebook/>.
+- **test-standards** (cited as 8):
+  - Reuse and simplicity: The `test-standards` rule file of this item (`rules/test-standards.md`).
+- **ThoughtWorks**:
+  - Design and architecture: ThoughtWorks Technology Radar, Architectural fitness function, <https://www.thoughtworks.com/en-us/radar/techniques/architectural-fitness-function>.
+- **Tolerant Reader**:
+  - Compatibility: Fowler, Tolerant Reader, <https://martinfowler.com/bliki/TolerantReader.html>.
+- **tsDetect**:
+  - Tests: Peruma et al., tsDetect: An Open Source Test Smells Detection Tool, ESEC/FSE 2020 demo, <https://smilevo.netlify.app/publication/peruma-2020-tsdetect/peruma-2020-tsdetect.pdf>.
+- **TSVD**:
+  - Concurrency: Li et al. 2019, <https://6826.csail.mit.edu/2020/papers/tsvd.pdf>.
+- **Tu**:
+  - Concurrency: Tu et al. 2019, <https://songlh.github.io/paper/go-study.pdf>.
+- **Twelve-Factor II**:
+  - Correctness: Twelve-Factor App, <https://12factor.net/>.
+- **Twelve-Factor IX**:
+  - Correctness: Twelve-Factor App, <https://12factor.net/>.
+- **Uchôa**:
+  - Design and architecture: Uchôa, Barbosa, Oizumi, Blenilio, Lima, Garcia, Bezerra, How Does Modern Code Review Impact Software Design Degradation? An In-depth Empirical Study, ICSME 2020, <https://conferences.computer.org/icsme/pdfs/ICSME2020-1oOutvkGTwF4GyVvNtr3Mm/561900a511/561900a511.pdf>.
+- **Ullah**:
+  - Security: Ullah et al., "LLMs Cannot Reliably Identify and Reason About Security Vulnerabilities (Yet?)", IEEE S&P 2024, <https://arxiv.org/abs/2312.12575>.
+- **Unity**:
+  - Security: Unity Cloud Code, cheat prevention, <https://docs.unity.com/en-us/cloud-code/cheat-prevention>.
+- **Unity conditional compilation**:
+  - Compatibility: Unity, Platform-dependent compilation, <https://docs.unity.com/en-us/engine/current/manual/programming-environment/script-compilation/conditional-compilation/platform-dependent-compilation>.
+- **Unity FormerlySerializedAs**:
+  - Compatibility: Unity, `FormerlySerializedAs`, <https://docs.unity.com/en-us/engine/current/script-reference/unityengine/serialization/formerlyserializedasattribute>.
+- **Unity GC.Alloc**:
+  - Performance and resources: Unity, "Tracking garbage collection allocations", <https://docs.unity.com/en-us/engine/current/manual/analysis/performance-memory/managed-memory/track-garbage-collection>.
+- **Unity manual**:
+  - Concurrency: Unity Manual, Awaitable continuations, <https://docs.unity.com/en-us/engine/6000.0/manual/scripting/programming-distribute-work-threads/async-await-support/async-awaitable-introduction>.
+- **USE method**:
+  - Performance and resources: Gregg, "The USE Method", <https://brendangregg.com/usemethod.html>.
+- **Wang**:
+  - Comments: Wang, Gao, Bi, Grundy, Wang, Wu, Yang, What Makes a Good TODO Comment?, TOSEM 2024, <https://arxiv.org/html/2503.15277v1>.
+  - Concurrency: Wang et al. 2017, <https://gaoyu-cn.github.io/paper/2017-ase-nodecb.pdf>.
+- **Washburn**:
+  - Field criteria: Washburn, Sathiyanarayanan, Nagappan, Zimmermann, Bird, What Went Right and What Went Wrong: An Analysis of 155 Postmortems from Game Development, ICSE 2016 SEIP, categories added in rounds of postmortems until a round added none, and failure reports as a source of criteria, <https://thomas-zimmermann.com/publications/files/washburn-icse-2016.pdf>.
+- **WCAG** (cited as 1.4.4, 1.4.10, 2.1.1, 2.4.3, 2.4.7, 3.3.1, 3.3.3, 4.1.2):
+  - User experience: WCAG 2.2, <https://www.w3.org/TR/WCAG22/>.
+- **Web Vitals**:
+  - Performance and resources: web.dev, "Web Vitals", <https://web.dev/articles/vitals>.
+- **Wen**:
+  - Comments: Wen, Nagy, Bavota, Lanza, A Large-Scale Empirical Study on Code-Comment Inconsistencies, ICPC 2019, <https://www.inf.usi.ch/faculty/lanza/PUBS/P/Wen2019a.pdf>.
+- **Xavier**:
+  - Compatibility: Xavier, Brito, Hora, Valente, Historical and Impact Analysis of API Breaking Changes: A Large-Scale Study, SANER 2017, <https://moje.zcu.cz/CoursewarePortlets2/DownloadDokumentu?id=252756>.
+- **XML documentation comments**:
+  - Comments: Microsoft, XML documentation comments (C#), <https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/xmldoc/>.
+- **Xu**:
+  - Correctness: Xu et al. 2013, <https://www.eecg.utoronto.ca/~yuan/papers/sosp13-misconfig.pdf>.
+- **Yang**:
+  - Performance and resources: Yang, Yan, Subramaniam, Lu, Cheung, "How not to structure your database-backed web applications: a study of performance bugs in the wild", ICSE 2018, <https://par.nsf.gov/servlets/purl/10067547>.
+- **Yin**:
+  - Correctness: Yin, Yuan, Zhou, Pasupathy, Bairavasundaram 2011, <https://www.eecg.utoronto.ca/~yuan/papers/incorrect_fix_abstract.html>.
+- **Yuan** (cited as 12):
+  - Correctness: Yuan et al. 2014, <https://www.eecg.utoronto.ca/~stumm/Papers/Yuan-OSDI-14.pdf>.
+- **Zhang**:
+  - Compatibility, Tests: Zhang, Yang, Jin, Sethi, Rodrigues, Lu, Yuan, Understanding and Detecting Software Upgrade Failures in Distributed Systems, SOSP 2021, <https://www.cs.purdue.edu/homes/yonglezh/pub/upgrade-sosp21.pdf>.
+- **Zimmermann**:
+  - Correctness: Zimmermann, Weissgerber, Diehl, Zeller 2004, <https://www.st.cs.uni-saarland.de/papers/icse2004/>.

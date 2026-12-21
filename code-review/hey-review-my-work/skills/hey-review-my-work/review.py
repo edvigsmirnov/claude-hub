@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
-"""Work folder, snapshot worktree and fix patches for a verified review.
+"""Work folder, snapshot worktree or folder copy and fix patches for a verified review of code and other work.
 
-Commands (run inside the reviewed repo or folder):
-  init [--base REF | --mr N [--remote NAME] | --whole] [--path P ...]
+Commands (run inside the reviewed repository or folder):
+  init [--base REF | --since TREEISH | --mr N [--remote NAME] | --whole] [--path P ...]
                      (moves the earlier reviews of this checkout to _done/ in the work base, without their
                       worktrees and scratch files; names the newest one that shares a file and has open findings)
+  estimate [--base REF | --since TREEISH | --whole] [--path P ...]  (sizes a review without starting one)
+  list               (the files of the newest review again, with class, lens, reading units and size)
+  criteria [FILE [--draft]]  (lists the project's saved field criteria, or checks one criteria file)
   earlier            (the open findings of the earlier review init named)
   finish             (moves the review to _done/ now, without its worktrees and scratch files, and prints its new
                       folder and state; refused while its worktree has unsaved edits)
-  status
+  status             (state: none, in-progress, findings-open, fixed, or outdated for a review recorded by the
+                      earlier hey-review-my-work, which only status and finish accept; the first status of a
+                      Claude Code session records its context size, where the session's first group starts)
   tree-key
-  mark STEP          (mark triage refuses while a source or test file is in no group and not excluded;
-                      mark group-N refuses while an area other than tests lacks a file of group N in
-                      groups[N-1].judged.<area>; inside a Claude Code session it records the context size;
-                      mark fixes refuses before triage, every group, seams and, when the tests area applies,
-                      tests are marked; mark report refuses before fixes)
+  mark STEP [--candidates C --proofs P]
+                     (steps in order: triage, baseline, group-N in any order, seams, tests when the tests area
+                      applies, fixes, report; each refuses before the steps ahead of it are marked.
+                      mark triage refuses while the triage record lacks a part or a file with a lens is in no
+                      group and not excluded; mark group-N needs the candidates noted and proofs run, refuses
+                      while an area other than tests lacks a file of group N whose lens it judges in
+                      groups[N-1].judged.<area>, and records the group's context growth and sizes at its first
+                      mark)
   auto [on [--max N] | off]   (automatic sessions for this review; off by default, at most N in a row, 20)
   handoff            (inside a Claude Code session: the plugin clears the context and continues the review when the
                       turn ends; refused while auto is off, after the report, without a step marked since the last
@@ -24,6 +32,7 @@ Commands (run inside the reviewed repo or folder):
   check record COMMAND RESULT [--log FILE] | check list
   artifact SLUG VERSION
   worktree create [--base] | reset | link PATH ... | remove
+                     (outside git: create, reset and remove a folder copy instead)
   patch save ID
   apply ID ... | apply all
   mutate SPEC.json [--timeout SECONDS]
@@ -39,7 +48,8 @@ Commands (run inside the reviewed repo or folder):
   new-imports        (dependency lines the change adds: source and target module, base edge counts both ways,
                       instability of both ends, new module cycles; a whole review lists all dependency lines)
   removed-names [--data]  (identifiers on deleted lines that the head's source and test files no longer contain,
-                      with the new name of a renamed one and the docs that still name them; --data: data files too)
+                      with the new name of a renamed one and the docs and config that still name them; --data:
+                      data files too)
   new-warnings --head FILE [--base FILE] [--filter added|file]  (SARIF or "path:line[:col]: text" and
                       "path(line,col): text" warnings of the head run that no base run entry matches by path, rule,
                       message without numbers and line text; kept on added lines or in changed files)
@@ -77,40 +87,74 @@ import urllib.parse
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
-# Report sections in report order. group: A behaviour, B quality, C maintainability. optional: may be left out
-# with a reason. depth: an applied section records what ran and what was only read. specialist: a part that only
-# was read calls for a qualified reviewer. codeExceptions: the code-reference proofs a group A or B section accepts.
-# maxSeverity: the highest severity a finding of the section may take.
-SECTIONS = [
-    {"id": "task", "letter": "T", "title": "Task fit", "group": "A", "optional": False, "depth": False,
-     "specialist": False, "codeExceptions": ["missing-requirement"], "maxSeverity": "blocker"},
-    {"id": "correctness", "letter": "B", "title": "Correctness", "group": "A", "optional": False, "depth": False,
-     "specialist": True, "codeExceptions": [], "maxSeverity": "blocker"},
-    {"id": "security", "letter": "X", "title": "Security", "group": "B", "optional": True, "depth": True,
-     "specialist": True, "codeExceptions": [], "maxSeverity": "blocker"},
-    {"id": "performance", "letter": "P", "title": "Performance and resources", "group": "B", "optional": True,
-     "depth": True, "specialist": False, "codeExceptions": ["missing-release"], "maxSeverity": "blocker"},
-    {"id": "compatibility", "letter": "K", "title": "Compatibility", "group": "B", "optional": True, "depth": True,
-     "specialist": False, "codeExceptions": ["persisted-rename"], "maxSeverity": "blocker"},
-    {"id": "ux", "letter": "U", "title": "User experience", "group": "B", "optional": True, "depth": True,
-     "specialist": True, "codeExceptions": ["shown-text"], "maxSeverity": "blocker"},
-    {"id": "design", "letter": "D", "title": "Design and architecture", "group": "C", "optional": False,
-     "depth": True, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"},
-    {"id": "simplicity", "letter": "S", "title": "Reuse and simplicity", "group": "C", "optional": False,
-     "depth": True, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"},
-    {"id": "conventions", "letter": "V", "title": "Conventions and docs", "group": "C", "optional": False,
-     "depth": True, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"},
-    {"id": "tests", "letter": "Q", "title": "Tests", "group": "C", "optional": True, "depth": False,
-     "specialist": False, "codeExceptions": [], "maxSeverity": "should-fix"},
-    {"id": "comments", "letter": "C", "title": "Comments", "group": "C", "optional": False, "depth": False,
-     "specialist": False, "codeExceptions": [], "maxSeverity": "should-fix"},
-    {"id": "naming", "letter": "N", "title": "Naming", "group": "C", "optional": False, "depth": False,
-     "specialist": False, "codeExceptions": [], "maxSeverity": "should-fix"},
+# Review areas in report order; a finding id is the area's letter and a number. lenses: the file lenses whose files
+# the area judges in every group. cross: the area may also judge files of the other lens that meet its trigger.
+# group: the filing and proof group of a code area, A behaviour, B quality, C maintainability; None for a work
+# area. optional: may be left out with a reason. depth: an applied area records what ran and what was only read.
+# specialist: a part that only was read calls for a qualified reviewer. codeExceptions: the code-reference proofs a
+# group A or B area accepts. maxSeverity: the highest severity a finding of the area may take. Each field the work
+# belongs to adds one area after these, with two or three letters.
+AREAS = [
+    {"id": "task", "letter": "T", "title": "Task fit", "lenses": ["code", "work"], "cross": False, "group": "A",
+     "optional": False, "depth": False, "specialist": False, "codeExceptions": ["missing-requirement"],
+     "maxSeverity": "blocker"},
+    {"id": "research", "letter": "A", "title": "Research adequacy", "lenses": ["work"], "cross": False,
+     "group": None, "optional": True, "depth": False, "specialist": False, "codeExceptions": [],
+     "maxSeverity": "blocker"},
+    {"id": "correctness", "letter": "B", "title": "Correctness", "lenses": ["code"], "cross": False, "group": "A",
+     "optional": False, "depth": False, "specialist": True, "codeExceptions": [], "maxSeverity": "blocker"},
+    {"id": "robustness", "letter": "R", "title": "Robustness", "lenses": ["work"], "cross": False, "group": None,
+     "optional": False, "depth": False, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"},
+    {"id": "evidence", "letter": "E", "title": "Evidence", "lenses": ["work"], "cross": False, "group": None,
+     "optional": False, "depth": False, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"},
+    {"id": "security", "letter": "X", "title": "Security", "lenses": ["code"], "cross": False, "group": "B",
+     "optional": True, "depth": True, "specialist": True, "codeExceptions": [], "maxSeverity": "blocker"},
+    {"id": "performance", "letter": "P", "title": "Performance and resources", "lenses": ["code"], "cross": False,
+     "group": "B", "optional": True, "depth": True, "specialist": False, "codeExceptions": ["missing-release"],
+     "maxSeverity": "blocker"},
+    {"id": "compatibility", "letter": "K", "title": "Compatibility", "lenses": ["code"], "cross": True,
+     "group": "B", "optional": True, "depth": True, "specialist": False, "codeExceptions": ["persisted-rename"],
+     "maxSeverity": "blocker"},
+    {"id": "fit", "letter": "F", "title": "Fit with surroundings", "lenses": ["work"], "cross": False,
+     "group": None, "optional": False, "depth": False, "specialist": False, "codeExceptions": [],
+     "maxSeverity": "blocker"},
+    {"id": "ux", "letter": "U", "title": "User experience", "lenses": ["code"], "cross": True, "group": "B",
+     "optional": True, "depth": True, "specialist": True, "codeExceptions": ["shown-text"],
+     "maxSeverity": "blocker"},
+    {"id": "design", "letter": "D", "title": "Design and architecture", "lenses": ["code"], "cross": False,
+     "group": "C", "optional": False, "depth": True, "specialist": False, "codeExceptions": [],
+     "maxSeverity": "blocker"},
+    {"id": "simplicity", "letter": "S", "title": "Reuse and simplicity", "lenses": ["code", "work"],
+     "cross": False, "group": "C", "optional": False, "depth": True, "specialist": False, "codeExceptions": [],
+     "maxSeverity": "blocker"},
+    {"id": "conventions", "letter": "V", "title": "Conventions and docs", "lenses": ["code"], "cross": True,
+     "group": "C", "optional": False, "depth": True, "specialist": False, "codeExceptions": [],
+     "maxSeverity": "blocker"},
+    {"id": "clarity", "letter": "L", "title": "Clarity", "lenses": ["work"], "cross": False, "group": None,
+     "optional": False, "depth": False, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"},
+    {"id": "tests", "letter": "Q", "title": "Tests", "lenses": ["code"], "cross": False, "group": "C",
+     "optional": True, "depth": False, "specialist": False, "codeExceptions": [], "maxSeverity": "should-fix"},
+    {"id": "comments", "letter": "C", "title": "Comments", "lenses": ["code"], "cross": False, "group": "C",
+     "optional": False, "depth": False, "specialist": False, "codeExceptions": [], "maxSeverity": "should-fix"},
+    {"id": "naming", "letter": "N", "title": "Naming", "lenses": ["code"], "cross": False, "group": "C",
+     "optional": False, "depth": False, "specialist": False, "codeExceptions": [], "maxSeverity": "should-fix"},
 ]
-SECTION_BY_ID = {section["id"]: section for section in SECTIONS}
-SECTION_ORDER = "".join(section["letter"] for section in SECTIONS)
-FINDING_ID = re.compile(f"^([{SECTION_ORDER}])([0-9]+)$")
-# Area ids and finding letters of reviews recorded with the nine areas used before the twelve of SECTIONS.
+AREA_BY_ID = {area["id"]: area for area in AREAS}
+AREA_LETTERS = "".join(area["letter"] for area in AREAS)
+# A finding id: one area letter or a field's two or three letters, then a number.
+FINDING_ID = re.compile(r"^([A-Z]{1,3})([0-9]+)$")
+FIELD_AREA_PREFIX = "field-"
+# Saved field criteria, one file per field in the reviewed project (areas/criteria.md § Saved criteria).
+CRITERIA_FOLDER = ".claude/review-criteria"
+CRITERIA_HEADER_KEYS = ("Field", "Built", "Approved", "Topics from", "Decisions applied", "Sources")
+CRITERIA_DATE_KEYS = ("Built", "Approved")
+CRITERION_KEYS = ("Check", "Sources", "Proof", "Added")
+CRITERION_UNDERSTOOD = "named only"
+CRITERIA_HEADER_LINE = re.compile(r"^([A-Z][a-z]*(?: [a-z]+)*): (.*)$")
+CRITERION_HEADING = re.compile(r"^## (\d+)\. (\S.*)$")
+CRITERION_LINE = re.compile(r"^- ([A-Z][a-z]*): (.*)$")
+ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# Area ids and finding letters of code reviews recorded with the nine areas used before the twelve code areas.
 LEGACY_AREA_IDS = ["task", "bugs", "security", "tests", "design", "integration", "simplicity", "comments", "naming"]
 LEGACY_AREAS = {"bugs": "correctness", "integration": "conventions"}
 LEGACY_LETTERS = {"I": "V"}
@@ -165,11 +209,32 @@ STATE_LOCK_STALE_SECONDS = 600
 INDEX_COPY_MAX_AGE_SECONDS = 3600
 INDEX_COPY_NAME = re.compile(r"^review-index-([0-9]+)-")
 MUTATION_RECORD = "mutation-active.json"
+# Names the work base in the common git dir and the cache folder under ~/.cache.
+SKILL_NAME = "hey-review-my-work"
+# The steps of a review in order; the reading groups come after baseline, and tests only when the tests area
+# applies. A review without code-lens files marks baseline without running one.
+STEPS_BEFORE_GROUPS = ("triage", "baseline")
+STEPS_AFTER_GROUPS = ("seams", "tests", "fixes", "report")
+EARLIER_SKILL_NOTE = ("recorded by the earlier hey-review-my-work, which this version cannot continue; run finish, "
+                      "then init to start the review again")
 ARCHIVE_FOLDER = "_done"
 # Throwaway files of a review; an archived review keeps its state, review.json, candidates, report and patches.
 ARCHIVE_DROPPED = ("scratch", "no-hooks", MUTATION_RECORD)
-READ_CLASSES = {"source", "test", "docs"}
-GROUPED_CLASSES = {"source", "test"}
+SKILL_FOLDER = Path(__file__).resolve().parent
+# Outside git, fixes are made in a folder copy under the cache folder; git diff --no-index puts a/<copy name>/ and
+# b/<copy name>/ before each path of its patches.
+COPY_FOLDER = "copies"
+COPY_PATCH_STRIP = 2
+# The lens of each file class: the code areas judge code-lens files, the work areas work-lens files. A class
+# without a lens (generated, binary, link, submodule) is never read.
+LENS_BY_CLASS = {"source": "code", "test": "code", "config": "code", "prose": "work", "data": "work", "image": "work"}
+LENS_NAMES = {"code": "code", "work": "other work"}
+# The classes the code tools list and search: the code-lens classes.
+CODE_CLASSES = {file_class for file_class, lens in LENS_BY_CLASS.items() if lens == "code"}
+# The classes whose mention of a removed name counts as a use; configuration that names it is a stale reference.
+CODE_USE_CLASSES = {"source", "test"}
+# The classes a name search reads by default: code and documents.
+SEARCHED_CLASSES = CODE_CLASSES | {"prose"}
 PASS_AREAS = {"tests"}
 GROUP_STEP = re.compile(r"^group-([0-9]+)$")
 BYTES_PER_TOKEN = 4
@@ -184,6 +249,13 @@ GROUP_CONTEXT_BASE_TOKENS = 136_000
 GROUP_CONTEXT_TOKENS_PER_CODE_TOKEN = 0.52
 # Median context at the start of those 20 sessions.
 REVIEW_SESSION_START_TOKENS = 53_000
+# Context growth of one reviewed group of other work only, by its place in the session ("first" after a session
+# start, else "later"): the median growth of the work groups recorded by `mark group-N`, fitted offline. None while
+# no group at that place is recorded; the code model stands in, labelled as provisional.
+WORK_GROUP_GROWTH_TOKENS = {"first": None, "later": None}
+WORK_MODEL_RUNS = 0
+CODE_MODEL_LABEL = "from code reviews"
+PROVISIONAL_CODE_MODEL_LABEL = "provisional, from code reviews"
 # The context size is in the last assistant entry's usage; the tail holds it even for a long session.
 TRANSCRIPT_TAIL_BYTES = 400_000
 AUTO_SESSIONS_MAX = 20
@@ -216,6 +288,52 @@ COMPOUND_TEST_FOLDER = re.compile(r"[a-z]Tests$")
 FIXTURE_FOLDERS = {"fixture", "fixtures", "__fixtures__", "testdata", "snapshots", "__snapshots__"}
 TEST_STEM_ENDINGS = ("Test", "Tests", "Spec", "_test", "_spec")
 DOC_SUFFIXES = {".md", ".rst", ".adoc", ".txt"}
+# Image files the Read tool shows as images; other image formats count as binary.
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+# Suffix: (class after conversion, converter commands in order of preference).
+CONVERTED_SUFFIXES = {
+    ".docx": ("prose", ("pandoc",)),
+    ".odt": ("prose", ("pandoc",)),
+    ".rtf": ("prose", ("pandoc",)),
+    ".epub": ("prose", ("pandoc",)),
+    ".pdf": ("prose", ("pdftotext",)),
+    ".doc": ("prose", ("soffice", "libreoffice")),
+    ".pptx": ("prose", ("soffice", "libreoffice")),
+    ".odp": ("prose", ("soffice", "libreoffice")),
+    ".xlsx": ("data", ("soffice", "libreoffice")),
+    ".xls": ("data", ("soffice", "libreoffice")),
+    ".ods": ("data", ("soffice", "libreoffice")),
+}
+# Build, tool and CI configuration and the settings files code reads at start: read with the code. Names are
+# compared in lower case.
+CONFIG_NAMES = {
+    "package.json", "composer.json", "pyproject.toml", "setup.cfg", "cargo.toml", "pom.xml", "cmakelists.txt",
+    "makefile", "gnumakefile", "dockerfile", "jenkinsfile", "global.json", "nuget.config", ".editorconfig",
+    ".gitattributes", ".gitignore", ".npmrc", ".nvmrc", ".python-version", ".tool-versions", ".gitlab-ci.yml",
+    ".travis.yml", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".flake8", ".pylintrc", ".clang-format",
+    ".clang-tidy", ".rubocop.yml", ".golangci.yml", ".yamllint", "stylecop.json", ".globalconfig",
+}
+CONFIG_SUFFIXES = {
+    ".csproj", ".vcxproj", ".fsproj", ".vbproj", ".sln", ".slnx", ".props", ".targets", ".asmdef", ".asmref",
+    ".ini", ".gradle",
+}
+# Configuration names with a variable part, such as tsconfig.base.json or docker-compose.dev.yml.
+VARIANT_CONFIG_NAME = re.compile(
+    r"(?:tsconfig|jsconfig|appsettings)[\w.-]*\.json|requirements[\w.-]*\.(?:txt|in)|(?:docker-)?compose[\w.-]*\.ya?ml"
+    r"|\.(?:eslint|prettier|stylelint|babel|markdownlint)rc(?:\.\w+)?"
+    r"|(?:eslint|prettier|stylelint|babel|vite|webpack|jest|vitest|rollup)\.config\.\w+"
+    r"|\.?ruff\.toml|(?:phpunit|phpcs)\.xml(?:\.dist)?|phpstan\.neon(?:\.dist)?|biome\.jsonc?|[\w.-]*\.env\.example"
+)
+# Folders whose data files (JSON, YAML, INI and the like) are settings; CI folders whose YAML files are pipelines.
+CONFIG_FOLDERS = {"config", "settings"}
+CI_FOLDERS = {".github", ".circleci"}
+TABLE_SUFFIXES = {".csv", ".tsv"}
+DATA_CONTEXT_LINES = 10
+NEW_SIDE_HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+MARKDOWN_HEADING = re.compile(r"^(#{1,6})\s")
+# Per heading format, the line that opens or closes a block whose lines are never headings: a Markdown code fence,
+# an AsciiDoc listing or literal block.
+BLOCK_DELIMITERS = {".md": re.compile(r"^ {0,3}(`{3,}|~{3,})"), ".adoc": re.compile(r"^(-{4,}|\.{4,})\s*$")}
 # Files that builds and tests do not read. ".txt" stays out because of requirements files.
 CHECK_NEUTRAL_SUFFIXES = {".md", ".rst", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".webp"}
 CHECK_NEUTRAL_FOLDERS = (".claude/tasks/",)
@@ -928,8 +1046,31 @@ def is_test_folder(name):
     return lower in TEST_FOLDERS or lower.endswith(TEST_FOLDER_ENDINGS) or bool(COMPOUND_TEST_FOLDER.search(name))
 
 
+def is_test_path(path):
+    """Returns True for a file in a test folder or with a test file name."""
+    parts = path.split("/")
+    return any(is_test_folder(part) for part in parts[:-1]) or is_test_name(parts[-1])
+
+
+@functools.cache
+def find_converter(suffix):
+    """Returns the first installed converter command for an office or PDF suffix, else None."""
+    return next((command for command in CONVERTED_SUFFIXES[suffix][1] if shutil.which(command)), None)
+
+
+def is_config_path(folders, lower_name, suffix):
+    """Returns True for build, tool and CI configuration and for settings files; a document stays prose."""
+    if lower_name in CONFIG_NAMES or suffix in CONFIG_SUFFIXES or VARIANT_CONFIG_NAME.fullmatch(lower_name):
+        return True
+    if folders & CI_FOLDERS and suffix in (".yml", ".yaml"):
+        return True
+    return bool(folders & CONFIG_FOLDERS) and suffix in DATA_SUFFIXES
+
+
 def classify_file(path, binary, generated_paths, kind=None):
-    """Returns the file's class; kind "submodule" or "link" is its own class, never read."""
+    """Returns the file's class: source, test, config, prose, data, image, generated, binary, or the kind "link"
+    or "submodule". An office or PDF file is the class of its converted text when a converter is installed, else
+    binary. get_file_lens names the areas that read each class."""
     if kind:
         return kind
     parts = path.split("/")
@@ -940,16 +1081,43 @@ def classify_file(path, binary, generated_paths, kind=None):
         return "generated"
     if folders & GENERATED_FOLDERS:
         return "generated"
-    if binary:
-        return "data"
-    if any(is_test_folder(part) for part in parts[:-1]) or is_test_name(name):
-        return "test"
     suffix = os.path.splitext(lower)[1]
+    if is_test_path(path):
+        # Text fixtures and snapshot images go with the tests; other binary files there are never read.
+        return "binary" if binary and suffix not in IMAGE_SUFFIXES else "test"
+    if suffix in IMAGE_SUFFIXES:
+        return "image"
+    if suffix in CONVERTED_SUFFIXES:
+        return CONVERTED_SUFFIXES[suffix][0] if find_converter(suffix) else "binary"
+    if binary:
+        return "binary"
+    if is_config_path(folders, lower, suffix):
+        return "config"
     if suffix in DOC_SUFFIXES:
-        return "docs"
+        return "prose"
     if suffix in DATA_SUFFIXES:
         return "data"
     return "source"
+
+
+def get_file_lens(file_class):
+    """Returns "code" or "work" for a class that is read, else None."""
+    return LENS_BY_CLASS.get(file_class)
+
+
+def describe_conversion(entry):
+    """Sets how an office or PDF file is read: its converter command, or a note naming what to install. Files in
+    tests are never read, so they get neither."""
+    suffix = os.path.splitext(entry["path"].lower())[1]
+    if suffix not in CONVERTED_SUFFIXES or entry["class"] in ("generated", "link", "submodule"):
+        return
+    if is_test_path(entry["path"]):
+        return
+    converter = find_converter(suffix)
+    if converter:
+        entry["converter"] = converter
+    elif not entry.get("note"):
+        entry["note"] = f"no converter; install {' or '.join(CONVERTED_SUFFIXES[suffix][1])} to read it"
 
 
 def count_file_lines(file_path):
@@ -1012,12 +1180,12 @@ def get_work_base(root, root_kind):
     """Returns the folder of all work folders: in the common git dir, so every checkout of a repository shares it."""
     if root_kind == "git":
         common_dir = read_git_text(root, "rev-parse", "--git-common-dir")
-        return (root / common_dir).resolve() / "hey-review-my-code"
+        return (root / common_dir).resolve() / SKILL_NAME
     return get_cache_folder() / f"{root.name}-{hash_root(root)}"
 
 
 def get_cache_folder():
-    return Path.home() / ".cache" / "hey-review-my-code"
+    return Path.home() / ".cache" / SKILL_NAME
 
 
 def hash_root(root):
@@ -1287,10 +1455,16 @@ def get_rename_sources(state):
 
 
 def add_reading_sizes(root, mode, base, head, files):
-    """Sets each read file's size in tokens: the whole file, or its diff with whole changed functions."""
-    readable = [entry for entry in files if entry["class"] in READ_CLASSES and not entry["binary"]]
+    """Sets each read text file's size in tokens. A whole review reads whole files. In a change, a code-lens file
+    reads its diff with whole changed functions; a work-lens file reads its diff and, in the file as it is now, the
+    line ranges in its "units": the section around each changed prose line, the record and ten lines around each
+    changed data line, the header row and changed rows of a table. Images and converted files get no size."""
     for entry in files:
         entry["tokens"] = None
+    readable = [
+        entry for entry in files
+        if entry["lens"] and entry["class"] != "image" and not entry["binary"] and not entry.get("converter")
+    ]
     if mode == "whole":
         for entry in readable:
             entry["tokens"] = estimate_tokens((root / entry["path"]).stat().st_size)
@@ -1298,8 +1472,194 @@ def add_reading_sizes(root, mode, base, head, files):
     index = open_snapshot_index(root) if mode == "diff" else contextlib.nullcontext()
     with index as env:
         for entry in readable:
-            diff = read_file_diff(root, mode, base, head, entry["path"], env, renamed_from=entry.get("renamed_from"))
-            entry["tokens"] = estimate_tokens(len(diff))
+            renamed_from = entry.get("renamed_from")
+            if entry["lens"] == "code":
+                diff = read_file_diff(root, mode, base, head, entry["path"], env, renamed_from=renamed_from)
+                entry["tokens"] = estimate_tokens(len(diff))
+            else:
+                add_reading_units(root, mode, base, head, entry, env)
+
+
+def add_reading_units(root, mode, base, head, entry, env):
+    """Sets a changed work-lens text file's reading units and its size: the units plus the deleted lines of the
+    diff, whose added lines are inside the units. Without units, the diff."""
+    patch = read_line_diff(root, mode, base, head, entry["path"], env, entry.get("renamed_from"))
+    changed = list_changed_lines(patch)
+    lines = read_reviewed_lines(root, mode, head, entry["path"], env) if changed else None
+    if not lines:
+        entry["tokens"] = estimate_tokens(len(patch))
+        return
+    units = find_reading_units(entry, lines, changed)
+    entry["units"] = units
+    unit_bytes = sum(len("\n".join(lines[first - 1:last]).encode("utf-8")) for first, last in units)
+    entry["tokens"] = estimate_tokens(unit_bytes + count_deleted_bytes(patch))
+
+
+def count_deleted_bytes(patch):
+    """Returns the bytes of the deleted lines of a one-file patch, each with its "-" mark."""
+    deleted = 0
+    in_hunks = False
+    for line in patch.split(b"\n"):
+        if line.startswith(b"@@"):
+            in_hunks = True
+        elif in_hunks and line.startswith(b"-"):
+            deleted += len(line)
+    return deleted
+
+
+def read_reviewed_bytes(root, mode, head, path, env=None):
+    """Returns the file's bytes at the reviewed state: the head blob in a merge-request review, else the working
+    tree file; None when the change deletes it."""
+    if mode == "mr":
+        result = run_git(root, "cat-file", "blob", f"{head}:{path}", env=env, check=False)
+        return result.stdout if result.returncode == 0 else None
+    if (root / path).is_file():
+        return (root / path).read_bytes()
+    return None
+
+
+def read_reviewed_lines(root, mode, head, path, env):
+    """Returns the lines of the file at the reviewed state, None when the change deletes it."""
+    content = read_reviewed_bytes(root, mode, head, path, env)
+    if content is None:
+        return None
+    lines = decode_source(content).split("\n")
+    if len(lines) > 1 and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def list_changed_lines(patch):
+    """Returns the line numbers on the new side of a -U0 patch; a pure deletion gives the line after which it
+    happened, so the unit around it is still read."""
+    changed = set()
+    for match in NEW_SIDE_HUNK.finditer(patch):
+        start = int(match.group(1))
+        count = int(match.group(2)) if match.group(2) is not None else 1
+        changed.update(range(start, start + count) if count else [max(start, 1)])
+    return sorted(changed)
+
+
+def find_reading_units(entry, lines, changed):
+    """Returns the merged 1-based line ranges to read for the changed lines of one prose or data file."""
+    suffix = os.path.splitext(entry["path"].lower())[1]
+    last_index = len(lines) - 1
+    sections = list_sections(lines, suffix) if entry["class"] == "prose" else None
+    known_records = {}
+    ranges = []
+    for line_number in changed:
+        index = min(line_number, last_index + 1) - 1
+        if sections is not None:
+            ranges.append(sections[index])
+        elif suffix in TABLE_SUFFIXES:
+            ranges += [(0, 0), (index, index)]
+        else:
+            first, last = find_record(lines, index, known_records)
+            ranges.append((min(first, max(index - DATA_CONTEXT_LINES, 0)),
+                           max(last, min(index + DATA_CONTEXT_LINES, last_index))))
+    return merge_ranges([(first + 1, last + 1) for first, last in ranges])
+
+
+def get_heading_level(line, suffix):
+    """Returns the heading level of a Markdown or AsciiDoc heading line, else None."""
+    if suffix == ".adoc":
+        match = re.match(r"^(=+)\s", line)
+    elif suffix == ".md":
+        match = MARKDOWN_HEADING.match(line)
+    else:
+        return None
+    return len(match.group(1)) if match else None
+
+
+def list_heading_levels(lines, suffix):
+    """Returns the heading level of each line, None for a line that is no heading; a line inside a Markdown code
+    fence or an AsciiDoc listing or literal block is no heading, so a shell comment there does not end a section."""
+    block_delimiter = BLOCK_DELIMITERS[suffix]
+    levels = []
+    open_block = None
+    for line in lines:
+        delimiter = block_delimiter.match(line)
+        if open_block:
+            if delimiter and delimiter.group(1)[0] == open_block[0] and len(delimiter.group(1)) >= len(open_block):
+                open_block = None
+            levels.append(None)
+        elif delimiter:
+            open_block = delimiter.group(1)
+            levels.append(None)
+        else:
+            levels.append(get_heading_level(line, suffix))
+    return levels
+
+
+def list_sections(lines, suffix):
+    """Returns, per line, the 0-based first and last line of the section around it: from the nearest heading above
+    to the line before the next heading; in a file without a heading format, the paragraph between blank lines (a
+    blank line joins the paragraphs on both sides). One pass each way, so many changed lines stay linear."""
+    if suffix in BLOCK_DELIMITERS:
+        levels = list_heading_levels(lines, suffix)
+        starts_section = [level is not None for level in levels]
+    else:
+        # A line starts its own range unless the line above is part of the same paragraph.
+        starts_section = [index == 0 or not lines[index - 1].strip() for index in range(len(lines))]
+    firsts = []
+    for index in range(len(lines)):
+        firsts.append(index if index == 0 or starts_section[index] else firsts[index - 1])
+    lasts = [0] * len(lines)
+    for index in reversed(range(len(lines))):
+        if suffix in BLOCK_DELIMITERS:
+            ends_section = index + 1 == len(lines) or starts_section[index + 1]
+        else:
+            ends_section = index + 1 == len(lines) or not lines[index + 1].strip()
+        lasts[index] = index if ends_section else lasts[index + 1]
+    return list(zip(firsts, lasts))
+
+
+def get_indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def find_record(lines, index, known):
+    """Returns the 0-based first and last line of the innermost indented block around a line: its opening line
+    with less indentation, the block, and a closing bracket line at the opener's indentation (JSON). A line at
+    the top level, or directly inside the bracket that opens the whole document, is its own record. `known`
+    is a dict kept across the calls for one file ({} at first), so many changed lines stay linear."""
+    openers = known.setdefault("openers", {})
+    block_ends = known.setdefault("block_ends", {})
+    indent = get_indent(lines[index])
+    first = index
+    while first > 0 and (not lines[first].strip() or get_indent(lines[first]) >= indent):
+        # Every line between a non-blank line and its opener is blank or indented at least as deep as that line,
+        # so the walk jumps over them.
+        is_jump = lines[first].strip() and openers.get(first, first) < first
+        first = openers[first] if is_jump else first - 1
+    if lines[index].strip():
+        openers[index] = first
+    opener_indent = get_indent(lines[first])
+    opens_document = first == 0 and lines[first].strip() in ("{", "[")
+    if opener_indent >= indent or opens_document:
+        return index, index
+    if first not in block_ends:
+        last = index
+        while last + 1 < len(lines) and (not lines[last + 1].strip() or get_indent(lines[last + 1]) > opener_indent):
+            last += 1
+        if last + 1 < len(lines) and lines[last + 1].strip()[:1] in ("}", "]"):
+            last += 1
+        block_ends[first] = last
+    return first, block_ends[first]
+
+
+def merge_ranges(ranges):
+    merged = []
+    for first, last in sorted(ranges):
+        if merged and first <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], last)
+        else:
+            merged.append([first, last])
+    return merged
+
+
+def format_units(units):
+    return ", ".join(f"{first}-{last}" if last > first else str(first) for first, last in units)
 
 
 def format_path(path):
@@ -1343,55 +1703,81 @@ def format_file_totals(files):
     return f"{len(files)} ({breakdown}), +{added} -{deleted}"
 
 
+def sum_lens_tokens(files):
+    """Returns {"code": tokens, "work": tokens}: the reading size of the files of each lens."""
+    sizes = dict.fromkeys(LENS_NAMES, 0)
+    for entry in files:
+        if entry.get("lens"):
+            sizes[entry["lens"]] += entry.get("tokens") or 0
+    return sizes
+
+
+def format_lens_tokens(sizes):
+    return ", ".join(f"{LENS_NAMES[lens]} ~{format_tokens(tokens)}" for lens, tokens in sizes.items())
+
+
 def print_files(files):
     print(f"files: {format_file_totals(files)}")
     reading = sum(entry.get("tokens") or 0 for entry in files)
-    print(f"reading: ~{format_tokens(reading)} tokens; sessions at {format_tokens(SESSION_READ_TOKENS)} "
-          f"each: {count_sessions(reading)}")
+    unsized = " images and converted files not counted;" if any(
+        entry["class"] == "image" or entry.get("converter") for entry in files) else ""
+    print(f"reading: ~{format_tokens(reading)} tokens, {format_lens_tokens(sum_lens_tokens(files))};{unsized} "
+          f"sessions at {format_tokens(SESSION_READ_TOKENS)} each: {count_sessions(reading)}")
     for entry in files:
-        print(f"  {entry['class']:<9} +{format_count(entry['added'])} -{format_count(entry['deleted'])}  "
+        details = []
+        if entry.get("units"):
+            details.append(f"lines {format_units(entry['units'])}")
+        if entry.get("converter"):
+            details.append(f"read through {entry['converter']}")
+        if entry.get("note"):
+            details.append(entry["note"])
+        print(f"  {entry['class']:<9} {entry.get('lens') or '-':<4}  "
+              f"+{format_count(entry['added'])} -{format_count(entry['deleted'])}  "
               f"~{format_tokens(entry.get('tokens'))}  {format_path(entry['path'])}"
-              + (f"  ({entry['note']})" if entry.get("note") else ""))
+              + (f"  ({'; '.join(details)})" if details else ""))
 
 
 def read_review_target(root, root_kind, arguments):
-    """Returns mode, base ref, base commit, head commit and the target's files with their class and reading size."""
+    """Returns mode, base ref, base commit, head commit and the target's files with their class, lens and reading
+    size."""
     if root_kind == "git":
         mode, base_ref, base, head, files = describe_changes(root, arguments)
     else:
-        if arguments.base or arguments.since or arguments.mr is not None:
+        if arguments.base or arguments.since or getattr(arguments, "mr", None) is not None:
             raise ReviewError("--base, --since and --mr need a git repository")
         mode, base_ref, base, head, files = describe_folder(root, arguments)
 
     generated = read_generated_attributes(root, [entry["path"] for entry in files]) if root_kind == "git" else set()
     for entry in files:
         entry["class"] = classify_file(entry["path"], entry["binary"], generated, entry.get("kind"))
+        entry["lens"] = get_file_lens(entry["class"])
+        describe_conversion(entry)
     add_reading_sizes(root, mode, base, head, files)
     return mode, base_ref, base, head, files
 
 
-def print_estimate_size(base_ref, base, files, grouped_classes, kind, kind_words):
-    """Prints an estimate's base, files, reading size and sessions, and returns the tokens of the grouped classes.
-    `kind` names the grouped size ("code"), `kind_words` what a session packs. taskview.py's review gate reads the
-    sessions from the second line."""
+def print_estimate_size(base_ref, base, files):
+    """Prints an estimate's base, files, reading size and sessions, and returns {"code": tokens, "work": tokens}.
+    Sessions pack code and other work together, as the triage packs mixed groups; taskview.py's review gate reads
+    them from the second line."""
     base_text = f"{base_ref} ({base[:7]})" if base else "none, whole files"
     print(f"estimate: base {base_text}; files {format_file_totals(files)}")
-    reading = sum(entry.get("tokens") or 0 for entry in files)
-    grouped = sum(entry.get("tokens") or 0 for entry in files if entry["class"] in grouped_classes)
-    sessions = count_sessions(grouped) if grouped else 0
-    print(f"estimate: reading ~{format_tokens(reading)} tokens, {kind} ~{format_tokens(grouped)}; sessions {sessions} "
-          f"({format_tokens(SESSION_READ_TOKENS)} tokens of {kind_words} each, the triage's packing)")
-    return grouped
+    sizes = sum_lens_tokens(files)
+    reading = sum(sizes.values())
+    sessions = count_sessions(reading) if reading else 0
+    print(f"estimate: reading ~{format_tokens(reading)} tokens, {format_lens_tokens(sizes)}; sessions {sessions} "
+          f"(~{format_tokens(SESSION_READ_TOKENS)} tokens each, the triage's packing)")
+    return sizes
 
 
 def run_estimate(arguments):
     root, root_kind = locate_root()
     _mode, base_ref, base, _head, files = read_review_target(root, root_kind, arguments)
     budget = read_context_budget()
-    code = print_estimate_size(base_ref, base, files, GROUPED_CLASSES, "code", "code")
-    growth = estimate_group_context(code)
+    sizes = print_estimate_size(base_ref, base, files)
+    growth, label = estimate_group_growth(sizes["code"], sizes["work"])
     fits = "yes" if REVIEW_SESSION_START_TOKENS + growth <= budget else "no"
-    print(f"estimate: one group of this size grows the context ~{format_tokens(growth)} tokens; start "
+    print(f"estimate: one group of this size grows the context ~{format_tokens(growth)} tokens ({label}); start "
           f"~{format_tokens(REVIEW_SESSION_START_TOKENS)}; fits one session of ~{format_tokens(budget)}: {fits}")
 
 
@@ -1417,6 +1803,7 @@ def run_init(arguments):
         "artifact": None,
         "worktree": None,
         "worktree_base": None,
+        "copy": None,
         "applied": [],
         "files": files,
     }
@@ -1431,7 +1818,7 @@ def run_init(arguments):
         head_text += " + working tree"
     print(f"mode: {mode}; base: {base_text}; head: {head_text}")
     if not files:
-        print("no changes found; pass --base REF, --whole or --path")
+        print("no changes found; pass --base REF, --since TREEISH, --whole or --path")
     print_files(files)
     archive_earlier_reviews(work_base, root, work)
     earlier = find_earlier_review(work_base, root, files)
@@ -1441,16 +1828,20 @@ def run_init(arguments):
         print(format_earlier(earlier, len(files)))
 
 
+def run_list(arguments):
+    print_files(load_state(find_work(arguments))["files"])
+
+
 def find_earlier_review(work_base, root, files):
     """Returns {path, state, open, shared} of the newest archived review of this checkout that read one of these
-    files, when it has open findings; otherwise None."""
+    files, when it has open findings; otherwise None. Reviews of the earlier hey-review-my-work are skipped."""
     paths = {entry["path"] for entry in files}
     for folder in reversed(list_work_folders(work_base / ARCHIVE_FOLDER)):
         try:
             earlier = load_state(folder)
         except ReviewError:
             continue
-        if earlier.get("root") != str(root):
+        if earlier.get("root") != str(root) or is_recorded_by_earlier_skill(earlier):
             continue
         shared = len(paths & {entry["path"] for entry in earlier.get("files", [])})
         if not shared:
@@ -1520,10 +1911,17 @@ def archive_review(root, work):
 
 
 def run_finish(arguments):
-    work = find_work(arguments)
+    work = find_work(arguments, allows_earlier_skill=True)
     if work.parent.name == ARCHIVE_FOLDER:
         raise ReviewError(f"{work} is already archived")
-    root = Path(load_state(work)["root"])
+    with lock_state(work):
+        state = load_state(work)
+        folder_copy = state.get("copy")
+        if folder_copy and Path(folder_copy["path"]).is_dir() and has_copy_edits(folder_copy):
+            raise ReviewError("the folder copy has unsaved edits; patch save or worktree reset first")
+        remove_folder_copy(state)
+        save_state(work, state)
+    root = Path(state["root"])
     if not root.exists():
         # Its checkout was deleted; git finds the shared worktree list from this one.
         root, _ = locate_root()
@@ -1541,18 +1939,28 @@ def remove_path(path):
         path.unlink(missing_ok=True)
 
 
-def find_work(arguments):
+def find_work(arguments, allows_earlier_skill=False):
+    """Returns the work folder named by --work, else the newest open review of this repository or folder. Raises
+    ReviewError for a review recorded by the earlier hey-review-my-work unless allows_earlier_skill is set."""
     if arguments.work:
         work = Path(arguments.work)
         if not (work / "state.json").is_file():
             raise ReviewError(f"no state.json in {work}")
-        return work
-    root, root_kind = locate_root()
-    folders = list_work_folders(get_work_base(root, root_kind))
-    for folder in reversed(folders):
-        if load_state(folder)["root"] == str(root):
-            return folder
-    raise NoWorkFolderError("no review work folder here; run init first")
+    else:
+        root, root_kind = locate_root()
+        folders = list_work_folders(get_work_base(root, root_kind))
+        work = next((folder for folder in reversed(folders) if load_state(folder)["root"] == str(root)), None)
+        if work is None:
+            raise NoWorkFolderError("no review work folder here; run init first")
+    if not allows_earlier_skill and is_recorded_by_earlier_skill(load_state(work)):
+        raise ReviewError(f"{work}: {EARLIER_SKILL_NOTE}")
+    return work
+
+
+def is_recorded_by_earlier_skill(state):
+    """Returns whether the earlier hey-review-my-work, which read other work only, recorded the review: its files
+    have no lens."""
+    return any("lens" not in entry for entry in state.get("files") or [])
 
 
 def load_review(work):
@@ -1594,7 +2002,7 @@ def list_findings(review):
 
 
 def has_legacy_ids(review):
-    """Returns whether review.json holds an area id or finding letter of the nine areas before SECTIONS."""
+    """Returns whether review.json holds an area id or finding letter of the nine areas before the code areas."""
     if not isinstance(review, dict):
         return False
     if any(area in LEGACY_AREAS for area in list_area_ids(review)):
@@ -1639,7 +2047,7 @@ def skip_added_areas(review):
     sections = review.get("sections")
     if not isinstance(skipped, dict):
         return []
-    added = [section["id"] for section in SECTIONS if section["id"] not in known and section["id"] not in skipped]
+    added = [area["id"] for area in list_lens_areas("code") if area["id"] not in known and area["id"] not in skipped]
     for area in added:
         skipped[area] = ADDED_AREA_REASON
         if isinstance(sections, dict):
@@ -1648,7 +2056,8 @@ def skip_added_areas(review):
 
 
 def upgrade_review(work):
-    """Rewrites a review.json recorded with the nine old areas to the ids of SECTIONS and prints each change.
+    """Rewrites a review.json recorded with the nine old areas to the ids of the code areas and prints each
+    change.
 
     Renames area ids and finding letters, the matching fixes/*.patch files and applied ids in state.json, records
     the added areas as skipped and sets "upgradedTriage". A review without old ids is left untouched.
@@ -1723,9 +2132,12 @@ def print_triage_record(review):
             shown = ", ".join(map(str, value)) if isinstance(value, list) else value
             parts.append(f"{name} {shown}")
         print(f"profile: {'; '.join(parts)}")
-    areas = review.get("areas")
-    if isinstance(areas, list) and areas:
-        print(f"areas: {', '.join(map(str, areas))}")
+    for key in ("fields", "areas"):
+        if isinstance(review.get(key), list) and review[key]:
+            print(f"{key}: {', '.join(map(str, review[key]))}")
+    criteria_files = review.get("criteriaFiles")
+    if isinstance(criteria_files, dict) and criteria_files:
+        print("criteria files: " + ", ".join(f"{field} {path}" for field, path in criteria_files.items()))
     skipped = review.get("areasSkipped")
     if isinstance(skipped, dict) and skipped:
         print("areas skipped:")
@@ -1738,37 +2150,72 @@ def list_problem_paths(problems, label, paths):
         problems.append(f"{label} ({len(paths)}):\n  " + "\n  ".join(paths))
 
 
+def read_file_lenses(files, review):
+    """Returns ({path: lens} of the files with a lens after the triage's "lensMoves", problems of the moves). A
+    move is {"<path>": {"lens": "code" or "work", "reason": "..."}} for a file under review that has a lens."""
+    lenses = {entry["path"]: entry.get("lens") for entry in files}
+    moves = review.get("lensMoves", {})
+    problems = []
+    if not isinstance(moves, dict):
+        problems.append('"lensMoves": an object of {"<path>": {"lens": "code" or "work", "reason": "..."}}')
+        moves = {}
+    unknown, unread, incomplete = [], [], []
+    for path, move in moves.items():
+        if path not in lenses:
+            unknown.append(path)
+        elif lenses[path] is None:
+            unread.append(path)
+        elif (not isinstance(move, dict) or move.get("lens") not in LENS_NAMES
+              or not str(move.get("reason") or "").strip()):
+            incomplete.append(path)
+        else:
+            lenses[path] = move["lens"]
+    list_problem_paths(problems, "lens moves of paths that are not under review", sorted(unknown))
+    list_problem_paths(problems, "lens moves of files that are never read", sorted(unread))
+    list_problem_paths(problems, 'lens moves without "lens" "code" or "work" and a "reason"', sorted(incomplete))
+    return {path: lens for path, lens in lenses.items() if lens}, problems
+
+
 def get_coverage(files, review):
-    """Returns how many source and test files the triage groups read, the excluded files and triage problems."""
+    """Returns how many files of each lens the triage groups read, the excluded files and the triage problems:
+    every file with a lens, after the lens moves, must be in a group or excluded with a reason."""
     review = review if isinstance(review, dict) else {}
     groups = review.get("groups") if isinstance(review.get("groups"), list) else []
     excluded = review.get("excluded") if isinstance(review.get("excluded"), dict) else {}
-    grouped = set()
-    for group in groups:
-        if isinstance(group, dict) and isinstance(group.get("files"), list):
-            grouped.update(path for path in group["files"] if isinstance(path, str))
-    known = {entry["path"] for entry in files}
-    required = [entry["path"] for entry in files if entry["class"] in GROUPED_CLASSES]
+    grouped = {path for group in groups for path in list_group_files(group)}
+    lenses, move_problems = read_file_lenses(files, review)
 
-    problems = [] if groups else ["no reading groups recorded in review.json"]
-    list_problem_paths(problems, "source and test files in no group and not excluded",
-                       [path for path in required if path not in grouped and path not in excluded])
+    problems = ["no reading groups recorded in review.json"] if lenses and not groups else []
+    for lens, name in LENS_NAMES.items():
+        list_problem_paths(problems, f"{name} files in no group and not excluded", [
+            path for path, file_lens in lenses.items()
+            if file_lens == lens and path not in grouped and path not in excluded
+        ])
     list_problem_paths(problems, "excluded without a reason",
                        sorted(path for path, reason in excluded.items() if not str(reason or "").strip()))
     list_problem_paths(problems, "both in a group and excluded", sorted(grouped & set(excluded)))
     list_problem_paths(problems, "paths in groups or excluded that are not under review",
-                       sorted((grouped | set(excluded)) - known))
+                       sorted((grouped | set(excluded)) - {entry["path"] for entry in files}))
+    counts = {}
+    for path, lens in lenses.items():
+        count = counts.setdefault(lens, {"read": 0, "total": 0})
+        count["read"] += path in grouped
+        count["total"] += 1
     return {
-        "read": sum(path in grouped for path in required),
-        "total": len(required),
+        "read": sum(count["read"] for count in counts.values()),
+        "total": len(lenses),
+        "lenses": {lens: counts[lens] for lens in LENS_NAMES if lens in counts},
         "excluded": {path: excluded[path] for path in sorted(excluded)},
-        "problems": problems,
+        "problems": problems + move_problems,
     }
 
 
 def format_coverage(coverage):
-    return (f"files read: {coverage['read']} of {coverage['total']} source and test; "
-            f"excluded: {len(coverage['excluded'])}")
+    """Returns "read 3 of 5 files: code 2 of 3, other work 1 of 2; excluded: 2"; a lens without files is left out."""
+    by_lens = ", ".join(f"{LENS_NAMES[lens]} {count['read']} of {count['total']}"
+                        for lens, count in coverage["lenses"].items())
+    return (f"read {coverage['read']} of {coverage['total']} files" + (f": {by_lens}" if by_lens else "")
+            + f"; excluded: {len(coverage['excluded'])}")
 
 
 def list_judging_areas(review):
@@ -1783,34 +2230,68 @@ def list_group_files(group):
     return [path for path in files if isinstance(path, str)] if isinstance(files, list) else []
 
 
+def list_read_lenses(files, review):
+    """Returns the set of lenses the review reads: those of the grouped files after the triage's lens moves, or of
+    every file with a lens while no group is recorded; an excluded file adds no lens."""
+    lenses = read_file_lenses(files, review)[0]
+    groups = review.get("groups") if isinstance(review.get("groups"), list) else []
+    grouped = {path for group in groups for path in list_group_files(group)}
+    return {lens for path, lens in lenses.items() if lens and (not grouped or path in grouped)}
+
+
 def list_judged_files(group, area):
     judged = group.get("judged") if isinstance(group, dict) else None
     listed = judged.get(area) if isinstance(judged, dict) else None
     return {path for path in listed if isinstance(path, str)} if isinstance(listed, list) else set()
 
 
-def find_unjudged_files(group, areas):
-    """Returns {area: [paths]} of the group's files that the area's "judged" list of the group leaves out."""
+def list_lens_areas(lens):
+    """Returns the registry areas, in report order, that judge every file of the lens ("code" or "work")."""
+    return [area for area in AREAS if lens in area["lenses"]]
+
+
+def is_judged_by(area, lens):
+    """Returns whether the area must judge a file of this lens: a registry area its own lenses, a field area the
+    work lens; an unknown area every file, and a file without a lens is judged by none."""
+    if lens is None:
+        return False
+    if area in AREA_BY_ID:
+        return lens in AREA_BY_ID[area]["lenses"]
+    if area.startswith(FIELD_AREA_PREFIX):
+        return lens == "work"
+    return True
+
+
+def find_unjudged_files(group, areas, lenses):
+    """Returns {area: [paths]} of the group's files that the area's "judged" list of the group leaves out, counting
+    only the files whose lens the area judges. lenses: {path: lens} after the triage's lens moves."""
     unjudged = {}
     for area in areas:
         judged = list_judged_files(group, area)
-        missing = [path for path in list_group_files(group) if path not in judged]
+        missing = [path for path in list_group_files(group)
+                   if is_judged_by(area, lenses.get(path)) and path not in judged]
         if missing:
             unjudged[area] = missing
     return unjudged
 
 
-def get_area_coverage(review):
-    """Returns (area, files judged, files in groups) per judging area, over the distinct files of all groups."""
+def get_area_coverage(files, review):
+    """Returns (area, files judged, files to judge) per judging area, over the distinct files of all groups whose
+    lens the area judges. files: the state's file entries; None, when no state was given, counts every grouped
+    file for every area."""
     groups = review.get("groups") if isinstance(review.get("groups"), list) else []
-    files = set()
-    judged = {area: set() for area in list_judging_areas(review)}
-    for group in groups:
-        group_files = set(list_group_files(group))
-        files |= group_files
-        for area, judged_files in judged.items():
-            judged_files |= group_files & list_judged_files(group, area)
-    return [(area, len(judged_files), len(files)) for area, judged_files in judged.items()]
+    lenses = read_file_lenses(files, review)[0] if files is not None else None
+    grouped = {path for group in groups for path in list_group_files(group)}
+    coverage = []
+    for area in list_judging_areas(review):
+        to_judge = grouped
+        if lenses is not None:
+            to_judge = {path for path in grouped if is_judged_by(area, lenses.get(path))}
+        judged = set()
+        for group in groups:
+            judged |= to_judge & list_judged_files(group, area)
+        coverage.append((area, len(judged), len(to_judge)))
+    return coverage
 
 
 def format_area_coverage(area_coverage):
@@ -1841,6 +2322,19 @@ def read_context_budget():
 def estimate_group_context(code_tokens):
     """Returns the context growth in tokens expected from reviewing a group with this much code."""
     return round(GROUP_CONTEXT_BASE_TOKENS + GROUP_CONTEXT_TOKENS_PER_CODE_TOKEN * code_tokens)
+
+
+def estimate_group_growth(code_tokens, work_tokens, position=1):
+    """Returns (growth in tokens, model label) expected from reviewing one group with these reading sizes at this
+    place in its session (1 for the first group after a session start). A group with code uses the code model over
+    all its tokens: the work model is a flat median that cannot size the larger part. A group of other work only
+    uses the work model's median for its place once one is recorded, else the code model as a stand-in."""
+    if code_tokens:
+        return estimate_group_context(code_tokens + work_tokens), CODE_MODEL_LABEL
+    median = WORK_GROUP_GROWTH_TOKENS["first" if position <= 1 else "later"]
+    if median is None:
+        return estimate_group_context(work_tokens), PROVISIONAL_CODE_MODEL_LABEL
+    return median, f"provisional, from {WORK_MODEL_RUNS} run{'s' if WORK_MODEL_RUNS != 1 else ''}"
 
 
 def find_session_transcript():
@@ -1877,20 +2371,42 @@ def read_session_context_tokens():
     return None
 
 
-def print_next_group_fit(code_tokens, budget):
-    growth = estimate_group_context(code_tokens)
+def count_lens_tokens(state, review, paths):
+    """Returns (code tokens, other-work tokens) of these files, each counted by its lens after the triage's lens
+    moves; a file without a lens counts in neither."""
+    lenses, _ = read_file_lenses(state["files"], review)
+    file_tokens = {entry["path"]: entry.get("tokens") or 0 for entry in state["files"]}
+    sizes = {"code": 0, "work": 0}
+    for path in paths:
+        if path in lenses:
+            sizes[lenses[path]] += file_tokens.get(path, 0)
+    return sizes["code"], sizes["work"]
+
+
+def get_next_group_position(state):
+    """Returns the place the next group takes in this session: 1 + the groups marked in it, 1 outside a session."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session:
+        return 1
+    points = state.get("contexts", [])
+    return 1 + sum(1 for point in points if point["session"] == session and GROUP_STEP.match(point["step"]))
+
+
+def print_next_group_fit(code_tokens, work_tokens, position, budget):
+    growth, label = estimate_group_growth(code_tokens, work_tokens, position)
     context = read_session_context_tokens()
     if context is None:
-        print(f"next group expected context growth: ~{format_tokens(growth)} tokens; context now: unknown")
+        print(f"next group expected context growth: ~{format_tokens(growth)} tokens ({label}); "
+              "context now: unknown")
         return
     verdict = "fits" if context + growth <= budget else "stop before it"
-    print(f"next group expected context growth: ~{format_tokens(growth)} tokens; context now: "
+    print(f"next group expected context growth: ~{format_tokens(growth)} tokens ({label}); context now: "
           f"~{format_tokens(context)}; together ~{format_tokens(context + growth)} of ~{format_tokens(budget)}: "
           f"{verdict}")
 
 
 def print_session_plan(state, review):
-    groups = review.get("groups") if isinstance(review, dict) else None
+    groups = review.get("groups") if isinstance(review, dict) and isinstance(review.get("groups"), list) else None
     if not groups:
         return
     file_tokens = {entry["path"]: entry.get("tokens") for entry in state["files"]}
@@ -1901,7 +2417,7 @@ def print_session_plan(state, review):
     budget = read_context_budget()
     print(f"context budget per session: ~{format_tokens(budget)} tokens ({CONTEXT_BUDGET_SETTING})")
     print(format_coverage(get_coverage(state["files"], review)))
-    area_coverage = get_area_coverage(review)
+    area_coverage = get_area_coverage(state["files"], review)
     if area_coverage:
         print(format_area_coverage(area_coverage))
     for number, name, tokens, session in planned:
@@ -1909,9 +2425,10 @@ def print_session_plan(state, review):
         print(f"  group-{number} ~{format_tokens(tokens)} session {session}{mark}  {name}")
     pending = [entry for entry in planned if entry[0] not in done]
     if pending:
-        number, name, tokens, session = pending[0]
+        number, name, _tokens, session = pending[0]
         print(f"next: group-{number} {name} (session {session} of {sessions})")
-        print_next_group_fit(tokens or 0, budget)
+        code_tokens, work_tokens = count_lens_tokens(state, review, list_group_files(read_group(review, number)))
+        print_next_group_fit(code_tokens, work_tokens, get_next_group_position(state), budget)
 
 
 def count_open_findings(review):
@@ -1932,11 +2449,17 @@ def get_review_state(state, review):
 
 def run_status(arguments):
     try:
-        work = find_work(arguments)
+        work = find_work(arguments, allows_earlier_skill=True)
     except NoWorkFolderError:
         print("state: none")
         return
+    if is_recorded_by_earlier_skill(load_state(work)):
+        print("state: outdated")
+        print(f"work dir: {work}")
+        print(f"review: {EARLIER_SKILL_NOTE}")
+        return
     upgrade_review(work)
+    record_session_start(work)
     state = load_state(work)
     review = load_review(work)
     print(f"state: {get_review_state(state, review)}")
@@ -1975,6 +2498,20 @@ def run_status(arguments):
             print(f"unfinished mutation: {json.loads(record_path.read_text(encoding='utf-8'))['path']}")
 
 
+def record_session_start(work):
+    """Records the context size at the first status of a Claude Code session: its first group's growth is measured
+    from there. Does nothing outside a session or when the session has a point already."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session:
+        return
+    with lock_state(work):
+        state = load_state(work)
+        if any(point["session"] == session for point in state.get("contexts", [])):
+            return
+        record_context_point(state, "status", read_session_context_tokens())
+        save_state(work, state)
+
+
 def describe_worktree(state, path, commit):
     """Returns the worktree path, followed by its condition when it cannot be used."""
     condition = check_worktree(Path(state["root"]), path, commit)
@@ -1988,42 +2525,78 @@ def run_tree_key(arguments):
     print(get_working_tree_key(root))
 
 
-def require_full_coverage(work, state):
-    """Returns review.json as a dict; raises ReviewError while it is missing or leaves a file out of the triage."""
+def find_area_problems(review, lenses):
+    """Returns the problems of the triage record's "areas", "areasSkipped" and "profile" for a review that reads
+    these lenses: areas missing, empty, naming an area that is neither in the registry nor a field area, or leaving
+    out a required area of a lens; a required area skipped; no profile while code is read. These are the checks
+    the report makes, so a triage they pass is not refused at the report."""
+    areas = review.get("areas")
+    if not isinstance(areas, list) or not areas:
+        return ["\"areas\": the ids of the areas that judge every group"]
+    unknown = [str(area) for area in areas
+               if not isinstance(area, str) or area not in AREA_BY_ID and not area.startswith(FIELD_AREA_PREFIX)]
+    if unknown:
+        return [f"\"areas\": unknown {', '.join(unknown)}; known: {', '.join(AREA_BY_ID)}, {FIELD_AREA_PREFIX}<name>"]
+    problems = []
+    missing = [area["id"] for area in AREAS
+               if not area["optional"] and set(area["lenses"]) & lenses and area["id"] not in areas]
+    if missing:
+        problems.append(f"\"areas\": missing {', '.join(missing)}; each judges every group")
+    skipped = review.get("areasSkipped")
+    required = [area for area in skipped or {} if area in AREA_BY_ID and not AREA_BY_ID[area]["optional"]]
+    if required:
+        optional = ", ".join(area["id"] for area in AREAS if area["optional"])
+        problems.append(f"\"areasSkipped\": {', '.join(required)} may not be skipped; only {optional} and field "
+                        "areas may")
+    if "code" in lenses and review.get("profile") is None and not review.get("upgradedTriage"):
+        problems.append("\"profile\": the review profile, since the review reads code")
+    return problems
+
+
+def find_sessions_problems(review, state):
+    """Returns the problem of a review of several reading groups that lacks the setup's Sessions answer, or answers
+    `auto` while automatic sessions are off."""
+    group_count = len(review["groups"]) if isinstance(review.get("groups"), list) else 0
+    if group_count < 2:
+        return []
+    answer = review.get("sessions")
+    if answer not in SESSIONS_ANSWERS:
+        return [f"\"sessions\": \"manual\" or \"auto\", the answer to the Sessions question for {group_count} "
+                "reading groups"]
+    if answer == "auto" and not read_auto(state).get("on"):
+        return ["\"sessions\": \"auto\" needs automatic sessions on; run auto on before mark triage"]
+    return []
+
+
+def require_triage_record(work, state):
+    """Returns review.json as a dict and prints its coverage; raises ReviewError naming every part of the triage
+    record that is missing or leaves a file out: task, fields when a file has the work lens, areas, field criteria
+    files, the Sessions and Earlier review answers, and a group or exclusion for every file with a lens."""
     review = load_review(work)
     if review is None:
         raise ReviewError("record the triage in review.json before mark triage")
     if isinstance(review, str):
         raise ReviewError(review)
+    problems = []
+    if not isinstance(review.get("task"), str) or not review["task"].strip():
+        problems.append("\"task\": the goal the work is checked against, from the task or the Goal question")
+    lenses, _ = read_file_lenses(state["files"], review)
+    fields = review.get("fields")
+    has_fields = isinstance(fields, list) and all(isinstance(field, str) and field.strip() for field in fields)
+    if "work" in lenses.values() and not has_fields:
+        problems.append("\"fields\": the list of fields the other work belongs to, such as [\"level design\"]")
+    problems += find_area_problems(review, list_read_lenses(state["files"], review))
+    problems += find_criteria_problems(Path(state["root"]), review)
+    problems += find_sessions_problems(review, state)
+    if state.get("earlier") and review.get("earlier") not in EARLIER_ANSWERS:
+        problems.append("\"earlier\": \"fresh\" or \"recheck\", the answer to the Earlier review question; init "
+                        "found an earlier review of this code with open findings")
     coverage = get_coverage(state["files"], review)
-    if coverage["problems"]:
-        raise ReviewError("triage does not cover the review; add each file to a group or to \"excluded\" "
-                          "with a reason:\n" + "\n".join(coverage["problems"]))
+    problems += coverage["problems"]
+    if problems:
+        raise ReviewError("the triage record in review.json is not complete:\n" + "\n".join(problems))
     print(format_coverage(coverage))
     return review
-
-
-def require_sessions_answer(review, state):
-    """Raises ReviewError when a review of several reading groups lacks the setup's Sessions answer, or answers
-    `auto` while automatic sessions are off."""
-    group_count = len(review.get("groups") or [])
-    if group_count < 2:
-        return
-    answer = review.get("sessions")
-    if answer not in SESSIONS_ANSWERS:
-        raise ReviewError(f"the review has {group_count} reading groups; ask the Sessions question and record its "
-                          f"answer as \"sessions\": \"manual\" or \"auto\" in review.json before mark triage")
-    if answer == "auto" and not read_auto(state).get("on"):
-        raise ReviewError("review.json answers \"sessions\": \"auto\"; run auto on before mark triage")
-
-
-def require_earlier_answer(review, state):
-    """Raises ReviewError when init found an earlier review with open findings and review.json lacks the setup's
-    Earlier review answer."""
-    if state.get("earlier") and review.get("earlier") not in EARLIER_ANSWERS:
-        raise ReviewError("init found an earlier review of this code with open findings; ask the Earlier review "
-                          "question and record its answer as \"earlier\": \"fresh\" or \"recheck\" in review.json "
-                          "before mark triage")
 
 
 def run_earlier(arguments):
@@ -2040,6 +2613,150 @@ def run_earlier(arguments):
             if finding.get("status", "open") == "open":
                 print(f"  {finding.get('id', '?')}  {finding.get('severity', '?')}  {finding.get('location', '?')}"
                       f"  {finding.get('title', '')}")
+
+
+def get_field_area_id(field):
+    """Returns the area id of a field name: "field-" and the name in lower case, each run of other characters a
+    hyphen ("Level design" gives field-level-design). Report anchors use it, so it holds no spaces."""
+    return FIELD_AREA_PREFIX + re.sub(r"[\W_]+", "-", field.lower()).strip("-")
+
+
+def get_field_letters(field):
+    """Returns the finding letters of a field: the initials of its first three words, or the first two letters of a
+    one-word name, in upper case; only Latin letters count, so a name without any gives an empty string."""
+    words = re.findall(r"[A-Za-z]+", field)
+    if len(words) > 1:
+        return "".join(word[0] for word in words[:3]).upper()
+    return words[0][:2].upper() if words else ""
+
+
+def get_criteria_path(field):
+    """Returns the project-relative path of a field's saved criteria: the area id without its prefix, as .md."""
+    return f"{CRITERIA_FOLDER}/{get_field_area_id(field)[len(FIELD_AREA_PREFIX):]}.md"
+
+
+def parse_criteria(text):
+    """Returns (header, criteria) of a criteria file: header keys before the first criterion heading, and per
+    criterion its number, name and entries. A line indented by spaces continues the line before it."""
+    header = {}
+    criteria = []
+    target = None
+    key = None
+    for line in text.splitlines():
+        heading = CRITERION_HEADING.match(line)
+        if heading:
+            criteria.append({"number": int(heading.group(1)), "name": heading.group(2).strip(), "entries": {}})
+            target, key = criteria[-1]["entries"], None
+            continue
+        if line.startswith(" ") and key is not None:
+            target[key] += " " + line.strip()
+            continue
+        match = (CRITERION_LINE if criteria else CRITERIA_HEADER_LINE).match(line)
+        if match:
+            target = criteria[-1]["entries"] if criteria else header
+            key = match.group(1)
+            target[key] = match.group(2).strip()
+        else:
+            key = None
+    return header, criteria
+
+
+def check_criteria(text, is_draft=False):
+    """Returns (header, criteria, problems) of a criteria file; a draft may lack its Approved date."""
+    header, criteria = parse_criteria(text)
+    problems = []
+    for key in CRITERIA_HEADER_KEYS:
+        value = header.get(key, "")
+        if key == "Approved" and is_draft and not value:
+            continue
+        if not value:
+            problems.append(f"header {key}: missing")
+        elif key in CRITERIA_DATE_KEYS and not ISO_DATE.match(value):
+            problems.append(f"header {key}: {value} is not a date like 2026-12-20")
+    if not criteria:
+        problems.append("no criteria: each is a heading like '## 1. <name>'")
+    previous = 0
+    for criterion in criteria:
+        where = f"criterion {criterion['number']}"
+        if criterion["number"] <= previous:
+            problems.append(f"{where}: numbers must rise in the order the criteria were added")
+        previous = max(previous, criterion["number"])
+        entries = criterion["entries"]
+        for key in CRITERION_KEYS:
+            if not entries.get(key):
+                problems.append(f"{where}: '- {key}:' missing")
+        if entries.get("Added") and not ISO_DATE.match(entries["Added"]):
+            problems.append(f"{where}: Added {entries['Added']} is not a date like 2026-12-20")
+        unknown = sorted(set(entries) - set(CRITERION_KEYS) - {"Understood"})
+        if unknown:
+            problems.append(f"{where}: unknown entries {', '.join(unknown)}")
+        if "Understood" in entries and entries["Understood"] != CRITERION_UNDERSTOOD:
+            problems.append(f"{where}: Understood may only say '{CRITERION_UNDERSTOOD}'")
+    return header, criteria, problems
+
+
+def find_criteria_problems(root, review):
+    """Returns the problems of the triage record's field areas: each names a field and an approved, valid
+    criteria file at that field's saved path."""
+    fields = [field for field in review.get("fields") or [] if isinstance(field, str)]
+    areas = [area for area in review.get("areas") or [] if isinstance(area, str)]
+    files = review.get("criteriaFiles") if isinstance(review.get("criteriaFiles"), dict) else {}
+    fields_by_area = {get_field_area_id(field): field for field in fields}
+    problems = []
+    for area in areas:
+        if not area.startswith(FIELD_AREA_PREFIX):
+            continue
+        field = fields_by_area.get(area)
+        if field is None:
+            problems.append(f"\"areas\": {area} names no field of \"fields\"")
+            continue
+        expected = get_criteria_path(field)
+        where = f"\"criteriaFiles\": \"{field}\""
+        path = files.get(field)
+        if path != expected:
+            problems.append(f"{where}: must be {expected}, the approved criteria the area applies")
+            continue
+        if not (root / path).is_file():
+            problems.append(f"{where}: {path} does not exist; save the approved criteria there first")
+            continue
+        header, _, file_problems = check_criteria((root / path).read_text(encoding="utf-8", errors="replace"))
+        problems += [f"{where}: {path}: {problem}" for problem in file_problems]
+        if header.get("Field") and header["Field"].casefold() != field.casefold():
+            problems.append(f"{where}: {path} is for the field '{header['Field']}'")
+    return problems
+
+
+def describe_criteria(header, criteria):
+    approved = f"approved {header['Approved']}" if header.get("Approved") else "not approved"
+    count = f"{len(criteria)} criteri{'on' if len(criteria) == 1 else 'a'}"
+    return f"{header.get('Field', '?')}, {approved}, {count}"
+
+
+def run_criteria(arguments):
+    """Checks one criteria file (a draft with --draft) or lists the project's saved criteria with their state."""
+    if arguments.file:
+        path = Path(arguments.file)
+        if not path.is_file():
+            raise ReviewError(f"{path} does not exist")
+        header, criteria, problems = check_criteria(path.read_text(encoding="utf-8", errors="replace"),
+                                                    arguments.draft)
+        if problems:
+            raise ReviewError(f"{path} is not valid criteria:\n" + "\n".join(problems))
+        print(f"criteria ok: {describe_criteria(header, criteria)}")
+        return
+    folder = locate_root()[0] / CRITERIA_FOLDER
+    paths = sorted(folder.glob("*.md")) if folder.is_dir() else []
+    if not paths:
+        print(f"no saved criteria in {CRITERIA_FOLDER}/")
+        return
+    for path in paths:
+        relative = f"{CRITERIA_FOLDER}/{path.name}"
+        header, criteria, problems = check_criteria(path.read_text(encoding="utf-8", errors="replace"))
+        line = f"{relative}: {describe_criteria(header, criteria)}"
+        if problems:
+            count = f"{len(problems)} problem{'s' if len(problems) != 1 else ''}"
+            line += f"; {count}, shown by: criteria {relative}"
+        print(line)
 
 
 def load_triage(work, command):
@@ -2059,7 +2776,7 @@ def read_group(review, number):
     return groups[number - 1]
 
 
-def require_group_judged(work, number):
+def require_group_judged(work, state, number):
     review = load_triage(work, f"mark group-{number}")
     if not isinstance(review.get("areas"), list) or not review["areas"]:
         raise ReviewError(f"record \"areas\" in review.json before mark group-{number}")
@@ -2068,7 +2785,8 @@ def require_group_judged(work, number):
     if group.get("risk") == "high" and not (isinstance(second_pass, str) and SECOND_PASS.match(second_pass)):
         raise ReviewError(f"group {number} is high-risk; record groups[{number - 1}].secondPass "
                           f"('Ran: ...' or 'Not run: <reason>') before mark group-{number}")
-    unjudged = find_unjudged_files(group, list_judging_areas(review))
+    lenses, _ = read_file_lenses(state["files"], review)
+    unjudged = find_unjudged_files(group, list_judging_areas(review), lenses)
     if unjudged:
         problems = []
         for area, paths in unjudged.items():
@@ -2091,42 +2809,109 @@ def has_test_pass(review):
 
 
 def require_earlier_steps(work, state, step):
-    """Raises ReviewError naming the missing steps when mark fixes comes before triage, every group, the seam pass
-    and the test pass, or mark report before fixes."""
-    if step == "fixes":
-        review = load_triage(work, "mark fixes")
+    """Raises ReviewError for an unknown step, or naming the steps that must be marked before it: triage, baseline,
+    then every reading group in any order, seams, tests when the tests area applies, fixes and report."""
+    if GROUP_STEP.match(step):
+        needed = list(STEPS_BEFORE_GROUPS)
+    elif step in STEPS_BEFORE_GROUPS:
+        needed = list(STEPS_BEFORE_GROUPS[:STEPS_BEFORE_GROUPS.index(step)])
+    elif step in STEPS_AFTER_GROUPS:
+        review = load_triage(work, f"mark {step}")
         group_count = len(review["groups"]) if isinstance(review["groups"], list) else 0
-        needed = ["triage", *(f"group-{number}" for number in range(1, group_count + 1)), "seams"]
-        if has_test_pass(review):
-            needed.append("tests")
+        groups = [f"group-{number}" for number in range(1, group_count + 1)]
+        closing = [name for name in STEPS_AFTER_GROUPS[:STEPS_AFTER_GROUPS.index(step)]
+                   if name != "tests" or has_test_pass(review)]
+        needed = [*STEPS_BEFORE_GROUPS, *groups, *closing]
     else:
-        needed = ["fixes"]
+        raise ReviewError(f"unknown step {step}; steps: {', '.join(STEPS_BEFORE_GROUPS)}, group-N, "
+                          f"{', '.join(STEPS_AFTER_GROUPS)}")
     missing = [name for name in needed if name not in state["steps"]]
     if missing:
         raise ReviewError(f"mark {step} comes after {', '.join(missing)}; finish and mark them first")
 
 
+def get_skill_version():
+    """Returns the start of SKILL.md's SHA-256: the hub file and its installed copy give the same value."""
+    return hashlib.sha256((SKILL_FOLDER / "SKILL.md").read_bytes()).hexdigest()[:12]
+
+
+def record_context_point(state, step, context):
+    """Appends the session's context size at a step to state["contexts"]; group records measure growth from it."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    state.setdefault("contexts", []).append({"session": session, "step": step, "context": context})
+
+
+def count_criteria_tokens(state, review):
+    """Returns the size in tokens of the saved criteria files the review's field areas load."""
+    root = Path(state["root"])
+    files = review.get("criteriaFiles") if isinstance(review.get("criteriaFiles"), dict) else {}
+    total = 0
+    for path in files.values():
+        if isinstance(path, str) and (root / path).is_file():
+            total += estimate_tokens((root / path).stat().st_size)
+    return total
+
+
+def build_group_record(state, review, number, counts):
+    """Returns what the session model fit needs about a reviewed group: its session and place in it, the context
+    before and after, the code and other-work tokens it read (also by file class), the criteria it loaded, its
+    candidates and proofs, the skill version and the host. The context before is the session's latest recorded
+    point (mark triage, an earlier group, or the first status of the session); without a session id the session,
+    position and context before are None."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    earlier = [point for point in state.get("contexts", []) if session and point["session"] == session]
+    paths = list_group_files(read_group(review, number))
+    entries = {entry["path"]: entry for entry in state["files"]}
+    class_tokens = {}
+    for path in paths:
+        entry = entries.get(path, {})
+        file_class = entry.get("class", "unknown")
+        class_tokens[file_class] = class_tokens.get(file_class, 0) + (entry.get("tokens") or 0)
+    code_tokens, work_tokens = count_lens_tokens(state, review, paths)
+    return {
+        "session": session,
+        "position": get_next_group_position(state) if session else None,
+        "context_before": earlier[-1]["context"] if earlier else None,
+        "context_after": counts["context"],
+        "code_tokens": code_tokens,
+        "work_tokens": work_tokens,
+        "class_tokens": class_tokens,
+        "criteria_tokens": count_criteria_tokens(state, review),
+        "candidates": counts["candidates"],
+        "proofs": counts["proofs"],
+        "skill_version": get_skill_version(),
+        "host": os.environ.get("CLAUDE_CODE_ENTRYPOINT"),
+    }
+
+
 def run_mark(arguments):
     work = find_work(arguments)
     state = load_state(work)
-    group_step = GROUP_STEP.match(arguments.step)
-    if arguments.step == "triage":
-        review = require_full_coverage(work, state)
-        require_sessions_answer(review, state)
-        require_earlier_answer(review, state)
+    step = arguments.step
+    group_step = GROUP_STEP.match(step)
+    require_earlier_steps(work, state, step)
+    if group_step and (arguments.candidates is None or arguments.proofs is None):
+        raise ReviewError(f"mark {step} needs --candidates C --proofs P: the candidates noted in the group and the "
+                          "proofs run for them")
+    context = None
+    if step == "triage":
+        require_triage_record(work, state)
+        record_context_point(state, step, read_session_context_tokens())
     elif group_step:
-        require_group_judged(work, int(group_step.group(1)))
-    elif arguments.step in ("fixes", "report"):
-        require_earlier_steps(work, state, arguments.step)
-    if arguments.step not in state["steps"]:
-        state["steps"].append(arguments.step)
-    context = read_session_context_tokens() if group_step else None
-    if context is not None:
-        state.setdefault("context_at_mark", {})[arguments.step] = context
+        number = int(group_step.group(1))
+        require_group_judged(work, state, number)
+        context = read_session_context_tokens()
+        # A group marked again keeps the record of its first mark, which measured the group's review.
+        if step not in state.get("groups", {}):
+            counts = {"context": context, "candidates": arguments.candidates, "proofs": arguments.proofs}
+            state.setdefault("groups", {})[step] = build_group_record(state, load_review(work), number, counts)
+            record_context_point(state, step, context)
+    if step not in state["steps"]:
+        state["steps"].append(step)
     save_state(work, state)
     print(f"steps done: {', '.join(state['steps'])}")
     if context is not None:
-        print(f"context at {arguments.step}: ~{format_tokens(context)} tokens")
+        print(f"context at {step}: ~{format_tokens(context)} tokens")
 
 
 def read_auto(state):
@@ -2192,7 +2977,7 @@ def run_handoff(arguments):
     path = get_handoff_path(session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_json_file(path, marker)
-    print("handoff: set; when this turn ends, the plugin clears the context and runs /hey-review-my-code continue")
+    print(f"handoff: set; when this turn ends, the plugin clears the context and runs /{SKILL_NAME} continue")
 
 
 def take_handoff(arguments):
@@ -2250,6 +3035,9 @@ def take_handoff(arguments):
 
 # Background task states that no longer run; any other state, known or not, holds the handoff.
 FINISHED_TASK_STATES = {"completed", "failed", "killed", "stopped"}
+# Monitors watch for events until they are stopped, such as the live-update monitors the artifacts server arms on
+# every publish, so a running monitor never holds the handoff.
+WATCHER_TASK_TYPES = {"monitor"}
 
 
 def run_hook(arguments):
@@ -2267,7 +3055,8 @@ def run_hook(arguments):
             return
         marker = json.loads(path.read_text(encoding="utf-8"))
         tasks = hook_input.get("background_tasks") or []
-        running = sum(1 for task in tasks if task.get("status") not in FINISHED_TASK_STATES)
+        running = sum(1 for task in tasks
+                      if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES)
         stop = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "background": running}
         write_json_file(path, {**marker, "stop": stop})
 
@@ -2360,7 +3149,7 @@ def create_snapshot_commit(root, tree):
     head = resolve_commit(root, "HEAD")
     parents = ["-p", head] if head else []
     return read_git_text(
-        root, *REVIEW_IDENTITY, "commit-tree", "--no-gpg-sign", tree, *parents, "-m", "hey-review-my-code snapshot",
+        root, *REVIEW_IDENTITY, "commit-tree", "--no-gpg-sign", tree, *parents, "-m", f"{SKILL_NAME} snapshot",
     )
 
 
@@ -2574,10 +3363,81 @@ def create_worktrees(work, state, root, with_base):
         save_state(work, state)
 
 
+def require_git_tool():
+    if not shutil.which("git"):
+        raise ReviewError("fix patches outside a git repository need git installed")
+
+
+def get_copy_paths(work, state):
+    """Returns the folder copy a fix is made in and the untouched copy it is compared with."""
+    copy = get_cache_folder() / COPY_FOLDER / f"{work.name}-{hash_root(Path(state['root']))}"
+    return copy, copy.with_name(f"{copy.name}-baseline")
+
+
+def copy_folder(source, target):
+    shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns(*SKIPPED_FOLDERS))
+
+
+def diff_folder_copy(folder_copy, *options):
+    """Runs git diff --no-index from the copies' parent folder, so patch paths are <copy name>/<file>."""
+    copy, baseline = Path(folder_copy["path"]), Path(folder_copy["baseline"])
+    return run_child(["git", "diff", "--no-index", *options, baseline.name, copy.name], cwd=copy.parent)
+
+
+def has_copy_edits(folder_copy):
+    return diff_folder_copy(folder_copy, "--quiet").returncode == 1
+
+
+def reset_folder_copy(folder_copy):
+    copy = Path(folder_copy["path"])
+    remove_path(copy)
+    copy_folder(Path(folder_copy["baseline"]), copy)
+
+
+def remove_folder_copy(state):
+    folder_copy = state.get("copy")
+    if folder_copy:
+        remove_path(Path(folder_copy["path"]))
+        remove_path(Path(folder_copy["baseline"]))
+        state["copy"] = None
+
+
+def require_folder_copy(state):
+    folder_copy = state.get("copy")
+    if not folder_copy or not Path(folder_copy["path"]).is_dir() or not Path(folder_copy["baseline"]).is_dir():
+        raise ReviewError("no folder copy; run worktree create")
+    return folder_copy
+
+
+def run_folder_copy(work, state, arguments):
+    """Outside git: creates, resets or removes the folder copy that fixes are made in."""
+    if arguments.action == "link" or arguments.base:
+        raise ReviewError("worktree link and --base need a git repository; outside git, worktree create makes a "
+                          "folder copy")
+    if arguments.action == "create":
+        require_git_tool()
+        remove_folder_copy(state)
+        copy, baseline = get_copy_paths(work, state)
+        copy_folder(Path(state["root"]), baseline)
+        copy_folder(Path(state["root"]), copy)
+        state["copy"] = {"path": str(copy), "baseline": str(baseline)}
+        print(f"copy: {copy}")
+    elif arguments.action == "reset":
+        reset_folder_copy(require_folder_copy(state))
+        print("copy reset")
+    else:
+        remove_folder_copy(state)
+        print("copy removed")
+    save_state(work, state)
+
+
 def run_worktree(arguments):
     work = find_work(arguments)
     state = load_state(work)
-    root = require_git_state(state)
+    if state["root_kind"] != "git":
+        run_folder_copy(work, state, arguments)
+        return
+    root = Path(state["root"])
     worktree = state["worktree"]
     if arguments.base and arguments.action != "create":
         raise ReviewError("--base goes with worktree create only")
@@ -2613,11 +3473,26 @@ def run_worktree(arguments):
     print("worktree removed" + (", base worktree removed" if had_base_worktree else ""))
 
 
-def sort_finding_ids(ids):
+def sort_finding_ids(ids, fields=()):
+    """Returns the finding ids in report order: the registry areas' letters in their order, then the letters of
+    the fields in the order given, then any other letters alphabetically; numbers ascending within one letter."""
+    field_letters = [get_field_letters(field) for field in fields]
+
     def get_order(finding_id):
-        match = FINDING_ID.match(finding_id)
-        return SECTION_ORDER.index(match.group(1)), int(match.group(2))
+        letters, number = FINDING_ID.match(finding_id).groups()
+        if len(letters) == 1 and letters in AREA_LETTERS:
+            return AREA_LETTERS.index(letters), "", int(number)
+        if letters in field_letters:
+            return len(AREA_LETTERS) + field_letters.index(letters), "", int(number)
+        return len(AREA_LETTERS) + len(field_letters), letters, int(number)
     return sorted(ids, key=get_order)
+
+
+def read_review_fields(work):
+    """Returns the fields of the review's triage record, an empty list while none are recorded."""
+    review = load_review(work)
+    fields = review.get("fields") if isinstance(review, dict) else None
+    return [field for field in fields if isinstance(field, str)] if isinstance(fields, list) else []
 
 
 def list_patch_ids(work):
@@ -2625,18 +3500,38 @@ def list_patch_ids(work):
     if not fixes.is_dir():
         return []
     ids = [path.stem for path in fixes.glob("*.patch") if FINDING_ID.match(path.stem)]
-    return sort_finding_ids(ids)
+    return sort_finding_ids(ids, read_review_fields(work))
 
 
 def validate_finding_id(finding_id):
-    if not FINDING_ID.match(finding_id):
-        raise ReviewError(f"bad finding id {finding_id}; expected a section letter of {SECTION_ORDER} and a number")
+    match = FINDING_ID.match(finding_id)
+    if not match or len(match.group(1)) == 1 and match.group(1) not in AREA_LETTERS:
+        raise ReviewError(f"bad finding id {finding_id}; expected an area letter of {AREA_LETTERS} or a field's two "
+                          "or three letters, and a number")
+
+
+def save_patch(work, finding_id, diff):
+    fixes = work / "fixes"
+    fixes.mkdir(exist_ok=True)
+    patch_path = fixes / f"{finding_id}.patch"
+    patch_path.write_bytes(diff)
+    return patch_path
 
 
 def run_patch(arguments):
     validate_finding_id(arguments.id)
     work = find_work(arguments)
     state = load_state(work)
+    if state["root_kind"] != "git":
+        require_git_tool()
+        folder_copy = require_folder_copy(state)
+        diff = diff_folder_copy(folder_copy, "--binary").stdout
+        if not diff:
+            raise ReviewError("no changes in the folder copy")
+        patch_path = save_patch(work, arguments.id, diff)
+        reset_folder_copy(folder_copy)
+        print(f"saved {patch_path}; the folder copy is reset")
+        return
     worktree = require_worktree(work, state)
     path = Path(worktree["path"])
     excludes = [f":(exclude,literal){link}" for link in worktree.get("links", [])]
@@ -2647,10 +3542,7 @@ def run_patch(arguments):
     if not diff:
         raise ReviewError("no changes in the worktree")
     changed = read_git_text(path, "diff-index", "--cached", "--name-only", "--no-renames", worktree["baseline"])
-    fixes = work / "fixes"
-    fixes.mkdir(exist_ok=True)
-    patch_path = fixes / f"{arguments.id}.patch"
-    patch_path.write_bytes(diff)
+    patch_path = save_patch(work, arguments.id, diff)
     reset_worktree(work, worktree)
     print(f"saved {patch_path}: {', '.join(changed.splitlines())}")
     print("worktree reset to baseline")
@@ -2686,11 +3578,25 @@ def apply_patch(root, patch_path):
     return result.stderr.decode("utf-8", "replace").strip()
 
 
+def apply_folder_patch(root, patch_path):
+    """Applies a folder copy patch to the user's folder; returns None, or why it was not applied."""
+    result = run_child(["git", "apply", f"-p{COPY_PATCH_STRIP}", str(patch_path)], cwd=root)
+    return None if result.returncode == 0 else result.stderr.decode("utf-8", "replace").strip()
+
+
+def is_folder_patch_applied(root, patch_path):
+    command = ["git", "apply", f"-p{COPY_PATCH_STRIP}", "--reverse", "--check", str(patch_path)]
+    return run_child(command, cwd=root).returncode == 0
+
+
 def run_apply(arguments):
     work = find_work(arguments)
     state = load_state(work)
-    root = require_git_state(state)
-    if state["mode"] == "mr" and resolve_commit(root, "HEAD") != state["head"]:
+    root = Path(state["root"])
+    is_git = state["root_kind"] == "git"
+    if not is_git:
+        require_git_tool()
+    elif state["mode"] == "mr" and resolve_commit(root, "HEAD") != state["head"]:
         short = state["head"][:7]
         raise ReviewError(
             f"apply needs the merge request head {short} checked out: git checkout --detach {short}, "
@@ -2701,7 +3607,7 @@ def run_apply(arguments):
     else:
         for finding_id in arguments.ids:
             validate_finding_id(finding_id)
-        ids = sort_finding_ids(arguments.ids)
+        ids = sort_finding_ids(arguments.ids, read_review_fields(work))
     if not ids:
         raise ReviewError("no patches to apply")
     applied, skipped, failed = [], [], []
@@ -2710,15 +3616,16 @@ def run_apply(arguments):
         if not patch_path.is_file():
             failed.append((finding_id, "no saved patch"))
             continue
-        if finding_id in state["applied"] and is_patch_applied(root, patch_path):
+        is_applied = is_patch_applied(root, patch_path) if is_git else is_folder_patch_applied(root, patch_path)
+        if finding_id in state["applied"] and is_applied:
             skipped.append(finding_id)
             continue
-        failure = apply_patch(root, patch_path)
+        failure = apply_patch(root, patch_path) if is_git else apply_folder_patch(root, patch_path)
         if failure:
             failed.append((finding_id, failure))
         else:
             applied.append(finding_id)
-    state["applied"] = sort_finding_ids(set(state["applied"]) | set(applied))
+    state["applied"] = sort_finding_ids(set(state["applied"]) | set(applied), read_review_fields(work))
     save_state(work, state)
     print(f"applied: {' '.join(applied) or 'none'}")
     if skipped:
@@ -2877,17 +3784,8 @@ def is_text(content):
 
 def read_head_text(state, path):
     """Returns the file's text at the reviewed state, or None when it is deleted there or not text."""
-    root = Path(state["root"])
-    if state["mode"] == "mr":
-        result = run_git(root, "cat-file", "blob", f"{state['head']}:{path}", check=False)
-        if result.returncode:
-            return None
-        content = result.stdout
-    elif (root / path).is_file():
-        content = (root / path).read_bytes()
-    else:
-        return None
-    return decode_source(content) if is_text(content) else None
+    content = read_reviewed_bytes(Path(state["root"]), state["mode"], state["head"], path)
+    return decode_source(content) if content is not None and is_text(content) else None
 
 
 def read_test_files(state):
@@ -3063,11 +3961,15 @@ def read_coverage(root, coverage_paths):
 
 
 def list_grouped_source_files(state, review):
+    """Returns the grouped source files that exist at the reviewed state; files the change deletes have no tests to
+    map."""
     grouped = []
     for group in review.get("groups") or []:
         grouped.extend(path for path in group.get("files") or [] if path not in grouped)
     classes = {entry["path"]: entry["class"] for entry in state["files"]}
-    return [path for path in grouped if classes.get(path) == "source"]
+    root = Path(state["root"])
+    return [path for path in grouped if classes.get(path) == "source"
+            and read_reviewed_bytes(root, state["mode"], state["head"], path) is not None]
 
 
 def build_test_map(state, review, coverage_paths):
@@ -3129,8 +4031,8 @@ def list_diff_lines(diff, sign):
 
 
 def list_listing_paths(work, state, group_number):
-    """Returns the source and test text files under review, only those of group n when a number is given."""
-    paths = [entry["path"] for entry in state["files"] if entry["class"] in GROUPED_CLASSES and not entry["binary"]]
+    """Returns the code-lens text files under review, only those of group n when a number is given."""
+    paths = [entry["path"] for entry in state["files"] if entry["class"] in CODE_CLASSES and not entry["binary"]]
     if group_number is None:
         return paths
     group_files = list_group_files(read_group(load_triage(work, f"--group {group_number}"), group_number))
@@ -3249,7 +4151,7 @@ def find_name_tokens(content, word_names, sigil_names):
     return found
 
 
-def find_words(root, tree, names, classes=READ_CLASSES, with_lines=False):
+def find_words(root, tree, names, classes=SEARCHED_CLASSES, with_lines=False):
     """Returns ({name: [(path, line number), ...]}, left out) for the names that occur as whole words in the tree.
 
     A word is a run of ASCII letters, digits, "_" and non-ASCII bytes, so an ASCII name matches where git grep -w
@@ -4377,7 +5279,7 @@ def run_new_names(arguments):
             declared = find_changed_declarations(state, paths, "+", env)
             renamed = find_renamed_names(state, paths, env)
         unit_names = {name for name, kind in declared if kind in UNIT_KINDS}
-        head_places, head_left_out = find_head_words(state, env, unit_names, GROUPED_CLASSES, with_lines=True)
+        head_places, head_left_out = find_head_words(state, env, unit_names, CODE_CLASSES, with_lines=True)
     uses = count_uses(declared, head_places)
     if state["mode"] == "whole":
         print(f"declared names: {len(declared)} in {len(paths)} files")
@@ -4530,7 +5432,8 @@ def print_nearby_comments(state, paths, env):
 
 
 def find_stale_names(state, paths, env):
-    """Returns (names, literals, hits, left out) for the comments of the head source and test files.
+    """Returns (names, literals, hits, left out) for the comments of the head code files: source, test and
+    configuration.
 
     names are the names declared on deleted lines or renamed, and literals the string literals of deleted lines,
     that no head code line holds, a string literal included. hits are (name or quoted literal, path, line number,
@@ -4543,7 +5446,7 @@ def find_stale_names(state, paths, env):
     literals = find_deleted_literals(state, paths, env)
     keys, word_names, sigil_names = split_name_keys(names)
     literal_keys = {literal.encode("utf-8", "surrogateescape"): literal for literal in literals}
-    sources, left_out = list_head_sources(state, env, GROUPED_CLASSES)
+    sources, left_out = list_head_sources(state, env, CODE_CLASSES)
     names_in_code = set()
     literals_in_code = set()
     # (shown name or literal, path, line number, line text); filtered at the end, when every code use is known.
@@ -4617,7 +5520,7 @@ def run_removed_names(arguments):
     if state["mode"] == "whole":
         raise ReviewError("a whole review has no base; no name is removed")
     root = Path(state["root"])
-    searched = READ_CLASSES | {"data"} if arguments.data else READ_CLASSES
+    searched = SEARCHED_CLASSES | {"data"} if arguments.data else SEARCHED_CLASSES
     paths = list_listing_paths(work, state, None)
     index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
     with index as env:
@@ -4630,12 +5533,13 @@ def run_removed_names(arguments):
         classes = {}
         for path, line_number in head_places.get(name, []):
             classes.setdefault(classify_file(path, False, set()), []).append(format_place(path, line_number))
-        if not classes.keys() & GROUPED_CLASSES:
-            removed[(name, kind)] = (places, classes.get("docs", []) + classes.get("data", []))
+        if not classes.keys() & CODE_USE_CLASSES:
+            references = [place for file_class in ("prose", "config", "data") for place in classes.get(file_class, [])]
+            removed[(name, kind)] = (places, references)
     print(f"removed names: {len(removed)} of {len(declared)} declared on deleted lines")
     for (name, kind), (places, references) in removed.items():
         new_name = f"  renamed to {renamed[name][0]}" if name in renamed else ""
-        still_named = f"  still in docs or data: {format_places(references)}" if references else ""
+        still_named = f"  still in docs, config or data: {format_places(references)}" if references else ""
         print(f"  {name}  {kind}  {format_places(places)}{new_name}{still_named}")
     print_left_out(left_out)
 
@@ -4950,7 +5854,7 @@ def run_copies(arguments):
     folder_answers = {}
     with index as env:
         blocks = list_added_blocks(state, paths, env, arguments.renamed)
-        sources, left_out = list_head_sources(state, env, GROUPED_CLASSES)
+        sources, left_out = list_head_sources(state, env, CODE_CLASSES)
         for other_path, content in sources if blocks else []:
             words = set(content.translate(NON_WORD_TO_SPACE).split())
             candidates = [number for number, (_path, block) in enumerate(blocks) if may_hold_copy(block, words)]
@@ -5577,7 +6481,7 @@ def run_new_imports(arguments):
     state = load_state(find_work(arguments))
     root = Path(state["root"])
     grouped_paths = [
-        entry["path"] for entry in state["files"] if entry["class"] in GROUPED_CLASSES and not entry["binary"]
+        entry["path"] for entry in state["files"] if entry["class"] in CODE_CLASSES and not entry["binary"]
     ]
     is_whole = state["mode"] == "whole"
     if is_whole:
@@ -5650,7 +6554,7 @@ def run_co_change(arguments):
         raise ReviewError("co-change needs a commit history")
     is_whole = state["mode"] == "whole"
     if is_whole:
-        targets = [entry["path"] for entry in state["files"] if entry["class"] in GROUPED_CLASSES]
+        targets = [entry["path"] for entry in state["files"] if entry["class"] in CODE_CLASSES]
     else:
         targets = [entry["path"] for entry in state["files"]]
     commits = read_commit_file_lists(root, commit, arguments.since)
@@ -5670,9 +6574,15 @@ def run_co_change(arguments):
         print(f"  {target} -> {partner}  shared {count}, degree {degree:.0f} %{mark}")
 
 
+def count_argument(text):
+    if not text.isdigit():
+        raise argparse.ArgumentTypeError(f"{text} is not a count (0 or more)")
+    return int(text)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--work", help="work folder; default: newest of this repo or folder")
+    parser.add_argument("--work", help="work folder; default: newest of this repository or folder")
     commands = parser.add_subparsers(dest="command_name", required=True)
 
     init = commands.add_parser("init", help="create a work folder and list the changed files")
@@ -5680,7 +6590,7 @@ def build_parser():
     target.add_argument("--base", help="review changes since the merge base with REF")
     target.add_argument("--since", metavar="TREEISH", help="review changes since exactly this commit or tree")
     target.add_argument("--mr", type=int, help="review GitHub pull request or GitLab merge request N")
-    target.add_argument("--whole", action="store_true", help="review every file as new code")
+    target.add_argument("--whole", action="store_true", help="review every file as new work")
     init.add_argument("--remote", default="origin", help="remote of the merge request")
     init.add_argument("--path", nargs="+", default=[], help="limit the review to these paths")
     init.set_defaults(handler=run_init)
@@ -5691,9 +6601,15 @@ def build_parser():
     estimate_target.add_argument(
         "--since", metavar="TREEISH", help="size the changes since exactly this commit or tree",
     )
-    estimate_target.add_argument("--whole", action="store_true", help="size every file as new code")
+    estimate_target.add_argument("--whole", action="store_true", help="size every file as new work")
     estimate.add_argument("--path", nargs="+", default=[], help="limit the estimate to these paths")
     estimate.set_defaults(handler=run_estimate, mr=None, remote="origin")
+
+    commands.add_parser("list", help="list the files of the newest review again").set_defaults(handler=run_list)
+    criteria = commands.add_parser("criteria", help="list the project's saved field criteria, or check one file")
+    criteria.add_argument("file", nargs="?", help="a criteria file to check")
+    criteria.add_argument("--draft", action="store_true", help="the file is a draft, not approved yet")
+    criteria.set_defaults(handler=run_criteria)
 
     commands.add_parser("status", help="show the state of the newest review").set_defaults(handler=run_status)
     commands.add_parser("tree-key", help="print the hash of the working state").set_defaults(handler=run_tree_key)
@@ -5706,7 +6622,9 @@ def build_parser():
     ).set_defaults(handler=run_finish)
 
     mark = commands.add_parser("mark", help="record a finished step")
-    mark.add_argument("step")
+    mark.add_argument("step", help="triage, baseline, group-N, seams, tests, fixes or report")
+    mark.add_argument("--candidates", type=count_argument, help="group-N: candidates noted in the group")
+    mark.add_argument("--proofs", type=count_argument, help="group-N: proofs run for them")
     mark.set_defaults(handler=run_mark, changes_state=True)
 
     auto = commands.add_parser("auto", help="show or switch automatic sessions for this review")
@@ -5740,21 +6658,24 @@ def build_parser():
     artifact.add_argument("version")
     artifact.set_defaults(handler=run_artifact, changes_state=True)
 
-    worktree = commands.add_parser("worktree", help="manage the snapshot worktree and the base worktree")
+    worktree = commands.add_parser(
+        "worktree", help="manage the snapshot worktree and the base worktree, or outside git the folder copy",
+    )
     worktree.add_argument("action", choices=["create", "reset", "link", "remove"])
-    worktree.add_argument("paths", nargs="*", help="link: repo-relative paths to symlink from the user's repo")
+    worktree.add_argument("paths", nargs="*", help="link: repository-relative paths to symlink from the user's "
+                                                   "repository")
     worktree.add_argument(
         "--base", action="store_true",
         help="create: also a worktree at the base commit, for checks on both sides; remove clears both",
     )
     worktree.set_defaults(handler=run_worktree, changes_state=True)
 
-    patch = commands.add_parser("patch", help="save the worktree changes as a fix patch")
+    patch = commands.add_parser("patch", help="save the worktree or folder copy changes as a fix patch")
     patch.add_argument("action", choices=["save"])
     patch.add_argument("id")
     patch.set_defaults(handler=run_patch, changes_state=True)
 
-    apply = commands.add_parser("apply", help="apply saved fix patches to the working tree")
+    apply = commands.add_parser("apply", help="apply saved fix patches to the user's files")
     apply.add_argument("ids", nargs="+", metavar="ID")
     apply.set_defaults(handler=run_apply, changes_state=True)
 
@@ -5765,7 +6686,7 @@ def build_parser():
 
     test_map = commands.add_parser("test-map", help="map each grouped source file to the tests that refer to it")
     test_map.add_argument("--coverage", nargs="+", default=[], help="lcov or Cobertura XML coverage reports")
-    test_map.set_defaults(handler=run_test_map)
+    test_map.set_defaults(handler=run_test_map, changes_state=True)
 
     new_names = commands.add_parser(
         "new-names", help="list the declarations on added lines, each marked new word or word in base; "

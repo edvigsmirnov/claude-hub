@@ -1,7 +1,8 @@
 # User experience (`ux`, U)
 
-Group B; optional; `depth` required; specialist (accessibility, internationalization); `code` refused
-except `shown-text`.
+Code lens, plus localization files and layout assets of the work lens (`common.md` § Lenses); group B; optional;
+`depth` required; specialist (accessibility, internationalization); `code` refused except `shown-text`. Owner of
+localization keys, placeholders and length limits, and of the terms in shown text; Clarity does not judge them.
 
 ## Owns
 

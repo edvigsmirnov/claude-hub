@@ -1,6 +1,8 @@
 # Reuse and simplicity (`simplicity`, S)
 
-Group C; never optional; `depth` required (the stated-limits line below); `code` allowed.
+Both lenses; group C on code-lens files; never optional; `depth` required when the group has code-lens files (the
+stated-limits line below); `code` allowed. The scans below run on code-lens files, § Work on work-lens files, and
+the duplicated-value check on both.
 
 ## Owns
 
@@ -21,8 +23,8 @@ size of functions, and confusing constructs. Borders:
 
 ## Applies
 
-Always. A change with no code gets one `checked` line naming the file classes; a change of data or
-configuration still gets the duplicated-value check (a value that must change in several files).
+Always. A review with no code-lens files skips the code scans with one `checked` line naming the file
+classes; data and configuration still get the duplicated-value check (a value that must change in several files).
 
 ## Model
 
@@ -124,3 +126,16 @@ count.
 
 The `checked` list ends with one line naming the clone and complexity tools run or "counted by
 hand", and the dynamic-reference kinds searched for dead code.
+
+## Work
+
+On work-lens files, whether the work is as simple as its task allows:
+
+- Each part has one clearly defined role and a clear interface to the others [Nolan, Complexity].
+- Known building blocks of the project or the field are used before new ones [Nolan, Complexity]: a second
+  document, table or asset for a job an existing one does is a parallel unit, as in scan 1.
+- Detail beyond what the reader or consumer needs (a design document that is really an implementation manual) is a
+  finding with its cost named [Google design docs].
+
+Proof by `run`, `calculation` or `quote` with the criterion (`proof.md`); a copy that must change together needs
+the change-together evidence of scan 2.

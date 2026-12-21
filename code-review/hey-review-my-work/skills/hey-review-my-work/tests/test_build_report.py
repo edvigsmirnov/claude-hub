@@ -16,6 +16,8 @@ sys.dont_write_bytecode = True
 import build_report  # noqa: E402
 import review  # noqa: E402
 
+CODE_AREAS = review.list_lens_areas("code")
+
 
 def make_finding(finding_id, severity="should-fix", **changes):
     finding = {
@@ -36,9 +38,9 @@ def make_finding(finding_id, severity="should-fix", **changes):
 def make_valid_review():
     sections = {
         section["id"]: {"checked": [f"{section['title']} checked."], "findings": []}
-        for section in build_report.SECTIONS
+        for section in CODE_AREAS
     }
-    for section in build_report.SECTIONS:
+    for section in CODE_AREAS:
         if section["depth"]:
             sections[section["id"]]["depth"] = {"run": "review.py copies ran on every group."}
     sections["security"] = {"applies": False, "reason": "No input, network or file handling changed."}
@@ -66,6 +68,11 @@ def make_valid_review():
     }
 
 
+def render_page(data, state=None):
+    """Returns the page of valid data as main writes it, with the work folder's state when given."""
+    return build_report.build_page(data, state or {})[0]
+
+
 GERMAN = {
     "language": "de",
     "labels": {
@@ -88,13 +95,32 @@ GERMAN = {
 }
 
 
-def write_state(folder, **changes):
-    files = [
-        {"path": "src/app.py", "class": "source"},
-        {"path": "src/cli.py", "class": "source"},
-        {"path": "tests/test_app.py", "class": "test"},
-        {"path": "README.md", "class": "docs"},
-    ]
+CODE_FILES = [
+    {"path": "src/app.py", "class": "source", "lens": "code"},
+    {"path": "src/cli.py", "class": "source", "lens": "code"},
+    {"path": "tests/test_app.py", "class": "test", "lens": "code"},
+]
+README_FILE = {"path": "README.md", "class": "prose", "lens": "work"}
+
+
+WORK_ONLY_AREAS = [area for area in review.list_lens_areas("work") if "code" not in area["lenses"]]
+
+
+def add_work_parts(data):
+    """Turns a code review into a mixed one: the task, an empty field list, the work areas in areas with their
+    sections, Research adequacy left out."""
+    data["task"] = "Sessions refresh their token, and the README says how."
+    data["fields"] = []
+    for area in WORK_ONLY_AREAS:
+        if area["optional"]:
+            data["sections"][area["id"]] = {"applies": False, "reason": "No research or decision record."}
+        else:
+            data["areas"].append(area["id"])
+            data["sections"][area["id"]] = {"checked": [f"{area['title']} checked."], "findings": []}
+    return data
+
+
+def write_state(folder, files=CODE_FILES, **changes):
     (folder / "state.json").write_text(json.dumps({"files": files, **changes}))
 
 
@@ -383,13 +409,14 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(data["sections"]["design"]["findings"][0]["origin"], "pre-existing")
         self.assertEqual(build_report.validate(data, self.folder), [])
 
-    def test_work_folder_state_requires_every_source_and_test_file_read(self):
-        write_state(self.folder, test_map=TEST_MAP)
+    def test_work_folder_state_requires_every_file_with_a_lens_read(self):
+        write_state(self.folder, files=[*CODE_FILES, README_FILE], test_map=TEST_MAP)
         data = add_test_map(make_valid_review())
         data["groups"][0]["files"].remove("src/cli.py")
         problems = build_report.validate(data, self.folder)
-        self.assertEqual(problems, ["triage: source and test files in no group and not excluded (1):\n  src/cli.py"])
-        data["excluded"] = {"src/cli.py": "entry point stub, no logic"}
+        self.assertEqual(problems, ["triage: code files in no group and not excluded (1):\n  src/cli.py",
+                                    "triage: other work files in no group and not excluded (1):\n  README.md"])
+        data["excluded"] = {"src/cli.py": "entry point stub, no logic", "README.md": "unchanged wording"}
         self.assertEqual(build_report.validate(data, self.folder), [])
 
     def test_mutation_rules_follow_tests_section_and_source_groups(self):
@@ -458,8 +485,8 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(build_report.validate([1, 2]), ["review data must be a JSON object"])
 
     def test_section_letters_follow_group_order(self):
-        self.assertEqual(review.SECTION_ORDER, "TBXPKUDSVQCN")
-        self.assertEqual("".join(section["letter"] for section in build_report.SECTIONS), review.SECTION_ORDER)
+        self.assertEqual(review.AREA_LETTERS, "TABREXPKFUDSVLQCN")
+        self.assertEqual("".join(section["letter"] for section in CODE_AREAS), "TBXPKUDSVQCN")
 
     def test_code_proof_passes_with_section_exception_at_its_severity_cap(self):
         cases = [
@@ -495,12 +522,12 @@ class ValidateTest(unittest.TestCase):
         data["profile"]["emergency"] = True
         data["sections"]["design"]["findings"][0]["origin"] = "change"
         self.assertEqual(build_report.validate(data, self.folder), [])
-        self.assertEqual(build_report.get_follow_up(data), [{"id": "D1", "title": "Finding D1"}])
+        self.assertEqual(build_report.get_follow_up(data, CODE_AREAS), [{"id": "D1", "title": "Finding D1"}])
 
         data["profile"]["emergency"] = False
         self.assertEqual(build_report.validate(data, self.folder),
                          ["verdict: ship with open blocker or should-fix findings D1"])
-        self.assertEqual(build_report.get_follow_up(data), [])
+        self.assertEqual(build_report.get_follow_up(data, CODE_AREAS), [])
 
     def test_emergency_fix_still_blocks_ship_on_group_a_finding(self):
         data = make_valid_review()
@@ -549,7 +576,7 @@ class ValidateTest(unittest.TestCase):
 
 class AreaFilesTest(unittest.TestCase):
     AREAS = SKILL_FOLDER / "areas"
-    LAYOUT = ["Owns", "Applies", "Model", "Scan", "Leads", "Proof", "Severity", "Per profile", "Stated limits"]
+    LAYOUT = ["Owns", "Applies", "Model", "Scan", "Leads", "Proof", "Severity", "Per profile", "Stated limits", "Work"]
 
     def read_area(self, name):
         path = self.AREAS / f"{name}.md"
@@ -557,13 +584,13 @@ class AreaFilesTest(unittest.TestCase):
         return path.read_text(encoding="utf-8")
 
     def test_every_section_has_area_file_titled_with_its_id_and_letter(self):
-        for section in build_report.SECTIONS:
+        for section in CODE_AREAS:
             with self.subTest(section=section["id"]):
                 first_line = self.read_area(section["id"]).splitlines()[0]
                 self.assertEqual(first_line, f"# {section['title']} (`{section['id']}`, {section['letter']})")
 
     def test_area_file_headings_follow_layout_order_with_owns_scan_and_leads(self):
-        names = [section["id"] for section in build_report.SECTIONS] + ["concurrency"]
+        names = [section["id"] for section in CODE_AREAS] + ["concurrency"]
         for name in names:
             with self.subTest(area=name):
                 headings = re.findall(r"^## (.+)$", self.read_area(name), re.MULTILINE)
@@ -650,7 +677,8 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         embedded = re.search(r'id="review-data">(.*?)</script>', page_path.read_text(), re.DOTALL).group(1)
         self.assertEqual(json.loads(embedded)["coverage"],
-                         {"read": 2, "total": 3, "excluded": {"src/cli.py": "entry point stub, no logic"}})
+                         {"read": 2, "total": 3, "parts": "code 2 of 3",
+                          "excluded": {"src/cli.py": "entry point stub, no logic"}})
 
     def test_page_embeds_files_judged_per_area(self):
         data = make_valid_review()
@@ -677,8 +705,27 @@ class CommandTest(unittest.TestCase):
             {"area": "naming", "judged": 1, "total": 3},
         ])
 
+    def test_page_counts_files_judged_per_area_over_the_files_of_its_lenses(self):
+        write_state(self.folder, files=[*CODE_FILES, README_FILE], test_map=TEST_MAP)
+        data = add_test_map(make_valid_review())
+        data["groups"][0]["judged"] = {"correctness": ["src/app.py", "src/cli.py", "tests/test_app.py"]}
+        data["groups"].append({"name": "Docs", "files": ["README.md"], "judged": {"task": ["README.md"]}})
+        add_work_parts(data)
+        self.data_path.write_text(json.dumps(data))
+        page_path = self.folder / "report.html"
+
+        result = self.run_script(str(self.data_path), str(page_path))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        embedded = re.search(r'id="review-data">(.*?)</script>', page_path.read_text(), re.DOTALL).group(1)
+        coverage = {entry["area"]: entry for entry in json.loads(embedded)["areaCoverage"]}
+        self.assertEqual([coverage["task"], coverage["correctness"]], [
+            {"area": "task", "judged": 1, "total": 4},
+            {"area": "correctness", "judged": 3, "total": 3},
+        ])
+
     def test_page_is_full_document(self):
-        page = build_report.render_page(make_valid_review())
+        page = render_page(make_valid_review())
         self.assertTrue(page.startswith("<!DOCTYPE html>\n<html lang=\"en\">"), page[:80])
         head = page[:page.index("</head>")]
         self.assertIn('<meta charset="utf-8">', head)
@@ -688,14 +735,14 @@ class CommandTest(unittest.TestCase):
     def test_page_lists_open_findings_and_next_line(self):
         data = make_valid_review()
         data["sections"]["correctness"]["findings"][1]["status"] = "open"
-        page = build_report.render_page(data)
+        page = render_page(data)
         embedded = json.loads(re.search(r'id="review-data">(.*?)</script>', page, re.DOTALL).group(1))
         self.assertEqual(embedded["openFindings"]["correctness"], {
             "blocker": [{"id": "B2", "title": "Finding B2"}], "should-fix": [],
             "nit": [{"id": "B1", "title": "Finding B1"}],
         })
         self.assertEqual(embedded["openFindings"]["security"], {"blocker": [], "should-fix": [], "nit": []})
-        self.assertEqual(embedded["next"], "Fix: /hey-review-my-code-fix all or /hey-review-my-code-fix B2 B1 D1; "
+        self.assertEqual(embedded["next"], "Fix: /hey-review-my-work-fix all or /hey-review-my-work-fix B2 B1 D1; "
                                            "Questions: 1 open, listed above")
 
     def test_next_line_without_open_findings(self):
@@ -703,17 +750,17 @@ class CommandTest(unittest.TestCase):
         for content in data["sections"].values():
             for finding in content.get("findings", []):
                 finding["status"] = "fixed"
-        open_findings = build_report.get_open_findings(data)
-        self.assertEqual(build_report.get_next_line(open_findings, data["questions"]),
+        open_findings = build_report.get_open_findings(data, CODE_AREAS)
+        self.assertEqual(build_report.get_next_line(open_findings, data["questions"], []),
                          "Questions: 1 open, listed above")
-        self.assertEqual(build_report.get_next_line(open_findings, []), "Nothing open")
+        self.assertEqual(build_report.get_next_line(open_findings, [], []), "Nothing open")
 
     def test_german_labels_set_language_schema_and_next_line(self):
         data = {**make_valid_review(), **copy.deepcopy(GERMAN)}
         data["sections"]["correctness"]["findings"][1]["status"] = "open"
         data["verdict"] = "fix-first"
         self.assertEqual(build_report.validate(data), [])
-        page = build_report.render_page(data)
+        page = render_page(data)
         self.assertTrue(page.startswith('<!DOCTYPE html>\n<html lang="de">'), page[:80])
         schema = json.loads(re.search(r"const SCHEMA = (.*?);\n", page).group(1))
         self.assertEqual(schema["sections"][1]["title"], "Fehler und Versäumnisse")
@@ -722,14 +769,14 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(schema["page"]["commands"], "Ausgeführte Befehle")
         self.assertEqual(schema["page"]["problem"], "Problem")
         embedded = json.loads(re.search(r'id="review-data">(.*?)</script>', page, re.DOTALL).group(1))
-        self.assertEqual(embedded["next"], "Beheben: /hey-review-my-code-fix all oder /hey-review-my-code-fix B2 B1 D1; "
+        self.assertEqual(embedded["next"], "Beheben: /hey-review-my-work-fix all oder /hey-review-my-work-fix B2 B1 D1; "
                                            "Fragen: 1 offen, oben aufgeführt")
 
     def test_labels_option_prints_every_default(self):
         result = self.run_script("--labels")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), build_report.DEFAULT_LABELS)
-        self.assertEqual(set(build_report.DEFAULT_LABELS["sections"]), set(build_report.SECTION_BY_ID))
+        self.assertEqual(set(build_report.DEFAULT_LABELS["sections"]), set(review.AREA_BY_ID))
 
     def test_sorting_keeps_input_file_order(self):
         original = make_valid_review()
@@ -747,14 +794,15 @@ def read_sample(**changes):
     data = json.loads(SAMPLE.read_text(encoding="utf-8"))
     data.update(copy.deepcopy(changes))
     assert build_report.validate(data, SAMPLE.parent) == []
-    data["coverage"] = {"read": 3, "total": 4, "excluded": {"src/legacy.ts": "removed next release"}}
+    data["coverage"] = {"read": 3, "total": 4, "parts": "code 3 of 4",
+                        "excluded": {"src/legacy.ts": "removed next release"}}
     return data
 
 
 def render_dom(data):
     with tempfile.TemporaryDirectory(prefix="report render ") as folder:
         page = Path(folder) / "report.html"
-        page.write_text(build_report.render_page(data), encoding="utf-8")
+        page.write_text(render_page(data), encoding="utf-8")
         result = subprocess.run(
             [CHROME, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={folder}/profile",
              "--host-resolver-rules=MAP * ~NOTFOUND", "--dump-dom", page.as_uri()],
@@ -866,7 +914,7 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(self.dom.count(">Pre-existing<"), 1)
 
     def test_coverage_and_not_read_list_render(self):
-        self.assertIn("<span>read 3 of 4 source and test files</span>", self.dom)
+        self.assertIn("<span>read 3 of 4 files (code 3 of 4)</span>", self.dom)
         self.assertIn("<h4>Not read</h4><ul><li>src/legacy.ts: removed next release</li></ul>", self.dom)
 
     def test_files_judged_per_area_render_with_section_titles(self):
@@ -912,8 +960,8 @@ class RenderTest(unittest.TestCase):
         self.assertIn('<p class="skip">Skipped: The log label changes with the logging rework next sprint.</p>', card)
 
     def test_page_ends_with_next_line(self):
-        self.assertIn('<p class="next"><strong>Next: </strong>Fix: /hey-review-my-code-fix all or '
-                      '/hey-review-my-code-fix T1 D1; Questions: 1 open, listed above</p></main>', self.dom)
+        self.assertIn('<p class="next"><strong>Next: </strong>Fix: /hey-review-my-work-fix all or '
+                      '/hey-review-my-work-fix T1 D1; Questions: 1 open, listed above</p></main>', self.dom)
 
 
 @unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")
@@ -936,6 +984,530 @@ class EmergencyRenderTest(unittest.TestCase):
 
     def test_follow_up_findings_stay_in_their_section(self):
         self.assertIn('<article class="finding" data-severity="should-fix" id="D1">', self.dom)
+
+
+def read_page_parts(page):
+    """Returns (embedded data, schema) of a built page."""
+    embedded = json.loads(re.search(r'id="review-data">(.*?)</script>', page, re.DOTALL).group(1))
+    schema = json.loads(re.search(r"const SCHEMA = (.*?);\n", page).group(1))
+    return embedded, schema
+
+
+class SampleCommandTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="sample report test ")
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name) / "sample"
+        shutil.copytree(SAMPLE.parent, self.folder)
+
+    def build_sample(self):
+        page_path = self.folder.parent / "report.html"
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), str(self.folder / "review.json"), str(page_path)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result, page_path.read_text(encoding="utf-8")
+
+    def test_code_review_keeps_the_twelve_code_sections_with_their_titles(self):
+        _, page = self.build_sample()
+        _, schema = read_page_parts(page)
+        self.assertEqual([section["title"] for section in schema["sections"]], [
+            "Task fit", "Correctness", "Security", "Performance and resources", "Compatibility", "User experience",
+            "Design and architecture", "Reuse and simplicity", "Conventions and docs", "Tests", "Comments", "Naming",
+        ])
+        self.assertEqual((schema["page"]["eyebrow"], schema["verdicts"]["fix-first"]),
+                         ("Code review", "Fix before merge"))
+
+    def test_code_review_prints_chat_numbers_as_the_page_numbers_sections(self):
+        result, _ = self.build_sample()
+        self.assertEqual(result.stdout.splitlines()[1:], [
+            "chat numbers:",
+            "1. Task fit",
+            "  1.1 T1 Should fix: Mobile clients get no refresh",
+            "2. Correctness",
+            "  2.1 B1 Blocker: Session returns the cached token after refresh",
+            "  2.2 B2 Minor: Log line names the wrong function",
+            "7. Design and architecture",
+            "  7.1 D1 Should fix: Cache knows about token expiry rules",
+        ])
+
+    def test_criteria_label_is_test_standards_on_tests_only(self):
+        _, page = self.build_sample()
+        _, schema = read_page_parts(page)
+        labels = {section["id"]: section["criteriaLabel"] for section in schema["sections"] if section["criteriaLabel"]}
+        self.assertEqual(labels, {"tests": "Test standards"})
+
+
+MIXED_FILES = [*CODE_FILES, README_FILE]
+REGISTRY_ORDER = ["task", "research", "correctness", "robustness", "evidence", "security", "performance",
+                  "compatibility", "fit", "ux", "design", "simplicity", "conventions", "clarity", "tests", "comments",
+                  "naming"]
+
+
+def make_mixed_review():
+    """A valid review of the code files and README.md, for a work folder written with MIXED_FILES and TEST_MAP."""
+    data = add_test_map(make_valid_review())
+    data["groups"].append({"name": "Docs", "files": ["README.md"]})
+    return add_work_parts(data)
+
+
+class MixedReviewTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="mixed report test ")
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        write_state(self.folder, files=MIXED_FILES, test_map=TEST_MAP)
+
+    def build_schema(self, data):
+        state = build_report.read_state(self.folder)
+        page, _ = build_report.build_page(build_report.add_review_facts(data, state), state)
+        return read_page_parts(page)
+
+    def test_mixed_review_is_valid(self):
+        self.assertEqual(build_report.validate(make_mixed_review(), self.folder), [])
+
+    def test_mixed_review_numbers_code_and_work_sections_in_registry_order(self):
+        embedded, schema = self.build_schema(make_mixed_review())
+        self.assertEqual([section["id"] for section in schema["sections"]], REGISTRY_ORDER)
+        self.assertEqual((schema["page"]["eyebrow"], schema["verdicts"]["ship"]),
+                         ("Code and work review", "Ready to merge"))
+        self.assertEqual(embedded["coverage"]["parts"], "code 3 of 3, other work 1 of 1")
+
+    def test_work_area_left_out_of_a_mixed_review_is_refused(self):
+        data = make_mixed_review()
+        data["areas"].remove("fit")
+        del data["sections"]["fit"]
+        problems = build_report.validate(data, self.folder)
+        self.assertIn("areas: missing fit; each judges every group", problems)
+        self.assertIn("sections.fit: missing", problems)
+
+    def test_task_finding_on_a_work_file_takes_a_quote_with_its_criterion(self):
+        data = make_mixed_review()
+        data["sections"]["task"]["findings"] = [make_finding(
+            "T1", "nit", location="README.md:3", proof={"method": "quote", "command": "README.md:3",
+                                                          "output": "Refresh is manual."},
+            criterion={"name": "Goal: automatic refresh", "source": "task text"})]
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_code_area_refuses_a_work_proof(self):
+        data = make_mixed_review()
+        data["sections"]["correctness"]["findings"][0]["proof"] = {
+            "method": "quote", "command": "src/app.py:3", "output": "return cached"}
+        problems = build_report.validate(data, self.folder)
+        self.assertIn("sections.correctness.findings[0].proof.method: must be one of test, script, run, build, code, "
+                      "mutation, exploit", problems)
+
+    def test_work_area_finding_needs_its_criterion(self):
+        data = make_mixed_review()
+        data["sections"]["clarity"]["findings"] = [make_finding(
+            "L1", "nit", location="README.md intro", proof={"method": "quote", "command": "README.md:1",
+                                                              "output": "Sessions are handled."})]
+        problems = build_report.validate(data, self.folder)
+        self.assertEqual(problems, ["sections.clarity.findings[0].criterion: must be an object of name and source, "
+                                    "the opened source of the criterion"])
+
+
+class LensContractTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="lens report test ")
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+
+    def test_code_review_refuses_fields_and_judgement(self):
+        write_state(self.folder, test_map=TEST_MAP)
+        data = add_test_map(make_valid_review())
+        data["fields"] = []
+        data["judgement"] = [{"title": "Tone", "location": "src/app.py:1",
+                              "criterion": {"name": "Plain words", "source": "README.md § Style"}}]
+        problems = build_report.validate(data, self.folder)
+        self.assertEqual(problems, [
+            "judgement: only for a review of other work; no file of the review is other work",
+            "fields: only for a review of other work; no file of the review is other work",
+        ])
+
+    def test_work_review_refuses_a_profile(self):
+        write_work_state(self.folder, mode="diff")
+        data = make_valid_work_review()
+        data["excluded"] = {"tools/spawn.py": "build script, unchanged behaviour"}
+        data["profile"] = {"kinds": ["fix"], "emergency": False, "stage": "released", "field": "brownfield"}
+        problems = build_report.validate(data, self.folder)
+        self.assertEqual(problems, ["profile: only for a review of code; no file of the review is code"])
+
+    def test_area_of_a_lens_the_review_does_not_read_is_unknown(self):
+        write_state(self.folder, test_map=TEST_MAP)
+        data = add_test_map(make_valid_review())
+        data["areas"].append("research")
+        problems = build_report.validate(data, self.folder)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("areas: unknown area 'research'; known: task, correctness,"), problems)
+
+    def test_work_review_shows_a_cross_area_the_triage_names(self):
+        data = make_valid_work_review()
+        data["areas"].append("ux")
+        data["sections"]["ux"] = {"checked": ["Shown texts of the level."], "findings": []}
+        self.assertEqual(build_report.validate(data), [])
+        sections = build_report.get_sections(data, ["work"], [])
+        self.assertEqual([section["id"] for section in sections],
+                         ["task", "research", "robustness", "evidence", "fit", "ux", "simplicity", "clarity", FIELD_ID])
+
+
+FIELD = "Level design"
+FIELD_ID = "field-level-design"
+LEVEL_FILE = "data/level 1.json"
+DESIGN_FILE = "docs/design.md"
+
+
+def make_work_finding(finding_id, severity="should-fix", **changes):
+    finding = {
+        "id": finding_id,
+        "severity": severity,
+        "title": f"Finding {finding_id}",
+        "location": f"{LEVEL_FILE}:3",
+        "problem": "The wave has 46 units against a cap of 40.",
+        "impact": "The first level stalls on low-end devices.",
+        "proof": {"method": "calculation", "command": f"{LEVEL_FILE}:3 units", "output": "46 - 40 = 6 over the cap"},
+        "criterion": {"name": "Unit cap per wave", "source": "docs/budget.md § Waves"},
+        "solutions": [{"title": "Lower the wave to 40", "reason": "It meets the cap with the fewest changes.",
+                       "verified": "Applied in the copy; the sum is 40."}],
+    }
+    finding.update(changes)
+    return finding
+
+
+def make_valid_work_review():
+    sections = {area["id"]: {"checked": [f"{area['title']} checked."], "findings": []}
+                for area in review.list_lens_areas("work")}
+    sections["research"] = {"applies": False, "reason": "The work is level data, not research."}
+    sections[FIELD_ID] = {"checked": ["Wave sizes against the budget."], "findings": [],
+                          "criteria": [{"name": "Unit cap per wave", "result": "one wave over the cap"}]}
+    sections["robustness"]["findings"] = [make_work_finding("R1", "nit"),
+                                          make_work_finding("R2", "blocker", status="fixed")]
+    sections[FIELD_ID]["findings"] = [make_work_finding("LD1", "should-fix", origin="pre-existing")]
+    files = [DESIGN_FILE, LEVEL_FILE]
+    areas = ["task", "robustness", "evidence", "fit", "clarity", "simplicity", FIELD_ID]
+    return {
+        "title": "Level 1 review </script><!--",
+        "summary": "One fixed blocker.",
+        "range": "main...feature",
+        "task": "Make level 1 harder.",
+        "verdict": "ship",
+        "fields": [FIELD],
+        "areas": areas,
+        "groups": [{"name": "Level 1", "files": files, "judged": {area: files for area in areas}}],
+        "sections": sections,
+        "judgement": [{"title": "Wave pacing feels slow", "location": f"{LEVEL_FILE}:5",
+                       "criterion": {"name": "Pacing", "source": "docs/design.md § Flow"}}],
+        "questions": ["Keep the old boss wave?"],
+        "verification": [{"command": "python3 sum_units.py", "result": "46"}],
+    }
+
+
+def write_work_state(folder, **changes):
+    files = [
+        {"path": DESIGN_FILE, "class": "prose", "lens": "work"},
+        {"path": LEVEL_FILE, "class": "data", "lens": "work"},
+        {"path": "tools/spawn.py", "class": "source", "lens": "code"},
+    ]
+    (folder / "state.json").write_text(json.dumps({"files": files, **changes}))
+
+
+def set_path(data, path, value):
+    """Sets a dotted path in nested dicts and lists; a missing key is created."""
+    *parents, last = path.split(".")
+    target = data
+    for key in parents:
+        target = target[int(key)] if isinstance(target, list) else target[key]
+    if isinstance(target, list):
+        target[int(last)] = value
+    else:
+        target[last] = value
+
+
+def remove_path(data, path):
+    *parents, last = path.split(".")
+    target = data
+    for key in parents:
+        target = target[int(key)] if isinstance(target, list) else target[key]
+    del target[last]
+
+
+ROBUSTNESS_FINDING = "sections.robustness.findings.0"
+# (case, dotted path, new value or None to remove it, expected problem)
+WORK_INVALID_CASES = [
+    ("task missing", "task", None, "task: missing text"),
+    ("verdict unknown", "verdict", "merge", "verdict: must be one of ship, fix-first, rework"),
+    ("summary of three sentences", "summary", "One. Two. Three.", "summary: 3 sentences, at most 2"),
+    ("no commands", "verification", [], "verification: list the commands run"),
+    ("fields not a list", "fields", "Level design", "fields: must be a list of field names"),
+    ("field section missing", f"sections.{FIELD_ID}", None, f"sections.{FIELD_ID}: missing"),
+    ("general section missing", "sections.clarity", None, "sections.clarity: missing"),
+    ("unknown section", "sections.economy", {"checked": ["x"]}, "sections.economy: unknown section"),
+    ("required area left out", "sections.fit.applies", False,
+     "sections.fit.applies: only research and field areas may be left out"),
+    ("area missing from areas", "areas", ["task"],
+     "areas: missing robustness, evidence, fit, simplicity, clarity; each judges every group"),
+    ("field area applies outside areas", "areas.6", "task",
+     f"sections.{FIELD_ID}: not in areas, so it must say applies false"),
+    ("code area in a work review", "areas.0", "tests", "areas: unknown area 'tests'"),
+    ("optional area applies outside areas", "sections.research", {"checked": ["Sources."]},
+     "sections.research: not in areas, so it must say applies false"),
+    ("optional area left out inside areas", "areas.6", "research",
+     "sections.research: says applies false but is in areas"),
+    ("criteria on a general section", "sections.clarity.criteria", [{"name": "x", "result": "y"}],
+     "sections.clarity.criteria: only the tests and field sections list criteria"),
+    ("field criterion without result", f"sections.{FIELD_ID}.criteria.0.result", "",
+     f"sections.{FIELD_ID}.criteria[0].result: missing text"),
+    ("applied field without its criteria", f"sections.{FIELD_ID}.criteria", None,
+     f"sections.{FIELD_ID}.criteria: list each criterion of the field's saved file with its result"),
+    ("nothing checked", "sections.evidence.checked", [], "sections.evidence.checked: list what was checked"),
+    ("finding letter of another area", f"{ROBUSTNESS_FINDING}.id", "C1",
+     "sections.robustness.findings[0].id: 'C1' must be R and a number in robustness"),
+    ("duplicate finding id", f"{ROBUSTNESS_FINDING}.id", "R2", "sections.robustness.findings[1].id: duplicate id R2"),
+    ("field finding with general letter", f"sections.{FIELD_ID}.findings.0.id", "L1",
+     f"'L1' must be LD and a number in {FIELD_ID}"),
+    ("proof kind of code review", f"{ROBUSTNESS_FINDING}.proof.method", "mutation",
+     "sections.robustness.findings[0].proof.method: must be one of run, calculation, quote"),
+    ("only the criterion as proof", f"{ROBUSTNESS_FINDING}.proof", None,
+     "a finding with only its criterion goes to the judgement list"),
+    ("proof without output", f"{ROBUSTNESS_FINDING}.proof.output", " ",
+     "sections.robustness.findings[0].proof.output: missing text"),
+    ("criterion without source", f"{ROBUSTNESS_FINDING}.criterion.source", "",
+     "sections.robustness.findings[0].criterion.source: missing text"),
+    ("criterion missing", f"{ROBUSTNESS_FINDING}.criterion", None,
+     "sections.robustness.findings[0].criterion: must be an object of name and source"),
+    ("location missing", f"{ROBUSTNESS_FINDING}.location", "", "sections.robustness.findings[0].location: missing text"),
+    ("no solution", f"{ROBUSTNESS_FINDING}.solutions", [], "sections.robustness.findings[0].solutions: at least one"),
+    ("patch outside fixes", f"{ROBUSTNESS_FINDING}.solutions.0.patch", "R1.patch",
+     "give a path inside fixes/, relative to the review data"),
+    ("skipped without reason", f"{ROBUSTNESS_FINDING}.status", "skipped",
+     "sections.robustness.findings[0].skip: give kind and reason for a skipped finding"),
+    ("ship with open blocker", f"{ROBUSTNESS_FINDING}.severity", "blocker",
+     "verdict: ship with open blocker or should-fix findings R1"),
+    ("judgement without source", "judgement.0.criterion.source", "", "judgement[0].criterion.source: missing text"),
+    ("judgement not a list", "judgement", "pacing", "judgement: must be a list of title, location and criterion"),
+    ("judged area unknown", "groups.0.judged.tests", [LEVEL_FILE], "groups[0].judged.tests: unknown area"),
+    ("judged file outside the group", "groups.0.judged.task", ["docs/other.md"],
+     "groups[0].judged.task: paths not in the group (1):\n  docs/other.md"),
+    ("unknown label key", "labels", {"page": {"eyebrow": "x"}}, "labels.page.eyebrow: unknown key"),
+    ("label placeholder dropped", "labels", {"page": {"criterion": "Kriterium"}},
+     "labels.page.criterion: placeholders must be {name}, {source}"),
+]
+
+
+class WorkValidateTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+
+    def test_valid_review_has_no_problems(self):
+        self.assertEqual(build_report.validate(make_valid_work_review(), self.folder), [])
+
+    def test_each_rule_rejects_its_invalid_sample(self):
+        for name, path, value, expected in WORK_INVALID_CASES:
+            with self.subTest(name):
+                data = make_valid_work_review()
+                if value is None:
+                    remove_path(data, path)
+                else:
+                    set_path(data, path, value)
+                problems = build_report.validate(data, self.folder)
+                self.assertTrue(any(expected in problem for problem in problems), problems)
+
+    def test_research_area_in_areas_applies(self):
+        data = make_valid_work_review()
+        data["areas"].append("research")
+        data["sections"]["research"] = {"checked": ["Sources of the budget."]}
+        for group in data["groups"]:
+            group["judged"]["research"] = group["files"]
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_work_without_field_has_general_sections_only(self):
+        data = make_valid_work_review()
+        data["fields"] = []
+        data["areas"].remove(FIELD_ID)
+        del data["sections"][FIELD_ID]
+        del data["groups"][0]["judged"][FIELD_ID]
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_field_with_dropped_criteria_is_named_but_left_out(self):
+        data = make_valid_work_review()
+        data["areas"].remove(FIELD_ID)
+        del data["groups"][0]["judged"][FIELD_ID]
+        data["sections"][FIELD_ID] = {"applies": False, "reason": "Criteria for level design not approved."}
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_field_letters_set_in_section_replace_derived_ones(self):
+        data = make_valid_work_review()
+        data["sections"][FIELD_ID]["letter"] = "LV"
+        data["sections"][FIELD_ID]["findings"][0]["id"] = "LV1"
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_fields_with_same_letters_need_a_set_letter(self):
+        data = make_valid_work_review()
+        data["fields"].append("Lighting data")
+        problems = build_report.validate(data, self.folder)
+        self.assertIn("fields: 'Lighting data': letters LD are taken; set sections.field-lighting-data.letter",
+                      problems)
+
+    def test_field_without_latin_letters_needs_a_set_letter(self):
+        data = make_valid_work_review()
+        data["fields"].append("Экономика")
+        problems = build_report.validate(data, self.folder)
+        self.assertIn("fields: 'Экономика': no two or three letters A-Z for its finding ids; "
+                      "set sections.field-экономика.letter", problems)
+
+    def test_pre_existing_finding_is_refused_in_whole_review(self):
+        write_work_state(self.folder, mode="whole")
+        data = make_valid_work_review()
+        data["excluded"] = {"tools/spawn.py": "build script, unchanged behaviour"}
+        problems = build_report.validate(data, self.folder)
+        self.assertEqual(problems, [f"sections.{FIELD_ID}.findings[0].origin: a whole review has no pre-existing findings"])
+
+    def test_work_folder_state_requires_every_prose_and_data_file_grouped(self):
+        write_work_state(self.folder, mode="diff")
+        data = make_valid_work_review()
+        data["groups"][0]["files"] = [LEVEL_FILE]
+        data["groups"][0]["judged"] = {area: [LEVEL_FILE] for area in data["areas"]}
+        data["excluded"] = {"tools/spawn.py": "build script, unchanged behaviour"}
+        problems = build_report.validate(data, self.folder)
+        self.assertEqual(problems, [f"triage: other work files in no group and not excluded (1):\n  {DESIGN_FILE}"])
+
+
+class FieldAreaTest(unittest.TestCase):
+
+    def test_field_area_id_is_lower_case_with_hyphens(self):
+        cases = [("Level design", "field-level-design"), ("UI / UX texts", "field-ui-ux-texts"),
+                 ("economy", "field-economy")]
+        for field, expected in cases:
+            with self.subTest(field):
+                self.assertEqual(review.get_field_area_id(field), expected)
+
+    def test_field_letters_are_initials_or_first_two_letters(self):
+        cases = [("Level design", "LD"), ("UI / UX texts", "UUT"), ("economy", "EC"), ("one two three four", "OTT"),
+                 ("Экономика", "")]
+        for field, expected in cases:
+            with self.subTest(field):
+                self.assertEqual(review.get_field_letters(field), expected)
+
+
+class WorkCommandTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="work report test ")
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.data_path = self.folder / "review.json"
+        self.page_path = self.folder / "report.html"
+
+    def run_script(self, *args):
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), *args], capture_output=True, text=True)
+
+    def build_page(self, data):
+        self.data_path.write_text(json.dumps(data))
+        result = self.run_script(str(self.data_path), str(self.page_path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = self.page_path.read_text()
+        embedded, schema = read_page_parts(page)
+        return result, page, embedded, schema
+
+    def test_invalid_data_exits_with_problems(self):
+        data = make_valid_work_review()
+        data.pop("task")
+        self.data_path.write_text(json.dumps(data))
+        result = self.run_script("--check", str(self.data_path))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("task: missing text", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_damaged_state_is_rejected_without_traceback(self):
+        self.data_path.write_text(json.dumps(make_valid_work_review()))
+        (self.folder / "state.json").write_text('{"files": [')
+        result = self.run_script("--check", str(self.data_path))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"state.json in {self.folder} is damaged", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_page_schema_holds_general_areas_then_fields(self):
+        _, page, _, schema = self.build_page(make_valid_work_review())
+        self.assertNotIn("{{", page)
+        self.assertEqual(page.count("</script>"), 2)
+        self.assertEqual([(section["id"], section["letter"]) for section in schema["sections"]], [
+            ("task", "T"), ("research", "A"), ("robustness", "R"), ("evidence", "E"), ("fit", "F"),
+            ("simplicity", "S"), ("clarity", "L"), (FIELD_ID, "LD"),
+        ])
+        self.assertEqual((schema["sections"][-1]["title"], schema["sections"][-1]["criteriaLabel"]),
+                         (FIELD, "Field criteria"))
+        self.assertEqual((schema["page"]["eyebrow"], schema["verdicts"]["ship"]), ("Work review", "Ready to use"))
+
+    def test_page_sorts_findings_and_shows_criterion_after_impact(self):
+        _, _, embedded, _ = self.build_page(make_valid_work_review())
+        findings = embedded["sections"]["robustness"]["findings"]
+        self.assertEqual([finding["id"] for finding in findings], ["R2", "R1"])
+        self.assertEqual(findings[1]["impact"], "The first level stalls on low-end devices. "
+                                                "Criterion: Unit cap per wave (source: docs/budget.md § Waves)")
+
+    def test_page_lists_judgement_apart_from_questions_and_counts_each_in_next_line(self):
+        _, _, embedded, _ = self.build_page(make_valid_work_review())
+        self.assertEqual((embedded["judgement"], embedded["questions"]), (
+            [f"{LEVEL_FILE}:5: Wave pacing feels slow. Criterion: Pacing (source: docs/design.md § Flow)"],
+            ["Keep the old boss wave?"],
+        ))
+        self.assertEqual(embedded["next"], "Fix: /hey-review-my-work-fix all or /hey-review-my-work-fix R1 LD1; "
+                                           "Questions: 1 open, listed above; Judgement: 1 open, listed above")
+
+    def test_page_embeds_coverage_and_files_judged_from_work_folder(self):
+        write_work_state(self.folder, mode="diff")
+        data = make_valid_work_review()
+        data["excluded"] = {"tools/spawn.py": "build script, unchanged behaviour"}
+        _, _, embedded, _ = self.build_page(data)
+        self.assertEqual(embedded["coverage"], {"read": 2, "total": 3, "parts": "code 0 of 1, other work 2 of 2",
+                                                "excluded": {"tools/spawn.py": "build script, unchanged behaviour"}})
+        self.assertEqual(embedded["areaCoverage"],
+                         [{"area": area, "judged": 2, "total": 2} for area in data["areas"]])
+
+    def test_output_numbers_findings_as_the_page_does(self):
+        result, _, _, _ = self.build_page(make_valid_work_review())
+        self.assertEqual(result.stdout.splitlines()[1:], [
+            "chat numbers:",
+            "3. Robustness",
+            "  3.1 R2 Blocker: Finding R2",
+            "  3.2 R1 Minor: Finding R1",
+            "8. Level design",
+            "  8.1 LD1 Should fix: Finding LD1",
+        ])
+
+    def test_labels_override_section_titles_and_page_texts(self):
+        data = make_valid_work_review()
+        data["language"] = "de"
+        data["labels"] = {"sections": {"clarity": "Klarheit"},
+                          "page": {"criterion": "Kriterium: {name} (Quelle: {source})"}}
+        _, page, embedded, schema = self.build_page(data)
+        self.assertIn('<html lang="de"', page)
+        self.assertEqual(schema["sections"][6]["title"], "Klarheit")
+        self.assertTrue(embedded["sections"]["robustness"]["findings"][0]["impact"].endswith(
+            "Kriterium: Unit cap per wave (Quelle: docs/budget.md § Waves)"))
+
+
+@unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")
+class WorkRenderTest(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dom = render_dom(make_valid_work_review())
+
+    def test_judgement_renders_in_its_own_block_after_the_questions(self):
+        questions = self.dom.index('<section class="review" id="questions">')
+        judgement = self.dom.index('<section class="review" id="judgement">')
+        self.assertLess(questions, judgement)
+        self.assertIn("<h2>Needs your judgement</h2></div><ul><li>data/level 1.json:5: Wave pacing feels slow.",
+                      self.dom[judgement:])
+
+    def test_field_criteria_render_under_their_label(self):
+        self.assertIn("<h4>Field criteria</h4><ul><li>Unit cap per wave: one wave over the cap</li></ul>", self.dom)
 
 
 if __name__ == "__main__":

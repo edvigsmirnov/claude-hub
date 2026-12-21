@@ -4,7 +4,8 @@
 Usage: build_report.py <review.json> <output.html>
        build_report.py --check <review.json>
        build_report.py --labels
-Exits 1 with a list of problems when the data breaks the report contract.
+Exits 1 with a list of problems when the data breaks the report contract. After writing the page it prints the
+number of each finding in the chat summary, as the page shows it.
 """
 import argparse
 import html
@@ -14,21 +15,30 @@ import sys
 from pathlib import Path
 
 from review import (
-    SECOND_PASS, SECTION_BY_ID, SECTIONS, ReviewError, get_area_coverage, get_coverage, has_legacy_ids,
-    list_group_files, list_problem_paths, load_state,
+    AREAS, FIELD_AREA_PREFIX, LENS_NAMES, SECOND_PASS, ReviewError, get_area_coverage, get_coverage,
+    get_field_area_id, get_field_letters, has_legacy_ids, list_group_files, list_problem_paths, list_read_lenses,
+    load_state,
 )
 
 SEVERITIES = {"blocker": "Blocker", "should-fix": "Should fix", "nit": "Minor"}
 VERDICTS = {"ship": "Ready to merge", "fix-first": "Fix before merge", "rework": "Needs rework"}
+# The verdict wording of a review that reads no code: nothing is merged.
+VERDICTS_WITHOUT_CODE = {"ship": "Ready to use", "fix-first": "Fix before use", "rework": "Needs rework"}
 PROOF_METHODS = {
     "test": "existing test",
     "script": "throwaway script",
-    "run": "program run",
+    "run": "command run",
     "build": "build or lint",
     "code": "code reference",
     "mutation": "mutation run",
     "exploit": "exploit run",
+    "calculation": "calculation from the work",
+    "quote": "quote or capture",
 }
+# The proofs of an area that judges code files, and of one that judges other work: a command run on the work, a
+# calculation from the work's numbers, a quote or capture of the work with its position.
+CODE_PROOF_METHODS = ("test", "script", "run", "build", "code", "mutation", "exploit")
+WORK_PROOF_METHODS = ("run", "calculation", "quote")
 PROOF_EXCEPTIONS = {
     "missing-requirement": "missing requirement",
     "shown-text": "shown text",
@@ -60,9 +70,15 @@ PROFILE_TEXTS = {
     "mr": "merge request review",
     "whole": "whole-project review",
 }
+# The page reads one "eyebrow"; the builder sets it from the eyebrow text of the lenses the review reads.
 PAGE_TEXTS = {
-    "eyebrow": "Code review",
-    "coverage": "read {read} of {total} source and test files",
+    "eyebrowCode": "Code review",
+    "eyebrowWork": "Work review",
+    "eyebrowMixed": "Code and work review",
+    "coverage": "read {read} of {total} files ({parts})",
+    "coverageLens": "{lens} {read} of {total}",
+    "lensCode": "code",
+    "lensWork": "other work",
     "task": "Task",
     "notRead": "Not read",
     "judged": "Files judged per area",
@@ -74,6 +90,7 @@ PAGE_TEXTS = {
     "also": "Also: {location}",
     "problem": "Problem",
     "impact": "Why it matters",
+    "criterion": "Criterion: {name} (source: {source})",
     "evidence": "Evidence",
     "proof": "Proof · {method}",
     "fix": "Fix",
@@ -95,11 +112,15 @@ PAGE_TEXTS = {
     "untested": "untested",
     "noTestKind": "no tests of this kind",
     "criteria": "Test standards",
+    "fieldCriteria": "Field criteria",
     "questions": "Needs your decision",
+    "judgement": "Needs your judgement",
+    "judgementItem": "{location}: {title}. Criterion: {name} (source: {source})",
     "commands": "Commands run",
     "next": "Next:",
     "nextFix": "Fix: {command} all or {command} {ids}",
     "nextQuestions": "Questions: {count} open, listed above",
+    "nextJudgement": "Judgement: {count} open, listed above",
     "nothingOpen": "Nothing open",
     "profile": "Review profile",
     "followUp": "Follow-up review",
@@ -112,9 +133,10 @@ PAGE_TEXTS = {
 }
 DEFAULT_LABELS = {
     "page": PAGE_TEXTS,
-    "sections": {section["id"]: section["title"] for section in SECTIONS},
+    "sections": {area["id"]: area["title"] for area in AREAS},
     "severities": SEVERITIES,
     "verdicts": VERDICTS,
+    "verdictsWithoutCode": VERDICTS_WITHOUT_CODE,
     "proofLabels": PROOF_METHODS,
     "proofExceptions": PROOF_EXCEPTIONS,
     "origins": ORIGINS,
@@ -127,18 +149,20 @@ LOCATION = re.compile(r"^.+:[0-9]+(-[0-9]+)?$")
 NOT_RUN = re.compile(r"^not run", re.IGNORECASE)
 NOT_RUN_WITH_REASON = re.compile(r"^Not run:\s*\S")
 SENTENCE_END = re.compile(r"[.?!;](?:\s+|$)")
+FIELD_LETTERS = re.compile(r"^[A-Z]{2,3}$")
 TITLE_MAX_WORDS = 12
 SENTENCE_MAX_WORDS = 25
 SUMMARY_MAX_SENTENCES = 2
 MUTATION_RESULTS = ("caught", "survived")
 TEST_MAP_STATUSES = ("tested", "untested", "no-test-kind")
 SEVERITY_ORDER = list(SEVERITIES)
-OPTIONAL_IDS = ", ".join(section["id"] for section in SECTIONS if section["optional"])
 # Correctness records depth only when its concurrency model applies, so it may but need not.
 DEPTH_OPTIONAL_IDS = {"correctness"}
-DEPTH_IDS = [section["id"] for section in SECTIONS if section["depth"] or section["id"] in DEPTH_OPTIONAL_IDS]
+DEPTH_IDS = [area["id"] for area in AREAS if area["depth"] or area["id"] in DEPTH_OPTIONAL_IDS]
 LEGACY_HINT = "recorded with old area ids; run `review.py status` to upgrade"
-FIX_COMMAND = "/hey-review-my-code-fix"
+FIX_COMMAND = "/hey-review-my-work-fix"
+EYEBROW_KEYS = {("code",): "eyebrowCode", ("work",): "eyebrowWork", ("code", "work"): "eyebrowMixed"}
+LENS_LABEL_KEYS = {"code": "lensCode", "work": "lensWork"}
 
 
 def has_text(value):
@@ -184,6 +208,93 @@ def is_inside_fixes(patch):
     return not Path(patch).is_absolute() and len(parts) > 1 and parts[0] == "fixes" and ".." not in parts
 
 
+def is_field_section(section):
+    return section["id"].startswith(FIELD_AREA_PREFIX)
+
+
+def list_review_lenses(data, state):
+    """Returns the lenses the review reads, in LENS_NAMES order. With a work folder: the lenses of the grouped files
+    after the triage's lens moves, or of every file with a lens while no group is recorded; an excluded file adds
+    no lens. Without a work folder, from the data: other work when it names fields, code when it records a profile
+    or names no fields."""
+    if "files" in state:
+        present = list_read_lenses(state["files"], data)
+    else:
+        present = set()
+        if "fields" in data:
+            present.add("work")
+        if "profile" in data or "fields" not in data:
+            present.add("code")
+    return [lens for lens in LENS_NAMES if lens in present]
+
+
+def list_triage_area_ids(data):
+    """Returns the area ids the triage named in areas and areasSkipped."""
+    areas = data.get("areas") if isinstance(data.get("areas"), list) else []
+    skipped = data.get("areasSkipped") if isinstance(data.get("areasSkipped"), dict) else {}
+    return {area for area in areas if isinstance(area, str)} | set(skipped)
+
+
+def make_field_section(field, area_id, letters):
+    # A field whose criteria the user dropped is named but not reviewed, so its section may say applies false.
+    return {"id": area_id, "letter": letters, "title": field, "lenses": ["work"], "cross": False, "group": None,
+            "optional": True, "depth": False, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"}
+
+
+def get_sections(data, lenses, problems):
+    """Returns the shown sections in report order, each a registry area or a field area: every area of a lens the
+    review reads, every cross area the triage names in areas or areasSkipped, then one area per field when the
+    review reads other work. Adds a problem for a field list that is missing or not text, for fields in a review
+    without other work, and for a field without usable letters or with an id or letters another area has."""
+    named = list_triage_area_ids(data)
+    sections = [dict(area) for area in AREAS
+                if set(area["lenses"]) & set(lenses) or (area["cross"] and area["id"] in named)]
+    fields = data.get("fields")
+    if "work" not in lenses:
+        if fields is not None:
+            problems.append("fields: only for a review of other work; no file of the review is other work")
+        return sections
+    if not isinstance(fields, list) or not all(has_text(field) for field in fields):
+        problems.append("fields: must be a list of field names, empty when the work belongs to no field")
+        return sections
+    contents = data.get("sections") if isinstance(data.get("sections"), dict) else {}
+    taken_ids = {area["id"] for area in AREAS}
+    taken_letters = {area["letter"] for area in AREAS}
+    for field in fields:
+        area_id = get_field_area_id(field)
+        content = contents.get(area_id) if isinstance(contents.get(area_id), dict) else {}
+        letters = content.get("letter", get_field_letters(field))
+        where = f"fields: '{field}'"
+        if area_id == FIELD_AREA_PREFIX or area_id in taken_ids:
+            problems.append(f"{where}: area id {area_id} is empty or taken; rename the field")
+            continue
+        if not isinstance(letters, str) or not FIELD_LETTERS.match(letters):
+            problems.append(f"{where}: no two or three letters A-Z for its finding ids; set sections.{area_id}.letter")
+        elif letters in taken_letters:
+            problems.append(f"{where}: letters {letters} are taken; set sections.{area_id}.letter")
+        taken_ids.add(area_id)
+        taken_letters.add(letters)
+        sections.append(make_field_section(field, area_id, letters))
+    return sections
+
+
+def describe_optional_areas(sections, lenses):
+    """Returns the areas of the review that may be left out: "security, tests", or "research and field areas"."""
+    text = ", ".join(section["id"] for section in sections if section["optional"] and not is_field_section(section))
+    if "work" not in lenses:
+        return text
+    return f"{text} and field areas" if text else "field areas"
+
+
+def list_proof_methods(section):
+    """Returns the proof methods of a section: code proofs for an area that judges code, work proofs for one that
+    judges other work, both for an area that judges both."""
+    methods = list(CODE_PROOF_METHODS) if "code" in section["lenses"] else []
+    if "work" in section["lenses"]:
+        methods += [method for method in WORK_PROOF_METHODS if method not in methods]
+    return methods
+
+
 def check_solution(problems, solution, where, base_folder):
     if not isinstance(solution, dict):
         problems.append(f"{where}: must be an object")
@@ -207,15 +318,19 @@ def check_solution(problems, solution, where, base_folder):
 
 
 def check_proof(problems, proof, where, section):
-    """Checks a finding's proof: groups A and B take a code reference only with their own exception."""
+    """Checks a finding's proof against its section's methods: code groups A and B take a code reference only with
+    their own exception."""
     if not isinstance(proof, dict):
-        problems.append(f"{where}: must be an object with method, command and output")
+        judgement_hint = "; a finding with only its criterion goes to the judgement list"
+        problems.append(f"{where}: must be an object with method, command and output"
+                        + (judgement_hint if "work" in section["lenses"] else ""))
         return
     method = proof.get("method")
     exception = proof.get("exception")
     exceptions = section["codeExceptions"]
-    if method not in PROOF_METHODS:
-        problems.append(f"{where}.method: must be one of {', '.join(PROOF_METHODS)}")
+    methods = list_proof_methods(section)
+    if method not in methods:
+        problems.append(f"{where}.method: must be one of {', '.join(methods)}")
     elif method == "code" and section["group"] in ("A", "B") and exception is None:
         allowed = f", except with proof.exception {', '.join(exceptions)}" if exceptions else ""
         problems.append(f"{where}.method: a {section['id']} finding needs a run proof, not code{allowed}")
@@ -230,6 +345,15 @@ def check_proof(problems, proof, where, section):
             problems.append(f"{where}.exception: {section['id']} takes only {', '.join(exceptions)}")
     require_text(problems, proof.get("command"), f"{where}.command")
     require_text(problems, proof.get("output"), f"{where}.output")
+
+
+def check_criterion(problems, criterion, where):
+    """A finding and a judgement item name the criterion they apply and the source opened for it."""
+    if not isinstance(criterion, dict):
+        problems.append(f"{where}: must be an object of name and source, the opened source of the criterion")
+        return
+    require_text(problems, criterion.get("name"), f"{where}.name")
+    require_text(problems, criterion.get("source"), f"{where}.source")
 
 
 def check_severity_cap(problems, finding, where, section):
@@ -263,6 +387,25 @@ def check_skip(problems, finding, where, context):
     require_text(problems, skip.get("reason"), f"{where}.reason")
 
 
+def check_finding_locations(problems, finding, where, section):
+    """A code area's finding points at path:line; a work area's names any place: a scene object, a record, a
+    capture."""
+    also = finding.get("also")
+    if section["group"] is None:
+        require_text(problems, finding.get("location"), f"{where}.location")
+        if also is not None and (not isinstance(also, list) or not all(has_text(location) for location in also)):
+            problems.append(f"{where}.also: must be a list of locations")
+        return
+    check_location(problems, finding.get("location"), f"{where}.location")
+    if also is None:
+        return
+    if not isinstance(also, list):
+        problems.append(f"{where}.also: must be a list of locations")
+        return
+    for index, location in enumerate(also):
+        check_location(problems, location, f"{where}.also[{index}]")
+
+
 def check_finding(problems, finding, where, section, seen_ids, base_folder, context):
     if not isinstance(finding, dict):
         problems.append(f"{where}: must be an object")
@@ -283,14 +426,7 @@ def check_finding(problems, finding, where, section, seen_ids, base_folder, cont
     if finding.get("severity") not in SEVERITIES:
         problems.append(f"{where}.severity: must be one of {', '.join(SEVERITIES)}")
     check_severity_cap(problems, finding, f"{where}.severity", section)
-    check_location(problems, finding.get("location"), f"{where}.location")
-    also = finding.get("also")
-    if also is not None:
-        if not isinstance(also, list):
-            problems.append(f"{where}.also: must be a list of locations")
-        else:
-            for index, location in enumerate(also):
-                check_location(problems, location, f"{where}.also[{index}]")
+    check_finding_locations(problems, finding, where, section)
     origin = finding.get("origin", "change")
     if origin not in ORIGINS:
         problems.append(f"{where}.origin: must be one of {', '.join(sorted(ORIGINS))}")
@@ -300,6 +436,9 @@ def check_finding(problems, finding, where, section, seen_ids, base_folder, cont
         problems.append(f"{where}.status: must be one of {', '.join(sorted(STATUSES))}")
     check_skip(problems, finding, f"{where}.skip", context)
     check_proof(problems, finding.get("proof"), f"{where}.proof", section)
+    # Work areas judge by a criterion from an opened source; an area that judges code may name one.
+    if section["group"] is None or "criterion" in finding:
+        check_criterion(problems, finding.get("criterion"), f"{where}.criterion")
 
     solutions = finding.get("solutions")
     if not isinstance(solutions, list) or not solutions:
@@ -310,10 +449,11 @@ def check_finding(problems, finding, where, section, seen_ids, base_folder, cont
 
 
 def check_depth(problems, section, content, where, context):
-    """Checks the stated depth: "run" says what ran or tools proved, the optional "read" what was only read."""
+    """Checks the stated depth: "run" says what ran or tools proved, the optional "read" what was only read. It is
+    required for a depth area when the review reads code."""
     depth = content.get("depth")
     if depth is None:
-        if section["depth"] and not context["upgraded"]:
+        if section["depth"] and "code" in context["lenses"] and not context["upgraded"]:
             problems.append(f"{where}: record what ran in run and what was only read in read")
         return
     if section["id"] not in DEPTH_IDS:
@@ -327,6 +467,17 @@ def check_depth(problems, section, content, where, context):
         require_text(problems, depth["read"], f"{where}.read")
 
 
+def check_field_criteria(problems, criteria, where):
+    """Checks a field section's list of its criteria, each with the result of applying it."""
+    if not isinstance(criteria, list) or not criteria:
+        problems.append(f"{where}: must be a non-empty list of name and result")
+        return
+    for index, criterion in enumerate(criteria):
+        criterion = criterion if isinstance(criterion, dict) else {}
+        require_text(problems, criterion.get("name"), f"{where}[{index}].name")
+        require_text(problems, criterion.get("result"), f"{where}[{index}].result")
+
+
 def check_section(problems, section, content, seen_ids, base_folder, context):
     where = f"sections.{section['id']}"
     if not isinstance(content, dict):
@@ -336,9 +487,15 @@ def check_section(problems, section, content, seen_ids, base_folder, context):
     if not isinstance(findings, list):
         problems.append(f"{where}.findings: must be a list")
         findings = []
+    field = is_field_section(section)
+    if "criteria" in content:
+        if field:
+            check_field_criteria(problems, content["criteria"], f"{where}.criteria")
+        elif section["id"] != "tests":
+            problems.append(f"{where}.criteria: only the tests and field sections list criteria")
     if content.get("applies", True) is False:
         if not section["optional"]:
-            problems.append(f"{where}.applies: only {OPTIONAL_IDS} may be left out")
+            problems.append(f"{where}.applies: only {context['optional']} may be left out")
         require_text(problems, content.get("reason"), f"{where}.reason")
         if findings:
             problems.append(f"{where}.findings: a section that does not apply has no findings")
@@ -346,12 +503,14 @@ def check_section(problems, section, content, seen_ids, base_folder, context):
     checked = content.get("checked")
     if not isinstance(checked, list) or not any(has_text(item) for item in checked):
         problems.append(f"{where}.checked: list what was checked")
+    if field and "criteria" not in content:
+        problems.append(f"{where}.criteria: list each criterion of the field's saved file with its result")
     check_depth(problems, section, content, f"{where}.depth", context)
     for index, finding in enumerate(findings):
         check_finding(problems, finding, f"{where}.findings[{index}]", section, seen_ids, base_folder, context)
 
 
-def check_judged(problems, group, where):
+def check_judged(problems, group, where, known):
     """Checks a group's optional "judged" record: area id to the files of the group that area judged."""
     judged = group.get("judged")
     if judged is None:
@@ -361,8 +520,8 @@ def check_judged(problems, group, where):
         return
     group_files = set(list_group_files(group))
     for area, paths in judged.items():
-        if area not in SECTION_BY_ID:
-            problems.append(f"{where}.{area}: unknown area; known: {', '.join(SECTION_BY_ID)}")
+        if area not in known:
+            problems.append(f"{where}.{area}: unknown area; known: {', '.join(known)}")
         elif not isinstance(paths, list) or not all(has_text(path) for path in paths):
             problems.append(f"{where}.{area}: must be a list of paths")
         else:
@@ -382,9 +541,14 @@ def check_group_risk(problems, group, where):
         problems.append(f"{where}.secondPass: only for a high-risk group")
 
 
-def check_profile(problems, data):
-    """Checks the review profile; it is required once triage has recorded the areas, except in upgraded reviews."""
+def check_profile(problems, data, lenses):
+    """Checks the review profile of a review that reads code; it is required once triage has recorded the areas,
+    except in upgraded reviews. A review without code has none."""
     profile = data.get("profile")
+    if "code" not in lenses:
+        if profile is not None:
+            problems.append("profile: only for a review of code; no file of the review is code")
+        return
     if profile is None:
         if data.get("areas") is not None and not data.get("upgradedTriage"):
             problems.append("profile: record the review profile once areas are recorded")
@@ -415,8 +579,8 @@ def check_profile(problems, data):
         problems.append("profile.greenfieldPaths: only with field brownfield")
 
 
-def check_triage(problems, data):
-    """Checks the optional triage record: groups, areas and areasSkipped."""
+def check_groups(problems, data, known):
+    """Checks the optional triage record of groups and excluded files."""
     groups = data.get("groups")
     if groups is not None:
         if not isinstance(groups, list) or not groups:
@@ -428,40 +592,85 @@ def check_triage(problems, data):
                 files = group.get("files")
                 if not isinstance(files, list) or not files or not all(has_text(path) for path in files):
                     problems.append(f"groups[{index}].files: must be a non-empty list of paths")
-                check_judged(problems, group, f"groups[{index}].judged")
+                check_judged(problems, group, f"groups[{index}].judged", known)
                 check_group_risk(problems, group, f"groups[{index}]")
 
     excluded = data.get("excluded")
     if excluded is not None and not isinstance(excluded, dict):
         problems.append("excluded: must be an object of path and reason")
 
+
+def check_areas(problems, data, sections, context):
+    """Checks the triage's areas and areasSkipped against the shown sections: only areas of the review, every
+    area that must judge each group, and an optional area that applies exactly when it is in areas. A review of
+    other work records its areas; a code review may leave them out."""
+    known = [section["id"] for section in sections]
     areas = data.get("areas")
-    if areas is not None:
-        if not isinstance(areas, list) or not areas:
-            problems.append("areas: must be a non-empty list of section ids")
-            areas = []
+    if areas is None:
+        if "work" in context["lenses"]:
+            problems.append("areas: must be a list of area ids")
+    elif not isinstance(areas, list) or not areas:
+        problems.append("areas: must be a non-empty list of section ids")
+        areas = None
+    else:
         for area in areas:
-            if not isinstance(area, str) or area not in SECTION_BY_ID:
-                problems.append(f"areas: unknown area '{area}'; known: {', '.join(SECTION_BY_ID)}")
+            if not isinstance(area, str) or area not in known:
+                problems.append(f"areas: unknown area '{area}'; known: {', '.join(known)}")
+        missing = [section["id"] for section in sections if not section["optional"] and section["id"] not in areas]
+        if missing:
+            problems.append(f"areas: missing {', '.join(missing)}; each judges every group")
 
     skipped = data.get("areasSkipped")
-    if skipped is None:
-        return
-    if not isinstance(skipped, dict):
+    if skipped is not None and not isinstance(skipped, dict):
         problems.append("areasSkipped: must be an object of area id and reason")
-        return
-    sections = data.get("sections") if isinstance(data.get("sections"), dict) else {}
-    for area, reason in skipped.items():
+        skipped = None
+    contents = data.get("sections") if isinstance(data.get("sections"), dict) else {}
+    optional_ids = {section["id"] for section in sections if section["optional"]}
+    for area, reason in (skipped or {}).items():
         where = f"areasSkipped.{area}"
-        if not SECTION_BY_ID.get(area, {}).get("optional"):
-            problems.append(f"{where}: only {OPTIONAL_IDS} may be skipped")
+        if area not in optional_ids:
+            problems.append(f"{where}: only {context['optional']} may be skipped")
             continue
         require_text(problems, reason, where)
         if area in (areas or []):
             problems.append(f"{where}: also listed in areas")
-        content = sections.get(area)
+        content = contents.get(area)
         if isinstance(content, dict) and content.get("applies", True) is not False:
             problems.append(f"{where}: sections.{area} must say applies false")
+
+    if areas is None:
+        return
+    for section in sections:
+        content = contents.get(section["id"])
+        if not section["optional"] or not isinstance(content, dict) or section["id"] in (skipped or {}):
+            continue
+        applies = content.get("applies", True) is not False
+        if applies and section["id"] not in areas:
+            problems.append(f"sections.{section['id']}: not in areas, so it must say applies false")
+        elif not applies and section["id"] in areas:
+            problems.append(f"sections.{section['id']}: says applies false but is in areas")
+
+
+def check_judgement(problems, data, lenses):
+    """Checks the judgement list of a review of other work: points with only a criterion and no proof, each with
+    title, location and the criterion with its opened source."""
+    judgement = data.get("judgement")
+    if judgement is None:
+        return
+    if "work" not in lenses:
+        problems.append("judgement: only for a review of other work; no file of the review is other work")
+        return
+    if not isinstance(judgement, list):
+        problems.append("judgement: must be a list of title, location and criterion")
+        return
+    for index, item in enumerate(judgement):
+        where = f"judgement[{index}]"
+        if not isinstance(item, dict):
+            problems.append(f"{where}: must be an object of title, location and criterion")
+            continue
+        check_title(problems, item.get("title"), f"{where}.title")
+        require_text(problems, item.get("location"), f"{where}.location")
+        check_criterion(problems, item.get("criterion"), f"{where}.criterion")
 
 
 def check_labels(problems, data):
@@ -512,15 +721,16 @@ def is_emergency(data):
 
 
 def is_ship_blocker(finding, section, emergency):
-    """An emergency fix ships with open group C findings; they go to the follow-up review."""
+    """An emergency fix ships with open findings of code group C; they go to the follow-up review."""
     return is_open_blocking_finding(finding) and not (emergency and section["group"] == "C")
 
 
 def list_ship_blockers(data, sections):
     emergency = is_emergency(data)
+    contents = data.get("sections") if isinstance(data.get("sections"), dict) else {}
     blocking = []
-    for section in SECTIONS:
-        content = sections.get(section["id"])
+    for section in sections:
+        content = contents.get(section["id"])
         if not isinstance(content, dict):
             continue
         for finding in content.get("findings") or []:
@@ -529,14 +739,14 @@ def list_ship_blockers(data, sections):
     return blocking
 
 
-def get_follow_up(data):
-    """Returns [{id, title}] of the group C findings an emergency fix leaves to a follow-up review."""
+def get_follow_up(data, sections):
+    """Returns [{id, title}] of the code group C findings an emergency fix leaves to a follow-up review."""
     if not is_emergency(data):
         return []
-    sections = data.get("sections") if isinstance(data.get("sections"), dict) else {}
+    contents = data.get("sections") if isinstance(data.get("sections"), dict) else {}
     follow_up = []
-    for section in SECTIONS:
-        content = sections.get(section["id"])
+    for section in sections:
+        content = contents.get(section["id"])
         if section["group"] != "C" or not isinstance(content, dict):
             continue
         for finding in content.get("findings") or []:
@@ -653,7 +863,18 @@ def check_tests_section(problems, data, state):
         problems.append(f"{where}.mutations: {survived} survived, but no finding is proven by mutation")
 
 
+def check_verification(problems, verification):
+    if not isinstance(verification, list) or not verification:
+        problems.append("verification: list the commands run")
+        return
+    for index, entry in enumerate(verification):
+        entry = entry if isinstance(entry, dict) else {}
+        require_text(problems, entry.get("command"), f"verification[{index}].command")
+        require_text(problems, entry.get("result"), f"verification[{index}].result")
+
+
 def validate(data, base_folder=None):
+    """Returns the problems of the review data; none means the page can be built."""
     if not isinstance(data, dict):
         return ["review data must be a JSON object"]
     if has_legacy_ids(data):
@@ -663,23 +884,17 @@ def validate(data, base_folder=None):
     upgraded = data.get("upgradedTriage")
     if upgraded is not None and upgraded is not True:
         problems.append("upgradedTriage: must be true or absent")
-    context = {"upgraded": upgraded is True, "mode": state.get("mode")}
+    lenses = list_review_lenses(data, state)
     if "files" in state:
         problems.extend(f"triage: {problem}" for problem in get_coverage(state["files"], data)["problems"])
     for key in ("title", "range"):
         require_text(problems, data.get(key), key)
+    if "work" in lenses:
+        require_text(problems, data.get("task"), "task")
     check_sentences(problems, data.get("summary"), "summary", SUMMARY_MAX_SENTENCES)
     if data.get("verdict") not in VERDICTS:
         problems.append(f"verdict: must be one of {', '.join(VERDICTS)}")
-
-    verification = data.get("verification")
-    if not isinstance(verification, list) or not verification:
-        problems.append("verification: list the commands run")
-    else:
-        for index, entry in enumerate(verification):
-            entry = entry if isinstance(entry, dict) else {}
-            require_text(problems, entry.get("command"), f"verification[{index}].command")
-            require_text(problems, entry.get("result"), f"verification[{index}].result")
+    check_verification(problems, data.get("verification"))
 
     questions = data.get("questions", [])
     if not isinstance(questions, list) or not all(has_text(question) for question in questions):
@@ -687,20 +902,27 @@ def validate(data, base_folder=None):
     else:
         for index, question in enumerate(questions):
             check_sentences(problems, question, f"questions[{index}]")
-    check_triage(problems, data)
-    check_profile(problems, data)
+    check_judgement(problems, data, lenses)
+    sections = get_sections(data, lenses, problems)
+    context = {"upgraded": upgraded is True, "mode": state.get("mode"), "lenses": lenses,
+               "optional": describe_optional_areas(sections, lenses)}
+    known = [section["id"] for section in sections]
+    check_areas(problems, data, sections, context)
+    check_groups(problems, data, known)
+    check_profile(problems, data, lenses)
     check_labels(problems, data)
 
-    sections = data.get("sections")
-    if not isinstance(sections, dict):
+    contents = data.get("sections")
+    if not isinstance(contents, dict):
         problems.append("sections: must be an object keyed by section id")
         return problems
     seen_ids = set()
-    for section in SECTIONS:
-        check_section(problems, section, sections.get(section["id"]), seen_ids, base_folder, context)
-    for extra in sorted(set(sections) - set(SECTION_BY_ID)):
-        problems.append(f"sections.{extra}: unknown section; known: {', '.join(SECTION_BY_ID)}")
-    check_tests_section(problems, data, state)
+    for section in sections:
+        check_section(problems, section, contents.get(section["id"]), seen_ids, base_folder, context)
+    for extra in sorted(set(contents) - set(known)):
+        problems.append(f"sections.{extra}: unknown section; known: {', '.join(known)}")
+    if "tests" in known:
+        check_tests_section(problems, data, state)
 
     if data.get("verdict") == "ship":
         blocking = list_ship_blockers(data, sections)
@@ -718,10 +940,10 @@ def sort_findings(data):
     return ordered
 
 
-def get_open_findings(data):
+def get_open_findings(data, sections):
     """Returns the open findings of sorted data as {section id: {severity: [{id, title}]}}."""
     open_findings = {}
-    for section in SECTIONS:
+    for section in sections:
         by_severity = {severity: [] for severity in SEVERITIES}
         for finding in data["sections"][section["id"]].get("findings") or []:
             if finding.get("status", "open") == "open":
@@ -740,7 +962,7 @@ def get_labels(data):
     return {group: {**defaults, **overrides.get(group, {})} for group, defaults in DEFAULT_LABELS.items()}
 
 
-def get_next_line(open_findings, questions, page_texts=PAGE_TEXTS):
+def get_next_line(open_findings, questions, judgement, page_texts=PAGE_TEXTS):
     open_ids = [
         finding["id"]
         for by_severity in open_findings.values()
@@ -752,24 +974,68 @@ def get_next_line(open_findings, questions, page_texts=PAGE_TEXTS):
         parts.append(fill_text(page_texts["nextFix"], {"command": FIX_COMMAND, "ids": " ".join(open_ids)}))
     if questions:
         parts.append(fill_text(page_texts["nextQuestions"], {"count": len(questions)}))
+    if judgement:
+        parts.append(fill_text(page_texts["nextJudgement"], {"count": len(judgement)}))
     return "; ".join(parts) or page_texts["nothingOpen"]
 
 
-def get_schema(labels):
+def describe_judgement(item, page_texts):
+    return fill_text(page_texts["judgementItem"], {
+        "location": item["location"], "title": item["title"],
+        "name": item["criterion"]["name"], "source": item["criterion"]["source"],
+    })
+
+
+def describe_coverage_parts(coverage, page_texts):
+    """Returns the per-lens part of the coverage line: "code 2 of 3, other work 1 of 1"."""
+    return ", ".join(
+        fill_text(page_texts["coverageLens"], {"lens": page_texts[LENS_LABEL_KEYS[lens]], **count})
+        for lens, count in coverage["lenses"].items()
+    )
+
+
+def prepare_page_data(data, sections, labels):
+    """Returns a copy of valid data as the template reads it: findings sorted blocker first with their criterion
+    after the impact, the judgement list as texts, open findings, the follow-up list and the next line."""
+    ordered = sort_findings(data)
+    for content in ordered["sections"].values():
+        for finding in content.get("findings") or []:
+            if "criterion" in finding:
+                criterion = fill_text(labels["page"]["criterion"], finding["criterion"])
+                finding["impact"] = f"{finding['impact']} {criterion}"
+    ordered["judgement"] = [describe_judgement(item, labels["page"]) for item in data.get("judgement") or []]
+    ordered["openFindings"] = get_open_findings(ordered, sections)
+    ordered["next"] = get_next_line(ordered["openFindings"], ordered.get("questions"), ordered["judgement"],
+                                    labels["page"])
+    ordered["followUp"] = get_follow_up(ordered, sections)
+    return ordered
+
+
+def get_criteria_label(section, page_texts):
+    if is_field_section(section):
+        return page_texts["fieldCriteria"]
+    return page_texts["criteria"] if section["id"] == "tests" else None
+
+
+def get_schema(sections, labels, lenses):
+    """Returns the page schema: the shown sections and the label groups, with the eyebrow and the verdict wording
+    picked for the lenses the review reads."""
+    page = {**labels["page"], "eyebrow": labels["page"][EYEBROW_KEYS.get(tuple(lenses), "eyebrowCode")]}
     return {
         "sections": [
-            {"id": section["id"], "letter": section["letter"], "title": labels["sections"][section["id"]],
-             "specialist": section["specialist"]}
-            for section in SECTIONS
+            {"id": section["id"], "letter": section["letter"],
+             "title": labels["sections"].get(section["id"], section["title"]),
+             "specialist": section["specialist"], "criteriaLabel": get_criteria_label(section, labels["page"])}
+            for section in sections
         ],
         "severities": labels["severities"],
-        "verdicts": labels["verdicts"],
+        "verdicts": labels["verdicts"] if "code" in lenses else labels["verdictsWithoutCode"],
         "proofLabels": labels["proofLabels"],
         "proofExceptions": labels["proofExceptions"],
         "profile": labels["profile"],
         "origins": labels["origins"],
         "statuses": labels["statuses"],
-        "page": labels["page"],
+        "page": page,
     }
 
 
@@ -777,20 +1043,59 @@ def embed_json(value):
     return json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
 
 
-def render_page(data):
+def render_page(data, page_data, schema):
     template = Path(__file__).with_name("report-template.html").read_text(encoding="utf-8")
-    labels = get_labels(data)
-    ordered = sort_findings(data)
-    ordered["openFindings"] = get_open_findings(ordered)
-    ordered["next"] = get_next_line(ordered["openFindings"], ordered.get("questions"), labels["page"])
-    ordered["followUp"] = get_follow_up(ordered)
     values = {
         "LANG": html.escape(data.get("language") or "en"),
         "TITLE": html.escape(data["title"]),
-        "SCHEMA": embed_json(get_schema(labels)),
-        "DATA": embed_json(ordered),
+        "SCHEMA": embed_json(schema),
+        "DATA": embed_json(page_data),
     }
     return re.sub(r"\{\{(LANG|TITLE|SCHEMA|DATA)\}\}", lambda match: values[match.group(1)], template)
+
+
+def list_chat_numbers(page_data, schema):
+    """Returns the chat summary lines: each section with findings, numbered as on the page, and each of its
+    findings as <section>.<position> in page order."""
+    lines = []
+    severities = schema["severities"]
+    for index, section in enumerate(schema["sections"], start=1):
+        content = page_data["sections"][section["id"]]
+        findings = content.get("findings") or []
+        if content.get("applies", True) is False or not findings:
+            continue
+        lines.append(f"{index}. {section['title']}")
+        for position, finding in enumerate(findings, start=1):
+            lines.append(f"  {index}.{position} {finding['id']} {severities[finding['severity']]}: {finding['title']}")
+    return lines
+
+
+def add_review_facts(data, state):
+    """Returns a copy of valid data with what the page shows from the work folder's state: file coverage, review
+    mode and the files judged per area."""
+    data = dict(data)
+    if "files" in state:
+        coverage = get_coverage(state["files"], data)
+        data["coverage"] = {key: coverage[key] for key in ("read", "total", "excluded")}
+        data["coverage"]["parts"] = describe_coverage_parts(coverage, get_labels(data)["page"])
+    if state.get("mode") in REVIEW_MODES:
+        data["reviewMode"] = state["mode"]
+    if data.get("groups"):
+        data["areaCoverage"] = [
+            {"area": area, "judged": judged, "total": total}
+            for area, judged, total in get_area_coverage(state.get("files"), data)
+        ]
+    return data
+
+
+def build_page(data, state):
+    """Returns (page HTML, chat number lines) of valid data; state decides the lenses the review reads."""
+    labels = get_labels(data)
+    lenses = list_review_lenses(data, state)
+    sections = get_sections(data, lenses, [])
+    schema = get_schema(sections, labels, lenses)
+    page_data = prepare_page_data(data, sections, labels)
+    return render_page(data, page_data, schema), list_chat_numbers(page_data, schema)
 
 
 def load_data(path):
@@ -825,10 +1130,11 @@ def main():
         parser.error("give an output path or --check")
 
     data, problems = load_data(arguments.data)
+    base_folder = arguments.data.resolve().parent
     try:
         if not problems:
-            problems = validate(data, arguments.data.resolve().parent)
-        state = read_state(arguments.data.resolve().parent)
+            problems = validate(data, base_folder)
+        state = read_state(base_folder)
     except ReviewError as error:
         problems = [str(error)]
     if problems:
@@ -837,17 +1143,11 @@ def main():
     if arguments.check:
         print("review data valid")
         return
-    if "files" in state:
-        coverage = get_coverage(state["files"], data)
-        data["coverage"] = {key: coverage[key] for key in ("read", "total", "excluded")}
-    if state.get("mode") in REVIEW_MODES:
-        data["reviewMode"] = state["mode"]
-    if data.get("groups"):
-        data["areaCoverage"] = [
-            {"area": area, "judged": judged, "total": total} for area, judged, total in get_area_coverage(data)
-        ]
-    arguments.output.write_text(render_page(data), encoding="utf-8")
+    page, chat_numbers = build_page(add_review_facts(data, state), state)
+    arguments.output.write_text(page, encoding="utf-8")
     print(f"wrote {arguments.output}")
+    print("chat numbers:")
+    print("\n".join(chat_numbers) or "  no findings")
 
 
 if __name__ == "__main__":

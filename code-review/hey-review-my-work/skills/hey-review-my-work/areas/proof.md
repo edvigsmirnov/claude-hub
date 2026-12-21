@@ -1,28 +1,53 @@
 # Proof
 
-A finding holds two things: the criterion it applies with the source opened for it (`criterion`: `name`,
-`source`), and a proof taken from the work itself (`proof`: `method`, `command`, `output`). A criterion alone proves
-nothing: heuristics are guidelines, not laws, and a violation counts only in its context [NN/g]. Sources cited in
-brackets are listed in `sources.md`.
+A candidate becomes a finding only with a proof taken from the code or the work itself, recorded as the exact
+command and its real output, trimmed to the lines that show it (`proof`: `method`, `command`, `output`). Rules for
+all areas: `common.md`; sources cited in brackets: `sources.md`.
 
-## Proof kinds
+## Methods
 
-| `method` | `command` | `output` |
+| `method` | Proof | Areas |
 |---|---|---|
-| `run`: a command run on the work (a script, a schema validation, a simulation, an Editor or play run) | the command as run | its output, cut to the lines that show the defect |
-| `calculation`: numbers taken from the work | each number with its file and position | the arithmetic and its result |
-| `quote`: a quote or capture of the work (a passage, a data record, a scene object path, a screenshot or recording) | file and position, or the capture's path and the position it shows | the quoted text, or what the capture shows |
+| `test` | an existing test that fails, or passes when it should fail | code |
+| `script` | a throwaway script or test that reproduces the problem | code |
+| `run` | a command run on the program or the work (running the program or a REPL call; a schema validation, a simulation, an Editor or play run): the command as run and its output | code, work |
+| `build` | compiler, type checker or linter output | code |
+| `mutation` | a mutation the tests do not catch, run with `mutate` (`tests.md`) | code |
+| `exploit` | an input that reaches the vulnerable sink, run against local code only | code |
+| `code` | the search command, its match count and `path:line` quotes | code; groups A and B only through an exception |
+| `calculation` | numbers taken from the work: each number with its file and position, the arithmetic and its result | work |
+| `quote` | a quote or capture of the work (a passage, a data record, a scene object path, a screenshot or recording): its file and position, or the capture's path and the position it shows, and what it shows | work |
+
+An area that judges both lenses (Task fit, Reuse and simplicity) takes the code methods on code-lens files and the
+work methods on work-lens files. `build_report.py` refuses a method the area does not take.
+
+## Per area
+
+- Code groups A and B need an executed proof: `test`, `script`, `run`, `build`, `mutation` or `exploit`. `code` is
+  refused except through the area's own `proof.exception`: `missing-requirement` (Task fit), `shown-text` (User
+  experience), `missing-release` (Performance and resources, at most `should-fix`), `persisted-rename`
+  (Compatibility, at most `should-fix`).
+- Code group C proves with `code`. Tests also takes `mutation`, `test` and `script`.
+- Work areas need `run`, `calculation` or `quote`, plus the criterion they apply with the source opened for it
+  (`criterion`: `name`, `source`). A criterion alone proves nothing: heuristics are guidelines, not laws, and a
+  violation counts only in its context [NN/g]. A code area may name a criterion; its area file is its criterion.
+- A missing part of the work (Task fit Missing) is proven by a search run with its match count.
+
+## Rules for every proof
 
 - A claim the proof makes holds for the conditions it ran in; the `output` names them when they differ from use
   [NASA TA].
-- A candidate the proof does not confirm is dropped.
-- A fix is verified by running the finding's proof again on the fixed copy of the work.
+- A candidate the proof does not confirm is dropped and appears nowhere in the report.
+- Unproven risk: a suspected security hole, data loss or data corruption that no available means can prove (it needs
+  missing infrastructure, credentials or real data) goes into `questions` as `Unproven risk: <what>, <what was
+  tried>, <what would prove it>`. It is never a finding and never changes the verdict.
+- A fix is verified by running the finding's proof again on the fixed copy of the code or the work.
 
 ## Judgement list
 
-A point with an opened criterion but no proof from the work (feel, look, tone, pacing, fun) goes to `judgement`:
-`title`, `location`, `criterion`. The report lists it under "Needs your judgement", never as a finding, and it
-never changes the verdict. Evidence the user can check (a shot, a play record, a quoted line) turns it into a
+A point of other work with an opened criterion but no proof from the work (feel, look, tone, pacing, fun) goes to
+`judgement`: `title`, `location`, `criterion`. The report lists it under "Needs your judgement", never as a finding,
+and it never changes the verdict. Evidence the user can check (a shot, a play record, a quoted line) turns it into a
 `quote` finding.
 
 ## Data
@@ -38,7 +63,7 @@ stated [ACM General, Essential].
   and cost per level or period with their numbers (`calculation`).
 - Level and scene data: a parse of placements and component values (`run`); a play or Editor capture with its
   position for readability, landmarks and pacing (`quote`).
-- Texts and localization: missing keys, placeholder parity and length limits (`run`); a quoted line for tone, terms
-  and errors (`quote`).
+- Texts and localization: a quoted line for tone, terms and errors (`quote`); missing keys, placeholder parity and
+  length limits belong to User experience (`ux.md`).
 - Documents and research: a fetched source for each claim, with the quoted passage (`quote`); a claim traced to the
   measurement and command behind it (`run`); a passage with its location for a clarity fault (`quote`).

@@ -1,22 +1,13 @@
 # General areas
 
-The areas every work review applies, in report order, whatever the field. A finding id is the area letter and a
-number (`C1`). Each field the work belongs to adds one area after these, `field-<name>` with letters from the field
-name (`field-level-design`, `LD1`), holding the field's approved criteria. Rules for all areas: `common.md`; proof:
-`proof.md`; sources cited in brackets: `sources.md`.
+The five areas that judge only work-lens files (documents, content data, pictures), whatever the field; their place
+in report order is in `review.py`'s area list. A finding id is the area letter and a number (`L1`). Task fit
+(`task.md`) and Reuse and simplicity (`simplicity.md`) judge both lenses and have their own files. Each field the
+work belongs to adds one area after all others, `field-<name>` with two or three letters from the field name
+(`field-level-design`, `LD1`), holding the field's approved criteria (`criteria.md`). Rules for all areas:
+`common.md`; proof: `proof.md`; sources cited in brackets: `sources.md`.
 
-## Task fit (`task`, T)
-
-Owns whether the work does what the task asks and nothing it does not ask.
-
-- List the goals, the non-goals and the done definition before reading the work, each with its clause quoted
-  [Scrum Guide, Definition of Done; Google design docs, Goals and non-goals].
-- Per goal: where the work meets it, or that it does not. A non-goal the work pursues is Extra.
-- A claim beyond the goals (a result, a scope, a readiness) that the work states but the task did not ask for is a
-  finding when a reader acts on it.
-- A goal that looks obsolete, contradicts another or is ambiguous goes to the judgement list with its clause.
-
-## Research adequacy (`research`, Q)
+## Research adequacy (`research`, A)
 
 Applies only when the work is research or a decision record; otherwise `"applies": false` with the reason. Owns
 whether the research behind the work is enough to rely on.
@@ -43,7 +34,8 @@ Owns how the work holds up in use: wrong input, changed assumptions, misuse.
 
 ## Evidence (`evidence`, E)
 
-Owns whether each claim of the work is shown, and under which conditions.
+Owns whether each claim of the work about results, quality and readiness is shown, and under which conditions. A
+documented command, path, option or name checked against the code belongs to Conventions and docs.
 
 - Each claim names what shows it: a measurement, a run, a source. A claim with none is a finding when a reader
   acts on it [ACM General, Essential].
@@ -58,22 +50,16 @@ Owns how the work meets the people and systems around it.
 - The people and teams affected are named, and the work answers what they need from it [Nolan, Who].
 - The cross-cutting concerns of the field that apply (for example security, privacy, localization, performance
   budgets) are covered or named as out of scope [Google design docs, Cross-cutting concerns].
-- Consumers of the work (code that reads the data, documents that cite it, tools that load it) still get what they
-  expect; the check where code reads the work runs in the seam pass.
+- Non-code consumers of the work (documents that cite it, tools that load it) still get what they expect. Code that
+  reads the work is checked in the seam pass; old versions of the code reading new data belong to Compatibility
+  (`common.md` § Lenses).
 
-## Clarity (`clarity`, C)
+## Clarity (`clarity`, L)
 
 Owns whether the work's audience can read it as meant.
 
 - Jargon, acronyms and key concepts are defined for the audience [ACM General, Essential].
 - Language, tables and visuals are not misleading [ACM General, Essential].
-- One term per concept across the work, by counted consistency (`common.md` § Rule sources).
-
-## Simplicity (`simplicity`, S)
-
-Owns whether the work is as simple as its task allows.
-
-- Each part has one clearly defined role and a clear interface to the others [Nolan, Complexity].
-- Known building blocks of the project or the field are used before new ones [Nolan, Complexity].
-- Detail beyond what the reader or consumer needs (a design document that is really an implementation manual) is a
-  finding with its cost named [Google design docs].
+- One term per concept across the documents and data labels of the work, by counted consistency (`common.md`
+  § Rule sources). Terms in shown text and localization files belong to User experience, terms in identifiers to
+  Naming.

@@ -1,0 +1,173 @@
+# Report
+
+The `review.json` contract, its build and the chat summary. Read in `SKILL.md` § 6 and § 7.
+
+## `review.json`
+
+The triage record (`SKILL.md` § 1 step 9) stays at the top level; the report adds the rest:
+
+```json
+{
+  "title": "<repository> <branch or topic> review",
+  "range": "origin/main...feature/x (+ uncommitted)",
+  "stats": "9 files, +312 -40",
+  "date": "2026-11-22",
+  "verdict": "ship | fix-first | rework",
+  "summary": "Two sentences: overall state and the most important finding.",
+  "task": "What the change should do.",
+  "taskSource": "plan file | issue key | MR description | user",
+  "profile": { "kinds": ["fix"], "emergency": false, "stage": "released", "field": "brownfield" },
+  "fields": ["level design"],
+  "criteriaFiles": { "level design": ".claude/review-criteria/level-design.md" },
+  "groups": [{ "name": "Session", "files": ["src/auth/session.ts"], "risk": "high",
+    "secondPass": "Ran: a second reader on token refresh and logout.", "judged": {} }],
+  "sections": {
+    "task": { "checked": ["what was checked and found sound"], "findings": [] },
+    "security": { "checked": ["..."], "findings": [],
+      "depth": { "run": "probe_session.py replayed an old token and got 401.", "read": "Token signing was only read." } },
+    "performance": { "applies": false, "reason": "No hot paths: no loops over growing data, no per-request code." },
+    "tests": { "checked": ["..."], "findings": [], "testCount": 42,
+      "mutations": [{ "group": "Session", "change": "src/auth/session.ts:88 drops the refresh call",
+        "command": "npm test -- auth", "result": "caught" }],
+      "testMap": [{ "path": "src/auth/session.ts", "status": "tested", "tests": ["test/session.test.ts"] }],
+      "criteria": [{ "name": "Determinism", "result": "met" }] },
+    "research": { "applies": false, "reason": "The work is level data, not research." },
+    "field-level-design": { "checked": ["Landmarks orient the player in all four areas"], "findings": [],
+      "criteria": [{ "name": "Landmarks orient the player", "result": "Met in all four areas" }] },
+    "...": "one entry per area in areas and areasSkipped, and per field"
+  },
+  "judgement": [{ "title": "Wave pacing feels slow", "location": "data/level 1.json:5",
+    "criterion": { "name": "Pacing", "source": "docs/design.md § Flow" } }],
+  "questions": ["Decisions only the user can make."],
+  "verification": [{ "command": "npm test -- auth", "result": "42 passed, 1 failed (B1)" }]
+}
+```
+
+`profile` only when the code lens has files; `fields`, `criteriaFiles` and `judgement` only when the work lens has
+files. A finding of a code area:
+
+```json
+{
+  "id": "B1", "severity": "blocker", "origin": "change", "status": "open",
+  "title": "Refresh token is lost when a request expires",
+  "location": "src/auth/session.ts:88", "also": ["src/auth/admin.ts:40-44"],
+  "problem": "What is wrong, as the reader would see it in the code or its output.",
+  "impact": "Why it matters: who or what breaks, and the path that reaches it.",
+  "proof": { "method": "script", "command": "node scratch/expire.mjs", "output": "real output" },
+  "solutions": [{ "title": "Keep the refresh token on 401",
+    "reason": "Why this fix: what it reuses, what it costs, why not the obvious alternative.",
+    "code": "unified diff", "verified": "Applied in worktree; expire.mjs prints 'renewed'.",
+    "patch": "fixes/B1.patch" }]
+}
+```
+
+A finding of a work area names its criterion and may point at any place (a scene object, a record, a capture):
+
+```json
+{
+  "id": "R1", "severity": "should-fix", "origin": "change", "status": "open",
+  "title": "Wave 3 exceeds the unit cap",
+  "location": "data/level 1.json:3", "also": ["data/level 2.json:8"],
+  "problem": "What is wrong, as the reader would see it in the work.",
+  "impact": "Project rule (docs/budget.md): who or what is affected, and how.",
+  "criterion": { "name": "Unit cap per wave", "source": "docs/budget.md § Waves" },
+  "proof": { "method": "calculation", "command": "data/level 1.json:3 units", "output": "46 - 40 = 6 over the cap" },
+  "solutions": [{ "title": "Lower wave 3 to 40 units", "reason": "Why this fix.",
+    "verified": "Applied in the copy; the sum is 40.", "patch": "fixes/R1.patch" }]
+}
+```
+
+A Task fit `missing-requirement` proof, and the record of a finding the user declined:
+
+```json
+"proof": { "method": "code", "exception": "missing-requirement", "command": "rg -n clientKind src/auth/session.ts", "output": "src/auth/session.ts:71: if (clientKind === 'web')" }
+"status": "skipped", "skip": { "kind": "wrong | declined", "reason": "<the user's words>" }
+```
+
+Rules the build enforces:
+
+- Only optional areas (`security`, `performance`, `compatibility`, `ux`, `tests`, `research` and field areas) may
+  say `"applies": false`.
+- When `tests` applies, `testMap` lists every file `test-map` mapped, each `tested` file has a mutation run, each
+  `untested` file a finding, and `criteria` is filled.
+- A field section lists every criterion of its saved file in `criteria` (`areas/criteria.md` § Applying).
+- `ship` is refused while a `blocker` or `should-fix` of origin `change` is open; with `profile.emergency`, findings
+  of code group C areas do not block it and the page lists them under Follow-up review.
+- A whole review refuses `"origin": "pre-existing"`.
+- The page shows "read x of y files" per lens, the excluded list and, from `groups[n-1].judged`, the files each area
+  judged of the files of its lens in the groups.
+
+## Writing
+
+`title`, `problem`, `impact`, solution `title` and `reason`, `summary` and `questions` are read by the change's
+author, who did not run the review. Write plain full sentences with one fact each. Put the main point first. Say what
+review terms mean instead of using them: "the tests still pass when line 1735 drops the check", not "mutation
+survived"; no worktree, base side, trace item or probe. Put code names in backticks. A finding title states the
+problem; a solution title is an instruction ("Refresh the cache entry"). `build_report.py` rejects a title over 12
+words, a sentence over 25 words (split at `.`, `?`, `!` and `;`) and a `summary` over 2 sentences. `checked`,
+mutations and `verification` are the record of the review, not read first; they keep their detail.
+
+When the user writes in a language other than English, write every text of `review.json` in that language, set
+`"language"` to its code (`"de"`), and add `"labels"` with the page texts translated: `build_report.py --labels`
+prints the English defaults by group (`page`, `sections`, `severities`, `verdicts`, `verdictsWithoutCode`,
+`proofLabels`, `proofExceptions`, `origins`, `statuses`, `profile`); a group or key left out stays English, and each
+`{name}` placeholder must stay. `Not run:` at the start of `verified` and of a mutation `result`, `Ran:` and
+`Not run:` at the start of a group's `secondPass`, and the mutation results `caught` and `survived`, are fixed
+keywords: keep them in English, the text after them in the user's language; the page shows them through the labels.
+
+## Build
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/build_report.py" "<work>/review.json" "<work>/report.html"
+```
+
+It rejects data that breaks the contract with a list of problems: fix the data, never the script. It prints
+`chat numbers:`, each section with findings with its page number and title, and each finding as
+`<section>.<position> <id> <severity>: <title>` in page order.
+
+## Publish
+
+With artifact tools, read their guide once per session and publish a new private page with the review title, the
+first way that works: a file-publishing tool (`publish_files`) with `<work>/report.html`; when it refuses that path,
+a copy in a folder the session may attach (its own temp folder, never the user's files); else a tool that takes the
+HTML content (`publish_version`). Run `artifact <slug> <version>`. A later run republishes the same way to the
+recorded slug with the recorded version as `base_version`, then records the new version. Without artifact tools,
+give the local path of `report.html`.
+
+## Chat summary
+
+Post this, nothing after it, also when another skill or workflow started the review. List only the sections with
+findings, numbered as the `chat numbers:` lines give them, findings blocker first as on the page, so the user can
+answer "7.1 fix" (section 7, first finding). Titles and labels follow the page's language:
+
+```
+**<title>**: <verdict label>. Report: <link or local path>
+
+### 2. Correctness
+
+1. `B1` **<title>**
+   - <severity label: Blocker | Should fix | Minor>: `path:line`
+   - Why: <impact in one sentence>.
+   - Fix: <solution title> (patch saved).
+
+### 7. Design and architecture
+
+1. `D1` **<title>**
+   - Minor: `path:line`
+   - Why: <impact in one sentence>.
+   - Fix: <solution title> (patch saved).
+
+No findings in: 1. Task fit, 3. Security, 4. Performance and resources (not applicable: <reason>), ...
+Only read, not run: <section>: <read part>. A qualified reviewer is advised.
+Follow-up review: <n> findings in <sections> do not block this emergency fix.
+Needs your judgement: <k> points, listed on the page.
+
+Fix: `/hey-review-my-work-fix all` or `/hey-review-my-work-fix <open IDs>`
+```
+
+Keep the layout in every host: sections as `###` headings, the title alone in bold, severity, Why and Fix as nested
+bullets, and a blank line between findings so they do not run together. Leave out the "No findings in" line when
+every section has findings, and the Fix line when no finding is open. The "Only read, not run" line appears once per
+specialist section (Correctness, Security, User experience) whose `depth` has a `read` part; the Follow-up review
+line only for an emergency fix with open code group C findings; the judgement line only when `judgement` is not
+empty.

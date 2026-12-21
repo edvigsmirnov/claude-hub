@@ -1,6 +1,9 @@
 # Compatibility (`compatibility`, K)
 
-Group B; optional; `depth` required; `code` refused except `persisted-rename` (at most `should-fix`).
+Code lens, plus stored data and configuration of the work lens that code reads across versions (`common.md`
+§ Lenses); group B; optional; `depth` required; `code` refused except `persisted-rename` (at most `should-fix`).
+Owner of version skew: old data on new code and the other way round. Keys, ids, units and value ranges the current
+code reads are checked in the seam pass; people and non-code consumers are Fit with surroundings.
 
 ## Owns
 

@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import hashlib
 import json
 import os
 import select
@@ -11,12 +12,35 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / "review.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import review  # noqa: E402
+from review import BYTES_PER_TOKEN, SESSION_READ_TOKENS  # noqa: E402
 
 
 def load_steps(work):
     return json.loads((work / "state.json").read_text())["steps"]
+
+
+# The areas that must judge every group of a review that reads only code, only other work, or both lenses.
+CODE_AREAS = ["task", "correctness", "design", "simplicity", "conventions", "comments", "naming"]
+WORK_AREAS = ["task", "robustness", "evidence", "fit", "simplicity", "clarity"]
+BOTH_LENS_AREAS = ["task", "correctness", "robustness", "evidence", "fit", "design", "simplicity", "conventions",
+                   "clarity", "comments", "naming"]
+CODE_PROFILE = {"kinds": ["fix"], "emergency": False, "stage": "unreleased", "field": "brownfield",
+                "greenfieldPaths": []}
+# The triage record parts besides groups and exclusions that mark triage needs: the task, the areas and profile
+# and, as the test repository's README has the work lens, the fields.
+TRIAGE_PARTS = {"task": "Return 2 from run.", "areas": BOTH_LENS_AREAS, "profile": CODE_PROFILE, "fields": []}
+
+
+def judge_by_all(files, areas=WORK_AREAS):
+    """Returns a group's "judged" record in which each of the areas judged all these files."""
+    return {area: files for area in areas}
+# The counts mark group-N needs after the step: candidates noted and proofs run.
+GROUP_COUNTS = ("--candidates", "0", "--proofs", "0")
 
 
 def write_steps(work, steps):
@@ -27,11 +51,14 @@ def write_steps(work, steps):
     state_path.write_text(json.dumps(state))
 
 
-class ReviewScriptTest(unittest.TestCase):
-    """Runs review.py against a temporary repo whose path holds spaces."""
+class ScriptTestCase(unittest.TestCase):
+    """Runs review.py in a temporary home, with its own git configuration and temporary folder, in a folder whose
+    path holds spaces; subclasses name the folder by TEMP_PREFIX."""
+
+    TEMP_PREFIX = "review test "
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="review test ")
+        self.temp = tempfile.TemporaryDirectory(prefix=self.TEMP_PREFIX)
         self.addCleanup(self.temp.cleanup)
         top = Path(self.temp.name)
         (top / "tmp").mkdir()
@@ -49,6 +76,19 @@ class ReviewScriptTest(unittest.TestCase):
             HOME=str(top / "home"), USERPROFILE=str(top / "home"), PYTHONDONTWRITEBYTECODE="1",
         )
         self.top = top
+
+    def git(self, folder, *args):
+        result = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+
+class ReviewScriptTest(ScriptTestCase):
+    """Runs review.py against a temporary repo whose path holds spaces."""
+
+    def setUp(self):
+        super().setUp()
+        top = self.top
         self.origin = top / "origin.git"
         self.git(top, "init", "--quiet", "--bare", str(self.origin))
         self.repo = top / "user repo"
@@ -81,11 +121,6 @@ class ReviewScriptTest(unittest.TestCase):
         self.write("src/extra file.py", "EXTRA = 1\n")
         (self.repo / "src/old name.py").unlink()
         self.write("debug.log", "ignored\n")
-
-    def git(self, folder, *args):
-        result = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True, env=self.env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout.strip()
 
     def write(self, relative, content, folder=None):
         path = (folder or self.repo) / relative
@@ -130,12 +165,12 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertEqual(state["mode"], "diff")
         self.assertEqual(state["base"], self.base)
         self.assertEqual(state["base_ref"], "origin/HEAD")
-        self.assertTrue(str(work).startswith(str(self.repo / ".git" / "hey-review-my-code")))
+        self.assertTrue(str(work).startswith(str(self.repo / ".git" / "hey-review-my-work")))
         files = {entry["path"]: entry for entry in state["files"]}
         self.assertEqual(set(files), {"src/app.py", "README.md", "src/new mod.py", "src/extra file.py",
                                       "src/old name.py"})
-        self.assertEqual(files["src/app.py"]["class"], "source")
-        self.assertEqual(files["README.md"]["class"], "docs")
+        self.assertEqual((files["src/app.py"]["class"], files["src/app.py"]["lens"]), ("source", "code"))
+        self.assertEqual((files["README.md"]["class"], files["README.md"]["lens"]), ("prose", "work"))
         self.assertEqual((files["src/old name.py"]["added"], files["src/old name.py"]["deleted"]), (0, 1))
         self.assertEqual(files["src/extra file.py"]["added"], 1)
 
@@ -233,9 +268,10 @@ class ReviewScriptTest(unittest.TestCase):
         output = self.review("estimate", cwd=folder)
 
         self.assertEqual(output.splitlines(), [
-            "estimate: base none, whole files; files 2 (docs 1, source 1), +550 -0",
-            "estimate: reading ~1.1k tokens, code ~1.0k; sessions 1 (80.0k tokens of code each, the triage's packing)",
-            "estimate: one group of this size grows the context ~136.5k tokens; start ~53.0k; "
+            "estimate: base none, whole files; files 2 (prose 1, source 1), +550 -0",
+            "estimate: reading ~1.1k tokens, code ~1.0k, other work ~0.1k; sessions 1 (~80.0k tokens each, the "
+            "triage's packing)",
+            "estimate: one group of this size grows the context ~136.6k tokens (from code reviews); start ~53.0k; "
             "fits one session of ~350.0k: yes",
         ])
 
@@ -245,19 +281,32 @@ class ReviewScriptTest(unittest.TestCase):
 
         lines = self.review("estimate", cwd=folder).splitlines()
 
-        self.assertEqual(lines[1], "estimate: reading ~90.0k tokens, code ~90.0k; sessions 2 "
-                                   "(80.0k tokens of code each, the triage's packing)")
-        self.assertEqual(lines[2], "estimate: one group of this size grows the context ~182.8k tokens; start ~53.0k; "
-                                   "fits one session of ~200.0k: no")
+        self.assertEqual(lines[1], "estimate: reading ~90.0k tokens, code ~90.0k, other work ~0.0k; sessions 2 "
+                                   "(~80.0k tokens each, the triage's packing)")
+        self.assertEqual(lines[2], "estimate: one group of this size grows the context ~182.8k tokens (from code "
+                                   "reviews); start ~53.0k; fits one session of ~200.0k: no")
 
-    def test_estimate_of_docs_only_gives_no_sessions(self):
+    def test_estimate_of_documents_only_packs_them_into_a_session_with_the_stand_in_model(self):
         folder = self.write_estimate_folder(source_lines=0, docs_lines=50)
         (folder / "a.py").unlink()
 
         lines = self.review("estimate", cwd=folder).splitlines()
 
-        self.assertEqual(lines[1], "estimate: reading ~0.1k tokens, code ~0.0k; sessions 0 "
-                                   "(80.0k tokens of code each, the triage's packing)")
+        self.assertEqual(lines[1:], [
+            "estimate: reading ~0.1k tokens, code ~0.0k, other work ~0.1k; sessions 1 (~80.0k tokens each, the "
+            "triage's packing)",
+            "estimate: one group of this size grows the context ~136.1k tokens (provisional, from code reviews); "
+            "start ~53.0k; fits one session of ~350.0k: yes",
+        ])
+
+    def test_estimate_of_nothing_to_read_gives_no_sessions(self):
+        folder = self.top / "plain folder"
+        self.write("package-lock.json", "{}\n", folder=folder)
+
+        lines = self.review("estimate", cwd=folder).splitlines()
+
+        self.assertEqual(lines[1], "estimate: reading ~0.0k tokens, code ~0.0k, other work ~0.0k; sessions 0 "
+                                   "(~80.0k tokens each, the triage's packing)")
 
     def test_estimate_since_tree_sizes_later_changes_and_writes_no_work_folder(self):
         recorded_tree = self.review("tree-key").strip()
@@ -266,7 +315,7 @@ class ReviewScriptTest(unittest.TestCase):
         lines = self.review("estimate", "--since", recorded_tree).splitlines()
 
         self.assertRegex(lines[0], rf"^estimate: base {recorded_tree} \([0-9a-f]{{7}}\); files 1 \(source 1\), \+1 -1$")
-        self.assertFalse((self.repo / ".git" / "hey-review-my-code").exists())
+        self.assertFalse((self.repo / ".git" / "hey-review-my-work").exists())
 
     def test_since_option_refused_outside_git(self):
         folder = self.top / "plain folder"
@@ -283,23 +332,48 @@ class ReviewScriptTest(unittest.TestCase):
         self.write("package-lock.json", "{}\n")
         self.write("Assets/Player.cs.meta", "guid: 1\n")
         self.write("config/settings.yaml", "a: 1\n")
+        self.write("config/README.md", "# Settings\n")
+        self.write("app/config/routes.py", "ROUTES = []\n")
         self.write("icon.png", "\0binary")
+        self.write("tests/snapshots/menu.png", "\0binary")
+        self.write("tests/fixtures/blob.bin", "\0binary")
+        self.write("art/brush.psd", "\0binary")
         self.write("src/latest.py", "X = 1\n")
+        self.write("package.json", "{}\n")
+        self.write("web/tsconfig.base.json", "{}\n")
+        self.write("Dockerfile", "FROM scratch\n")
+        self.write("Assets/Game.asmdef", "{}\n")
+        self.write(".github/workflows/ci.yml", "on: push\n")
+        self.write("Server/appsettings.Development.json", "{}\n")
+        self.write("docs/guide.md", "# Guide\n")
+        self.write("data/level 1.json", "{}\n")
         _work, state = self.init_review()
-        classes = {entry["path"]: entry["class"] for entry in state["files"]}
-        self.assertEqual(classes["tests/helpers.py"], "test")
-        self.assertEqual(classes["web/button.spec.ts"], "test")
-        self.assertEqual(classes["Assets/PlayerTests.cs"], "test")
-        self.assertEqual(classes["package-lock.json"], "generated")
-        self.assertEqual(classes["Assets/Player.cs.meta"], "generated")
-        self.assertEqual(classes["config/settings.yaml"], "data")
-        self.assertEqual(classes["icon.png"], "data")
-        self.assertEqual(classes["src/latest.py"], "source")
+        classes = {entry["path"]: (entry["class"], entry["lens"]) for entry in state["files"]}
+        self.assertEqual(classes["tests/helpers.py"], ("test", "code"))
+        self.assertEqual(classes["web/button.spec.ts"], ("test", "code"))
+        self.assertEqual(classes["Assets/PlayerTests.cs"], ("test", "code"))
+        self.assertEqual(classes["tests/snapshots/menu.png"], ("test", "code"))
+        self.assertEqual(classes["tests/fixtures/blob.bin"], ("binary", None))
+        self.assertEqual(classes["package-lock.json"], ("generated", None))
+        self.assertEqual(classes["Assets/Player.cs.meta"], ("generated", None))
+        self.assertEqual(classes["config/settings.yaml"], ("config", "code"))
+        self.assertEqual(classes["config/README.md"], ("prose", "work"))
+        self.assertEqual(classes["app/config/routes.py"], ("source", "code"))
+        self.assertEqual(classes["package.json"], ("config", "code"))
+        self.assertEqual(classes["web/tsconfig.base.json"], ("config", "code"))
+        self.assertEqual(classes["Dockerfile"], ("config", "code"))
+        self.assertEqual(classes["Assets/Game.asmdef"], ("config", "code"))
+        self.assertEqual(classes[".github/workflows/ci.yml"], ("config", "code"))
+        self.assertEqual(classes["Server/appsettings.Development.json"], ("config", "code"))
+        self.assertEqual(classes["icon.png"], ("image", "work"))
+        self.assertEqual(classes["art/brush.psd"], ("binary", None))
+        self.assertEqual(classes["docs/guide.md"], ("prose", "work"))
+        self.assertEqual(classes["data/level 1.json"], ("data", "work"))
+        self.assertEqual(classes["src/latest.py"], ("source", "code"))
 
     def test_unity_text_assets_are_data_not_source(self):
         paths = ["Assets/Intro.playable", "Assets/Day.lighting", "Assets/Water.shadergraph",
-                 "Assets/Grass.terrainlayer", "Assets/Run.overridecontroller", "Assets/Map.rendertexture",
-                 "Assets/Game.asmdef"]
+                 "Assets/Grass.terrainlayer", "Assets/Run.overridecontroller", "Assets/Map.rendertexture"]
         for path in paths:
             self.write(path, "%YAML 1.1\nm_Name: Intro\n")
         _work, state = self.init_review()
@@ -322,7 +396,7 @@ class ReviewScriptTest(unittest.TestCase):
         self.init_review()
         output = self.review("worktree", "create")
         worktree = Path(output.split("worktree: ", 1)[1].strip())
-        self.assertEqual(worktree.parent, self.top / "home/.cache/hey-review-my-code/worktrees")
+        self.assertEqual(worktree.parent, self.top / "home/.cache/hey-review-my-work/worktrees")
         self.assertEqual((worktree / "src/extra file.py").read_text(), "EXTRA = 1\n")
         self.assertEqual((worktree / "README.md").read_text(), "# App\n\nUsage.\n")
         self.assertTrue((worktree / "src/new mod.py").is_file())
@@ -459,10 +533,39 @@ class ReviewScriptTest(unittest.TestCase):
 
     def test_bad_finding_id_is_rejected(self):
         self.init_review()
-        result = subprocess.run([sys.executable, str(SCRIPT), "apply", "Z1"], cwd=self.repo, capture_output=True,
-                                text=True, env=self.env)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("bad finding id Z1", result.stderr)
+        for finding_id in ("Z1", "LDXY1", "B", "b1"):
+            with self.subTest(finding_id=finding_id):
+                error = self.read_review_error("apply", finding_id)
+
+                self.assertEqual(error, f"error: bad finding id {finding_id}; expected an area letter of "
+                                        "TABREXPKFUDSVLQCN or a field's two or three letters, and a number\n")
+
+    def test_patches_list_in_area_order_then_field_order(self):
+        work, _state = self.init_review()
+        (work / "review.json").write_text(json.dumps({"fields": ["level design", "economy"]}))
+        worktree = Path(self.review("worktree", "create").split("worktree: ", 1)[1].strip())
+        for number, finding_id in enumerate(["ZZ1", "EC1", "LD1", "Q1", "L1", "B1", "T2"]):
+            self.write("src/app.py", f"def run():\n    return {number + 10}\n", folder=worktree)
+            self.review("patch", "save", finding_id)
+        self.review("worktree", "remove")
+
+        status = self.review("status")
+
+        self.assertIn("patches: T2, B1, L1, Q1, LD1, EC1, ZZ1; applied: none\n", status)
+
+    def test_apply_takes_field_findings_in_the_order_of_the_fields(self):
+        work, _state = self.init_review()
+        (work / "review.json").write_text(json.dumps({"fields": ["level design", "economy"]}))
+        worktree = Path(self.review("worktree", "create").split("worktree: ", 1)[1].strip())
+        self.write("src/app.py", "def run():\n    return 10\n", folder=worktree)
+        self.review("patch", "save", "EC1")
+        self.write("README.md", "# App\n\nUsage.\nMore.\n", folder=worktree)
+        self.review("patch", "save", "LD1")
+        self.review("worktree", "remove")
+
+        output = self.review("apply", "EC1", "LD1")
+
+        self.assertEqual(output, "applied: LD1 EC1\n")
 
     def test_merge_request_mode_reviews_pushed_head_only(self):
         self.git(self.repo, "push", "--quiet", "origin", "feature:refs/merge-requests/7/head")
@@ -485,12 +588,12 @@ class ReviewScriptTest(unittest.TestCase):
 
     def test_reading_size_counts_whole_files_in_whole_mode(self):
         self.write("src/big.py", "x = 1\n" * 1000)
-        self.write("config/settings.yaml", "a: 1\n")
+        self.write("package-lock.json", "{}\n")
         output = self.review("init", "--whole")
         state = json.loads((Path(output.splitlines()[0].removeprefix("work dir: ")) / "state.json").read_text())
         tokens = {entry["path"]: entry["tokens"] for entry in state["files"]}
         self.assertEqual(tokens["src/big.py"], 6000 // 4)
-        self.assertIsNone(tokens["config/settings.yaml"])
+        self.assertIsNone(tokens["package-lock.json"])
         self.assertIn("~1.5k  src/big.py", output)
         self.assertIn("sessions at 80.0k each: 1", output)
 
@@ -504,16 +607,38 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertGreater(tokens["src/long.py"], len(body) // 4)
         self.assertLess(tokens["src/long.py"], len(body) * 2 // 4)
 
+    def test_reading_size_counts_a_new_document_once(self):
+        text = "# Guide\n\n" + "Step one.\n" * 40
+        self.write("docs/guide.md", text)
+
+        _work, state = self.init_review("--base", "HEAD", "--path", "docs/guide.md")
+
+        # The reading unit is the whole file without its last newline; the change deletes nothing.
+        self.assertEqual([entry["tokens"] for entry in state["files"]], [-(-(len(text) - 1) // 4)])
+
+    def test_reading_size_of_a_changed_line_is_its_section_and_the_deleted_line(self):
+        self.write("docs/design.md", "# Design\n\nIntro.\n\n## Waves\n\nForty units.\n\n## Boss\n\nBig.\n")
+        self.commit("design")
+        self.write("docs/design.md", "# Design\n\nIntro.\n\n## Waves\n\nForty-six units.\n\n## Boss\n\nBig.\n")
+
+        _work, state = self.init_review("--base", "HEAD", "--path", "docs/design.md")
+
+        section = "## Waves\n\nForty-six units.\n"
+        deleted = "-Forty units."
+        self.assertEqual([(entry["units"], entry["tokens"]) for entry in state["files"]],
+                         [([[5, 8]], -(-(len(section) + len(deleted)) // 4))])
+
     def test_status_plans_sessions_from_groups(self):
         work, state = self.init_review("--whole")
         files = state["files"]
         for entry, tokens in zip(files, [50_000, 40_000, 30_000, 70_000]):
             entry["tokens"] = tokens
+        state["steps"] = ["triage", "baseline"]
         (work / "state.json").write_text(json.dumps(state))
         groups = [{"name": f"part {entry['path']}", "files": [entry["path"]]} for entry in files[:4]]
         groups[0]["judged"] = {"correctness": [files[0]["path"]]}
         (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["correctness"]}))
-        self.review("mark", "group-1")
+        self.review("mark", "group-1", *GROUP_COUNTS)
         status = self.review("status")
         self.assertIn("groups: 1 of 4 done; sessions planned: 3", status)
         self.assertIn("group-1 ~50.0k session 1 done", status)
@@ -571,6 +696,7 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertEqual(len(files), 2, "init listed fewer than two files")
         for entry in files:
             entry["tokens"] = code_tokens
+        state["steps"] = ["triage", "baseline"]
         (work / "state.json").write_text(json.dumps(state))
         groups = [{"name": f"part {entry['path']}", "files": [entry["path"]],
                    "judged": {"correctness": [entry["path"]]}} for entry in files]
@@ -591,31 +717,35 @@ class ReviewScriptTest(unittest.TestCase):
 
                 status = self.review("status")
 
-                self.assertIn(f"next group expected context growth: ~156.8k tokens; {expected}\n", status)
+                self.assertIn(f"next group expected context growth: ~156.8k tokens (from code reviews); {expected}\n",
+                              status)
 
     def test_status_gives_expected_growth_with_unknown_context_outside_a_session(self):
         self.write_two_group_review(40_000)
 
         status = self.review("status")
 
-        self.assertIn("next group expected context growth: ~156.8k tokens; context now: unknown\n", status)
+        self.assertIn("next group expected context growth: ~156.8k tokens (from code reviews); context now: unknown\n",
+                      status)
 
     def test_mark_group_records_context_size_from_session_transcript(self):
         work = self.write_two_group_review(40_000)
         self.write_session_transcript(123_456)
 
-        output = self.review("mark", "group-1")
+        output = self.review("mark", "group-1", *GROUP_COUNTS)
 
         self.assertIn("context at group-1: ~123.5k tokens\n", output)
-        self.assertEqual(json.loads((work / "state.json").read_text())["context_at_mark"], {"group-1": 123_456})
+        record = json.loads((work / "state.json").read_text())["groups"]["group-1"]
+        self.assertEqual(record["context_after"], 123_456)
 
     def test_mark_group_records_no_context_outside_a_session(self):
         work = self.write_two_group_review(40_000)
 
-        output = self.review("mark", "group-1")
+        output = self.review("mark", "group-1", *GROUP_COUNTS)
 
         self.assertNotIn("context at", output)
-        self.assertNotIn("context_at_mark", json.loads((work / "state.json").read_text()))
+        record = json.loads((work / "state.json").read_text())["groups"]["group-1"]
+        self.assertEqual(record["context_after"], None)
 
     def test_status_gives_oversized_first_group_session_one(self):
         work, state = self.init_review("--whole")
@@ -629,11 +759,12 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("sessions planned: 2", status)
         self.assertIn("group-1 ~90.0k session 1  ", status)
 
-    def test_mark_triage_refuses_until_groups_cover_source_and_test_files(self):
+    def test_mark_triage_refuses_until_groups_cover_every_file_with_a_lens(self):
         work, state = self.init_review("--whole")
-        classes = {entry["path"]: entry["class"] for entry in state["files"]}
-        self.assertEqual(classes["tests/test_app.py"], "test")
-        self.assertEqual(classes["README.md"], "docs")
+        lenses = {entry["path"]: (entry["class"], entry["lens"]) for entry in state["files"]}
+        self.assertEqual(lenses["tests/test_app.py"], ("test", "code"))
+        self.assertEqual(lenses[".gitignore"], ("config", "code"))
+        self.assertEqual(lenses["README.md"], ("prose", "work"))
         self.assertIn("record the triage in review.json", self.read_review_error("mark", "triage"))
 
         review_path = work / "review.json"
@@ -642,20 +773,119 @@ class ReviewScriptTest(unittest.TestCase):
         review_path.write_text(json.dumps({"groups": groups, "excluded": excluded}))
         error = self.read_review_error("mark", "triage")
         self.assertIn("both in a group and excluded (1):\n  src/new mod.py", error)
-        self.assertIn("source and test files in no group and not excluded (2):\n  .gitignore\n  tests/test_app.py",
-                      error)
+        self.assertIn("code files in no group and not excluded (2):\n  .gitignore\n  tests/test_app.py", error)
+        self.assertIn("other work files in no group and not excluded (1):\n  README.md", error)
         self.assertIn("excluded without a reason (1):\n  src/extra file.py", error)
         self.assertIn("not under review (1):\n  src/missing.py", error)
-        self.assertNotIn("README.md", error)
         self.assertNotIn("triage", load_steps(work))
 
-        groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py"]}]
+        groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py", "README.md"]}]
         excluded = {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}
-        review_path.write_text(json.dumps({"groups": groups, "excluded": excluded}))
+        review_path.write_text(json.dumps({**TRIAGE_PARTS, "groups": groups, "excluded": excluded}))
         output = self.review("mark", "triage")
-        self.assertIn("files read: 3 of 5 source and test; excluded: 2", output)
+        self.assertIn("read 4 of 6 files: code 3 of 5, other work 1 of 1; excluded: 2", output)
         self.assertIn("triage", load_steps(work))
-        self.assertIn("files read: 3 of 5 source and test; excluded: 2", self.review("status"))
+        self.assertIn("read 4 of 6 files: code 3 of 5, other work 1 of 1; excluded: 2", self.review("status"))
+
+    def test_mark_triage_names_every_missing_part_of_the_triage_record(self):
+        work, _state = self.init_review("--whole")
+        groups = [{"name": "all", "files": ["src/app.py", "src/new mod.py", "src/extra file.py", "tests/test_app.py",
+                                            ".gitignore", "README.md"]}]
+        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["correctness", "bugs", 3]}))
+
+        error = self.read_review_error("mark", "triage")
+
+        known = ("task, research, correctness, robustness, evidence, security, performance, compatibility, fit, ux, "
+                 "design, simplicity, conventions, clarity, tests, comments, naming")
+        self.assertEqual(error.splitlines(), [
+            "error: the triage record in review.json is not complete:",
+            "\"task\": the goal the work is checked against, from the task or the Goal question",
+            "\"fields\": the list of fields the other work belongs to, such as [\"level design\"]",
+            f"\"areas\": unknown bugs, 3; known: {known}, field-<name>",
+        ])
+        self.assertNotIn("triage", load_steps(work))
+
+    def test_mark_triage_of_a_code_only_review_needs_no_fields(self):
+        self.commit("start")
+        self.write("src/app.py", "def run():\n    return 3\n")
+        work, state = self.init_review("--base", "HEAD")
+        self.assertEqual([entry["lens"] for entry in state["files"]], ["code"])
+        review = {"task": "Return 3.", "areas": CODE_AREAS, "profile": CODE_PROFILE,
+                  "groups": [{"name": "app", "files": ["src/app.py"]}]}
+        (work / "review.json").write_text(json.dumps(review))
+
+        output = self.review("mark", "triage")
+
+        self.assertEqual(output, "read 1 of 1 files: code 1 of 1; excluded: 0\nsteps done: triage\n")
+
+    def test_mark_triage_refuses_areas_and_profile_the_report_would_refuse(self):
+        self.commit("start")
+        self.write("src/app.py", "def run():\n    return 3\n")
+        work, _state = self.init_review("--base", "HEAD")
+        without_naming = [area for area in CODE_AREAS if area != "naming"]
+        cases = [
+            ("required area missing", {"areas": without_naming},
+             '"areas": missing naming; each judges every group'),
+            ("profile missing", {"profile": None}, '"profile": the review profile, since the review reads code'),
+        ]
+        for name, changes, problem in cases:
+            with self.subTest(name):
+                review = {"task": "Return 3.", "areas": CODE_AREAS, "profile": CODE_PROFILE,
+                          "groups": [{"name": "app", "files": ["src/app.py"]}]}
+                review.update(changes)
+                (work / "review.json").write_text(json.dumps({key: value for key, value in review.items()
+                                                              if value is not None}))
+
+                error = self.read_review_error("mark", "triage")
+
+                self.assertIn(problem, error.splitlines())
+        self.assertEqual(load_steps(work), [])
+
+    def test_mark_triage_refuses_a_required_area_in_areas_skipped(self):
+        self.commit("start")
+        self.write("src/app.py", "def run():\n    return 3\n")
+        work, _state = self.init_review("--base", "HEAD")
+        review = {"task": "Return 3.", "areas": CODE_AREAS, "profile": CODE_PROFILE,
+                  "areasSkipped": {"naming": "no new names"}, "groups": [{"name": "app", "files": ["src/app.py"]}]}
+        (work / "review.json").write_text(json.dumps(review))
+
+        error = self.read_review_error("mark", "triage")
+
+        self.assertEqual(error.splitlines(), [
+            "error: the triage record in review.json is not complete:",
+            '"areasSkipped": naming may not be skipped; only research, security, performance, compatibility, ux, '
+            "tests and field areas may",
+        ])
+
+    def test_mark_triage_reads_the_lens_after_the_triage_moves_it(self):
+        work, _state = self.init_review("--whole")
+        groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py", "README.md"]}]
+        excluded = {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}
+        moves = {"README.md": {"lens": "code", "reason": "lists the command line options"},
+                 ".gitignore": {"lens": "work", "reason": "release checklist"}}
+        (work / "review.json").write_text(json.dumps({**TRIAGE_PARTS, "groups": groups, "excluded": excluded,
+                                                      "lensMoves": moves}))
+
+        output = self.review("mark", "triage")
+
+        self.assertIn("read 4 of 6 files: code 4 of 5, other work 0 of 1; excluded: 2", output)
+
+    def test_mark_triage_refuses_lens_moves_it_cannot_apply(self):
+        self.write("package-lock.json", "{}\n")
+        work, _state = self.init_review("--whole")
+        groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py", "README.md"]}]
+        excluded = {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}
+        moves = {"src/missing.py": {"lens": "code", "reason": "gone"}, "README.md": {"lens": "docs", "reason": "x"},
+                 "src/app.py": {"lens": "work"}, "package-lock.json": {"lens": "code", "reason": "pinned versions"}}
+        (work / "review.json").write_text(json.dumps({"groups": groups, "excluded": excluded, "lensMoves": moves}))
+
+        error = self.read_review_error("mark", "triage")
+
+        self.assertIn("lens moves of paths that are not under review (1):\n  src/missing.py", error)
+        self.assertIn("lens moves of files that are never read (1):\n  package-lock.json", error)
+        self.assertIn('lens moves without "lens" "code" or "work" and a "reason" (2):\n  README.md\n  src/app.py',
+                      error)
+        self.assertNotIn("triage", load_steps(work))
 
     def write_marked_review(self, fields, steps):
         """Inits a whole review with two reading groups plus the given review.json fields and records steps as
@@ -669,10 +899,10 @@ class ReviewScriptTest(unittest.TestCase):
         return work
 
     def test_mark_fixes_refuses_until_earlier_steps_are_marked(self):
-        all_groups = ["triage", "group-1", "group-2"]
+        all_groups = ["triage", "baseline", "group-1", "group-2"]
         cases = (
-            ("nothing marked", {"areas": ["correctness"]}, [], "triage, group-1, group-2, seams"),
-            ("one group left", {"areas": ["correctness"]}, ["triage", "group-1", "seams"], "group-2"),
+            ("nothing marked", {"areas": ["correctness"]}, [], "triage, baseline, group-1, group-2, seams"),
+            ("one group left", {"areas": ["correctness"]}, ["triage", "baseline", "group-1", "seams"], "group-2"),
             ("seams left", {"areas": ["correctness"]}, all_groups, "seams"),
             ("test pass left", {"areas": ["correctness", "tests"]}, [*all_groups, "seams"], "tests"),
         )
@@ -694,12 +924,12 @@ class ReviewScriptTest(unittest.TestCase):
         )
         for name, fields in cases:
             with self.subTest(name=name):
-                work = self.write_marked_review(fields, ["triage", "group-1", "group-2", "seams"])
+                work = self.write_marked_review(fields, ["triage", "baseline", "group-1", "group-2", "seams"])
 
                 output = self.review("mark", "fixes")
 
-                self.assertEqual(output, "steps done: triage, group-1, group-2, seams, fixes\n")
-                self.assertEqual(load_steps(work), ["triage", "group-1", "group-2", "seams", "fixes"])
+                self.assertEqual(output, "steps done: triage, baseline, group-1, group-2, seams, fixes\n")
+                self.assertEqual(load_steps(work), ["triage", "baseline", "group-1", "group-2", "seams", "fixes"])
 
     def test_mark_fixes_refuses_without_reading_groups(self):
         work, _state = self.init_review()
@@ -710,7 +940,8 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("record the reading groups in review.json before mark fixes", error)
 
     def test_mark_report_refuses_before_fixes(self):
-        work = self.write_marked_review({"areas": ["correctness"]}, ["triage", "group-1", "group-2", "seams"])
+        steps = ["triage", "baseline", "group-1", "group-2", "seams"]
+        work = self.write_marked_review({"areas": ["correctness"]}, steps)
 
         error = self.read_review_error("mark", "report")
 
@@ -718,18 +949,44 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertNotIn("report", load_steps(work))
 
     def test_mark_report_follows_fixes(self):
-        work = self.write_marked_review({"areas": ["correctness"]}, ["fixes"])
+        steps = ["triage", "baseline", "group-1", "group-2", "seams", "fixes"]
+        work = self.write_marked_review({"areas": ["correctness"]}, steps)
 
         output = self.review("mark", "report")
 
-        self.assertEqual(output, "steps done: fixes, report\n")
-        self.assertEqual(load_steps(work), ["fixes", "report"])
+        self.assertEqual(output, f"steps done: {', '.join(steps)}, report\n")
+        self.assertEqual(load_steps(work), [*steps, "report"])
+
+    def test_mark_refuses_a_step_before_the_steps_ahead_of_it(self):
+        cases = (
+            ("baseline", [], "triage"),
+            ("group-2", ["triage"], "baseline"),
+            ("seams", ["triage", "baseline", "group-2"], "group-1"),
+            ("tests", ["triage", "baseline", "group-1", "group-2"], "seams"),
+        )
+        for step, steps, missing in cases:
+            with self.subTest(step=step):
+                work = self.write_marked_review({"areas": ["correctness", "tests"]}, steps)
+
+                error = self.read_review_error("mark", step)
+
+                self.assertEqual(error, f"error: mark {step} comes after {missing}; finish and mark them first\n")
+                self.assertEqual(load_steps(work), steps)
+
+    def test_mark_refuses_an_unknown_step(self):
+        work = self.write_marked_review({"areas": ["correctness"]}, ["triage"])
+
+        error = self.read_review_error("mark", "code")
+
+        self.assertEqual(error, "error: unknown step code; steps: triage, baseline, group-N, seams, tests, fixes, "
+                                "report\n")
+        self.assertEqual(load_steps(work), ["triage"])
 
     def write_two_group_triage(self, sessions_answer=None):
         work, _state = self.init_review("--whole")
-        groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "src/extra file.py"]},
+        groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "src/extra file.py", "README.md"]},
                   {"name": "tests", "files": ["tests/test_app.py", ".gitignore"]}]
-        review = {"groups": groups}
+        review = {**TRIAGE_PARTS, "groups": groups}
         if sessions_answer is not None:
             review["sessions"] = sessions_answer
         (work / "review.json").write_text(json.dumps(review))
@@ -742,8 +999,8 @@ class ReviewScriptTest(unittest.TestCase):
 
                 error = self.read_review_error("mark", "triage")
 
-                self.assertIn("the review has 2 reading groups; ask the Sessions question and record its answer as "
-                              "\"sessions\": \"manual\" or \"auto\" in review.json before mark triage", error)
+                self.assertIn("\"sessions\": \"manual\" or \"auto\", the answer to the Sessions question for 2 "
+                              "reading groups", error)
                 self.assertNotIn("triage", load_steps(work))
 
     def test_mark_triage_accepts_several_groups_with_a_sessions_answer(self):
@@ -763,7 +1020,7 @@ class ReviewScriptTest(unittest.TestCase):
 
         error = self.read_review_error("mark", "triage")
 
-        self.assertIn("review.json answers \"sessions\": \"auto\"; run auto on before mark triage", error)
+        self.assertIn("\"sessions\": \"auto\" needs automatic sessions on; run auto on before mark triage", error)
         self.assertNotIn("triage", load_steps(work))
 
     def write_earlier_review(self, findings, *init_args):
@@ -774,8 +1031,10 @@ class ReviewScriptTest(unittest.TestCase):
 
     def write_one_group_triage(self, earlier_answer=None):
         work, _state = self.init_review("--whole")
-        review = {"groups": [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py"]}],
-                  "excluded": {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}}
+        review = {**TRIAGE_PARTS,
+                  "groups": [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py"]}],
+                  "excluded": {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code",
+                               "README.md": "title only"}}
         if earlier_answer is not None:
             review["earlier"] = earlier_answer
         (work / "review.json").write_text(json.dumps(review))
@@ -812,6 +1071,17 @@ class ReviewScriptTest(unittest.TestCase):
                 self.assertNotIn("earlier", state)
                 self.assertNotIn("earlier review:", self.review("status"))
 
+    def test_init_names_no_earlier_review_of_the_earlier_work_skill(self):
+        earlier = self.write_earlier_review(self.EARLIER_FINDINGS, "--whole")
+        earlier_state = json.loads((earlier / "state.json").read_text())
+        for entry in earlier_state["files"]:
+            del entry["lens"]
+        (earlier / "state.json").write_text(json.dumps(earlier_state))
+
+        _work, state = self.init_review("--whole", "--path", "src/app.py")
+
+        self.assertNotIn("earlier", state)
+
     def test_earlier_lists_open_findings_of_earlier_review(self):
         earlier = self.write_earlier_review(self.EARLIER_FINDINGS, "--whole")
         self.init_review("--whole", "--path", "src/app.py")
@@ -839,9 +1109,8 @@ class ReviewScriptTest(unittest.TestCase):
 
                 error = self.read_review_error("mark", "triage")
 
-                self.assertIn("init found an earlier review of this code with open findings; ask the Earlier review "
-                              "question and record its answer as \"earlier\": \"fresh\" or \"recheck\" in "
-                              "review.json before mark triage", error)
+                self.assertIn("\"earlier\": \"fresh\" or \"recheck\", the answer to the Earlier review question; init "
+                              "found an earlier review of this code with open findings", error)
                 self.assertNotIn("triage", load_steps(work))
 
     def test_mark_triage_accepts_earlier_answer_and_status_shows_it(self):
@@ -861,8 +1130,9 @@ class ReviewScriptTest(unittest.TestCase):
         group = {"name": "app", "files": files, "judged": {"correctness": files, "naming": ["src/app.py"]}}
         review = {"groups": [group], "areas": ["correctness", "naming", "comments", "tests"]}
         (work / "review.json").write_text(json.dumps(review))
+        write_steps(work, ["triage", "baseline"])
 
-        error = self.read_review_error("mark", "group-1")
+        error = self.read_review_error("mark", "group-1", *GROUP_COUNTS)
 
         self.assertIn("group 1 is not judged by every area; list the files each area judged in groups[0].judged",
                       error)
@@ -872,6 +1142,35 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertNotIn("tests (", error)
         self.assertNotIn("group-1", load_steps(work))
 
+    def test_mark_group_asks_each_area_only_for_the_files_of_its_lenses(self):
+        work, _state = self.init_review("--whole")
+        files = ["src/app.py", "README.md"]
+        judged = {"correctness": ["src/app.py"], "clarity": ["README.md"], "task": ["src/app.py"]}
+        group = {"name": "app and readme", "files": files, "judged": judged}
+        areas = ["task", "correctness", "compatibility", "clarity", "field-level-design"]
+        (work / "review.json").write_text(json.dumps({"groups": [group], "areas": areas}))
+        write_steps(work, ["triage", "baseline"])
+
+        error = self.read_review_error("mark", "group-1", *GROUP_COUNTS)
+
+        self.assertEqual(error.splitlines()[1:], [
+            "task (1):", "  README.md",
+            "compatibility (1):", "  src/app.py",
+            "field-level-design (1):", "  README.md",
+        ])
+        self.assertNotIn("group-1", load_steps(work))
+
+    def test_status_counts_judged_files_of_each_area_over_its_own_lens(self):
+        work, _state = self.init_review("--whole")
+        files = ["src/app.py", "README.md"]
+        judged = {"correctness": ["src/app.py", "README.md"], "clarity": ["README.md"], "task": files}
+        groups = [{"name": "app and readme", "files": files, "judged": judged}]
+        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["task", "correctness", "clarity"]}))
+
+        status = self.review("status")
+
+        self.assertIn("files judged: task 2 of 2, correctness 1 of 1, clarity 1 of 1\n", status)
+
     def test_mark_group_records_step_and_status_counts_judged_files_per_area(self):
         work, _state = self.init_review("--whole")
         files = ["src/app.py", "tests/test_app.py"]
@@ -880,14 +1179,16 @@ class ReviewScriptTest(unittest.TestCase):
             {"name": "extra", "files": ["src/extra file.py"], "judged": {"correctness": ["src/extra file.py"]}},
         ]
         (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["correctness", "naming", "tests"]}))
+        write_steps(work, ["triage", "baseline"])
 
-        output = self.review("mark", "group-1")
+        output = self.review("mark", "group-1", *GROUP_COUNTS)
 
-        self.assertIn("steps done: group-1", output)
+        self.assertIn("steps done: triage, baseline, group-1", output)
         self.assertIn("files judged: correctness 3 of 3, naming 2 of 3\n", self.review("status"))
 
     def test_mark_group_refuses_without_groups_areas_or_the_group(self):
         work, _state = self.init_review("--whole")
+        write_steps(work, ["triage", "baseline"])
         group = {"name": "app", "files": ["src/app.py"], "judged": {"correctness": ["src/app.py"]}}
         cases = [
             ({"areas": ["correctness"]}, "group-1", "record the reading groups in review.json before mark group-1"),
@@ -898,15 +1199,18 @@ class ReviewScriptTest(unittest.TestCase):
         for review, step, message in cases:
             with self.subTest(step=step, message=message):
                 (work / "review.json").write_text(json.dumps(review))
-                self.assertIn(message, self.read_review_error("mark", step))
-        self.assertEqual(load_steps(work), [])
+                self.assertIn(message, self.read_review_error("mark", step, *GROUP_COUNTS))
+        self.assertEqual(load_steps(work), ["triage", "baseline"])
 
     def start_auto_review(self, *auto_args):
-        """Inits a review inside session `session-1`, switches auto on and marks one step as progress."""
-        self.write_one_group_review()
+        """Inits a review inside session `session-1`, switches auto on and marks one step as progress; returns the
+        work folder."""
+        work = self.write_one_group_review()
+        write_steps(work, ["triage"])
         self.env["CLAUDE_CODE_SESSION_ID"] = "session-1"
         self.review("auto", "on", *auto_args)
         self.review("mark", "baseline")
+        return work
 
     def stop_hook(self, background_tasks, session_id="session-1"):
         hook_input = json.dumps({"session_id": session_id, "hook_event_name": "Stop",
@@ -937,7 +1241,8 @@ class ReviewScriptTest(unittest.TestCase):
                 self.assertIn("automatic sessions: off\n", self.review("status"))
 
     def test_handoff_refuses_outside_a_claude_code_session(self):
-        self.write_one_group_review()
+        work = self.write_one_group_review()
+        write_steps(work, ["triage"])
         self.review("auto", "on")
         self.review("mark", "baseline")
 
@@ -949,7 +1254,8 @@ class ReviewScriptTest(unittest.TestCase):
         cases = (
             ("off", [], ["auto", "off"], "no handoff: automatic sessions are off"),
             ("no progress", [], [], None),
-            ("finished", ["fixes"], ["mark", "report"], "no handoff: the review is finished"),
+            ("finished", ["triage", "baseline", "group-1", "seams", "fixes"], ["mark", "report"],
+             "no handoff: the review is finished"),
         )
         for name, steps_done, command, expected in cases:
             with self.subTest(name=name):
@@ -987,10 +1293,11 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("no handoff: no step marked since the last automatic session started", error)
 
     def test_handoff_refuses_after_max_automatic_sessions_in_a_row(self):
-        self.start_auto_review("--max", "1")
+        work = self.start_auto_review("--max", "1")
         self.review("handoff")
         self.stop_hook([])
         self.take_handoff()
+        write_steps(work, [*load_steps(work), "group-1"])
         self.review("mark", "seams")
 
         error = self.read_review_error("handoff")
@@ -1005,6 +1312,14 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertEqual(self.take_handoff(), "handoff: held (1 background run(s) still going)\n")
 
         self.stop_hook([{"id": "b1", "type": "shell", "status": "completed"}])
+        self.assertEqual(self.take_handoff(), "handoff: go\n")
+
+    def test_handoff_goes_while_only_monitors_run(self):
+        self.start_auto_review()
+        self.review("handoff")
+        self.stop_hook([{"id": "m1", "type": "monitor", "status": "running",
+                         "description": "live updates for artifact (auto-armed on publish)"}])
+
         self.assertEqual(self.take_handoff(), "handoff: go\n")
 
     def test_handoff_take_drops_the_marker_when_the_turn_gave_no_answer(self):
@@ -1047,7 +1362,7 @@ class ReviewScriptTest(unittest.TestCase):
                 self.assertIn("handoff take needs --session and --reason", error)
 
     def test_stop_hook_is_silent_without_a_marker_or_with_bad_input(self):
-        handoff_folder = self.top / "home" / ".cache" / "hey-review-my-code" / "handoff"
+        handoff_folder = self.top / "home" / ".cache" / "hey-review-my-work" / "handoff"
         cases = ("not json", json.dumps({"session_id": "../escape"}), json.dumps({"session_id": "session-9"}),
                  json.dumps(["a list"]))
         for hook_input in cases:
@@ -1061,15 +1376,16 @@ class ReviewScriptTest(unittest.TestCase):
         work, _state = self.init_review("--whole")
         group = {"name": "app", "files": ["src/app.py"], "judged": {"correctness": ["src/app.py"]}, "risk": "high"}
         (work / "review.json").write_text(json.dumps({"groups": [group], "areas": ["correctness"]}))
+        write_steps(work, ["triage", "baseline"])
 
-        error = self.read_review_error("mark", "group-1")
+        error = self.read_review_error("mark", "group-1", *GROUP_COUNTS)
 
         self.assertIn("group 1 is high-risk; record groups[0].secondPass ('Ran: ...' or 'Not run: <reason>') "
                       "before mark group-1", error)
-        self.assertEqual(load_steps(work), [])
+        self.assertEqual(load_steps(work), ["triage", "baseline"])
         group["secondPass"] = "Ran: second reader on the cache code."
         (work / "review.json").write_text(json.dumps({"groups": [group], "areas": ["correctness"]}))
-        self.assertIn("steps done: group-1", self.review("mark", "group-1"))
+        self.assertIn("steps done: triage, baseline, group-1", self.review("mark", "group-1", *GROUP_COUNTS))
 
     def write_old_review(self, work):
         """Writes a review recorded with the nine old areas: integration finding I1 with its applied patch."""
@@ -1160,12 +1476,13 @@ class ReviewScriptTest(unittest.TestCase):
         self.write("code dir/tests/.pytest_cache/v/cache/nodeids", "[]\n", folder=folder)
         work, state = self.init_review("--path", "code dir", cwd=folder)
         self.assertEqual(state["root_kind"], "folder")
-        self.assertTrue(str(work).startswith(str(self.top / "home" / ".cache" / "hey-review-my-code")))
+        self.assertTrue(str(work).startswith(str(self.top / "home" / ".cache" / "hey-review-my-work")))
         self.assertEqual([(entry["path"], entry["added"]) for entry in state["files"]], [("code dir/a.py", 2)])
         self.assertIn("mode: whole", self.review("status", cwd=folder))
 
     def test_status_and_check_reuse(self):
         work, _state = self.init_review()
+        write_steps(work, ["triage"])
         self.review("mark", "baseline")
         self.review("artifact", "slug-1", "v1")
         self.review("check", "record", "make test", "3 passed")
@@ -1175,7 +1492,7 @@ class ReviewScriptTest(unittest.TestCase):
         }}
         (work / "review.json").write_text(json.dumps(review))
         status = self.review("status")
-        self.assertIn("steps done: baseline", status)
+        self.assertIn("steps done: triage, baseline", status)
         self.assertIn("findings: 2 (fixed 1, open 1; blocker 1, nit 1)", status)
         self.assertIn("artifact: slug-1 version v1", status)
         self.assertIn("code since init: unchanged", status)
@@ -1201,6 +1518,32 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertIn("areas: task, correctness\n", status)
         self.assertIn("areas skipped:\n  ux: No user-facing change.\n", status)
 
+    def test_status_prints_fields_and_criteria_files_of_the_triage_record(self):
+        work, _state = self.init_review()
+        review = {"task": "Tune wave 3.", "fields": ["level design"], "areas": ["task", "field-level-design"],
+                  "criteriaFiles": {"level design": ".claude/review-criteria/level-design.md"}}
+        (work / "review.json").write_text(json.dumps(review))
+
+        status = self.review("status")
+
+        self.assertIn("fields: level design\nareas: task, field-level-design\n"
+                      "criteria files: level design .claude/review-criteria/level-design.md\n", status)
+
+    def test_review_of_the_earlier_work_skill_is_outdated_and_only_status_and_finish_accept_it(self):
+        work, state = self.init_review()
+        for entry in state["files"]:
+            del entry["lens"]
+        (work / "state.json").write_text(json.dumps(state))
+        expected_note = ("recorded by the earlier hey-review-my-work, which this version cannot continue; run finish, "
+                         "then init to start the review again")
+
+        status = self.review("status")
+        error = self.read_review_error("mark", "triage")
+
+        self.assertEqual(status, f"state: outdated\nwork dir: {work}\nreview: {expected_note}\n")
+        self.assertEqual(error, f"error: {work}: {expected_note}\n")
+        self.assertEqual(self.review("finish"), f"archived: {work.parent / '_done' / work.name} (in-progress)\n")
+
     def test_status_without_triage_record_prints_no_triage_lines(self):
         self.init_review()
         status = self.review("status")
@@ -1220,8 +1563,7 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertTrue(self.review("status").startswith("state: in-progress\n"))
         finding = {"id": "B1", "severity": "blocker"}
         (work / "review.json").write_text(json.dumps({"sections": {"correctness": {"findings": [finding]}}}))
-        write_steps(work, ["fixes"])
-        self.review("mark", "report")
+        write_steps(work, ["fixes", "report"])
         self.assertTrue(self.review("status").startswith("state: findings-open\n"))
         finding["status"] = "fixed"
         (work / "review.json").write_text(json.dumps({"sections": {"correctness": {"findings": [finding]}}}))
@@ -1703,9 +2045,17 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertEqual(statuses["src/app.py"], "referenced")
         self.assertEqual(statuses["src/until.py"], "unreferenced")
         self.assertEqual(statuses["src/page.html"], "no-test-kind")
-        self.assertEqual(statuses[".gitignore"], "no-test-kind")
+        self.assertNotIn(".gitignore", entries)
         self.assertIn("  unreferenced src/until.py\n", output)
         self.assertIn("  referenced   src/app.py  <- tests/test_app.py (import+name)\n", output)
+
+    def test_test_map_leaves_out_source_files_the_change_deletes(self):
+        work, state = self.init_review()
+        self.group_all_source_files(work, state)
+
+        self.review("test-map")
+
+        self.assertEqual(sorted(self.read_test_map(work)), ["src/app.py", "src/extra file.py", "src/new mod.py"])
 
     def test_test_map_compares_names_by_one_key_and_links_sources_via_linked_sources(self):
         self.write("application/controllers/achievement_controller.php", "<?php\n")
@@ -1895,7 +2245,7 @@ class ReviewScriptTest(unittest.TestCase):
 
     def test_new_names_reports_data_and_large_files_it_did_not_search(self):
         self.commit_files({
-            "config/app.yaml": "handler: data_only_name\n",
+            "data/app.yaml": "handler: data_only_name\n",
             "art/scan.tif": "data_only_name\n",
             "src/large.py": "# large_only_name\n" + "X = 1\n" * 360_000,
         })
@@ -2541,12 +2891,13 @@ class ReviewScriptTest(unittest.TestCase):
             "src/other.py": "from calc import keep_me\n",
             "docs/usage.md": "Call compute_total for sums.\n",
             "config/app.yaml": "handler: compute_total\n",
+            "data/jobs.json": '{"handler": "compute_total"}\n',
         })
         self.write(
             "src/calc.py", "def sum_items(items):\n    return sum(items)\n\n\ndef keep_me():\n    return sum_items([])\n",
         )
 
-    def test_removed_names_lists_declarations_gone_from_head_code_with_docs_hits(self):
+    def test_removed_names_lists_declarations_gone_from_head_code_with_docs_and_config_hits(self):
         self.commit_renamed_function()
         self.init_review("--base", "HEAD")
 
@@ -2554,7 +2905,8 @@ class ReviewScriptTest(unittest.TestCase):
 
         self.assertEqual(output.splitlines(), [
             "removed names: 1 of 2 declared on deleted lines",
-            "  compute_total  function  src/calc.py:1  renamed to sum_items  still in docs or data: docs/usage.md:1",
+            "  compute_total  function  src/calc.py:1  renamed to sum_items  still in docs, config or data: "
+            "docs/usage.md:1 (+1 more)",
             "not searched: data files (1)",
         ])
 
@@ -2566,8 +2918,8 @@ class ReviewScriptTest(unittest.TestCase):
 
         self.assertEqual(output.splitlines(), [
             "removed names: 1 of 2 declared on deleted lines",
-            "  compute_total  function  src/calc.py:1  renamed to sum_items  still in docs or data: docs/usage.md:1 "
-            "(+1 more)",
+            "  compute_total  function  src/calc.py:1  renamed to sum_items  still in docs, config or data: "
+            "docs/usage.md:1 (+2 more)",
         ])
 
     def test_removed_names_skips_comment_words_and_removed_uses(self):
@@ -2585,7 +2937,7 @@ class ReviewScriptTest(unittest.TestCase):
 
         self.assertEqual(output.splitlines(), [
             "removed names: 1 of 1 declared on deleted lines",
-            "  old_helper  function  src/tools.py:4  still in docs or data: README.md:3",
+            "  old_helper  function  src/tools.py:4  still in docs, config or data: README.md:3",
         ])
 
     def test_removed_names_in_merge_request_mode_reads_pushed_head_only(self):
@@ -3479,7 +3831,7 @@ class ReviewScriptTest(unittest.TestCase):
 
         self.assertEqual({entry["path"] for entry in state["files"]},
                          {"src/app.py", "README.md", "src/new mod.py", "src/extra file.py", "src/old name.py"})
-        self.assertTrue(str(work).startswith(str(self.repo / ".git" / "hey-review-my-code")))
+        self.assertTrue(str(work).startswith(str(self.repo / ".git" / "hey-review-my-work")))
 
     def save_merge_request_fix(self):
         self.git(self.repo, "stash", "--quiet", "--include-untracked")
@@ -3569,7 +3921,7 @@ class ReviewScriptTest(unittest.TestCase):
 
         output = self.review("init", "--base", "HEAD", "--path", "new\nline.py")
 
-        self.assertEqual(output.splitlines()[-1], '  source    +1 -0  ~0.0k  "new\\nline.py"')
+        self.assertEqual(output.splitlines()[-1], '  source    code  +1 -0  ~0.0k  "new\\nline.py"')
 
     def test_submodule_pointer_is_its_own_class_and_needs_no_group(self):
         sub = self.repo / "sub"
@@ -3582,14 +3934,16 @@ class ReviewScriptTest(unittest.TestCase):
         self.git(sub, "commit", "--quiet", "-am", "two")
         self.write("src/app.py", "def run():\n    return 7\n")
         work, state = self.init_review("--base", "HEAD")
-        (work / "review.json").write_text(json.dumps({"groups": [{"name": "app", "files": ["src/app.py"]}]}))
+        review = {"task": "Return 7.", "areas": CODE_AREAS, "profile": CODE_PROFILE,
+                  "groups": [{"name": "app", "files": ["src/app.py"]}]}
+        (work / "review.json").write_text(json.dumps(review))
 
         self.assertEqual({entry["path"]: entry["class"] for entry in state["files"]},
                          {"sub": "submodule", "src/app.py": "source"})
-        self.assertIn("files read: 1 of 1 source and test", self.review("mark", "triage"))
+        self.assertIn("read 1 of 1 files: code 1 of 1; excluded: 0", self.review("mark", "triage"))
         self.assertEqual(self.review("new-names").splitlines(), ["new names: 0 declared on added lines, 0 new words"])
 
-    def test_file_over_two_megabytes_is_unread_data_in_every_mode(self):
+    def test_file_over_two_megabytes_is_unread_binary_in_every_mode(self):
         self.write("src/large.py", "X = 1\n" * 360_000)
         for arguments in (["--base", "HEAD"], ["--whole", "--path", "src/large.py"]):
             with self.subTest(arguments=arguments):
@@ -3597,7 +3951,7 @@ class ReviewScriptTest(unittest.TestCase):
                 work = Path(output.splitlines()[0].removeprefix("work dir: "))
                 files = {entry["path"]: entry for entry in json.loads((work / "state.json").read_text())["files"]}
 
-                self.assertEqual((files["src/large.py"]["class"], files["src/large.py"]["binary"]), ("data", True))
+                self.assertEqual((files["src/large.py"]["class"], files["src/large.py"]["binary"]), ("binary", True))
                 self.assertIn("  src/large.py  (over 2 MB, not read)", output)
 
     def test_text_file_marked_minus_diff_is_read_as_source(self):
@@ -3739,6 +4093,938 @@ class ReviewScriptTest(unittest.TestCase):
         self.assertEqual(results, [(0, "")] * 20)
         listed = self.review("check", "list").splitlines()
         self.assertEqual(sorted(line.split("  ")[1] for line in listed), sorted(f"check {n}" for n in range(20)))
+
+
+class OtherWorkScriptTest(ScriptTestCase):
+    """Runs review.py on other work in a temporary home, against a git repository of documents and data and a plain
+    folder, both with spaces in their paths."""
+
+    TEMP_PREFIX = "work test "
+
+    def setUp(self):
+        super().setUp()
+        top = self.top
+        self.repo = top / "work repo"
+        self.git(top, "init", "--quiet", str(self.repo))
+        self.write(self.repo, "docs/design.md", "# Design\n\nForty units.\n")
+        self.write(self.repo, "data/level 1.json", '{"units": 40}\n')
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "--quiet", "-m", "initial")
+        self.git(self.repo, "checkout", "--quiet", "-b", "feature")
+        self.write(self.repo, "data/level 1.json", '{"units": 46}\n')
+        self.git(self.repo, "commit", "--quiet", "-am", "more units")
+
+    def write(self, folder, relative, content):
+        path = folder / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+    def run_review(self, *args, cwd=None, script=SCRIPT):
+        return subprocess.run(
+            [sys.executable, str(script), *args], cwd=cwd or self.repo, capture_output=True, text=True, env=self.env,
+        )
+
+    def init_work(self, *args, cwd=None):
+        result = self.run_review("init", *args, cwd=cwd)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        first_line = result.stdout.splitlines()[0]
+        self.assertTrue(first_line.startswith("work dir: "), result.stdout)
+        work = Path(first_line.removeprefix("work dir: "))
+        return work, json.loads((work / "state.json").read_text())
+
+
+class OtherWorkInitTest(OtherWorkScriptTest):
+    def test_branch_review_lists_files_changed_since_the_base(self):
+        work, state = self.init_work()
+
+        self.assertEqual(work.parent, self.repo / ".git" / "hey-review-my-work")
+        self.assertEqual((state["mode"], state["base_ref"], state["root"]), ("diff", "main", str(self.repo)))
+        self.assertEqual([entry["path"] for entry in state["files"]], ["data/level 1.json"])
+
+    def test_since_head_reviews_only_uncommitted_changes(self):
+        self.write(self.repo, "docs/design.md", "# Design\n\nForty-six units.\n")
+
+        _work, state = self.init_work("--since", "HEAD")
+
+        self.assertEqual([entry["path"] for entry in state["files"]], ["docs/design.md"])
+
+    def test_whole_review_lists_every_file(self):
+        _work, state = self.init_work("--whole")
+
+        self.assertEqual(state["mode"], "whole")
+        self.assertEqual({entry["path"] for entry in state["files"]}, {"docs/design.md", "data/level 1.json"})
+
+    def test_generated_attribute_makes_the_file_generated(self):
+        self.write(self.repo, ".gitattributes", "data/*.json linguist-generated\n")
+
+        _work, state = self.init_work("--whole")
+
+        classes = {entry["path"]: entry["class"] for entry in state["files"]}
+        self.assertEqual(classes, {".gitattributes": "config", "docs/design.md": "prose",
+                                   "data/level 1.json": "generated"})
+
+    def test_plain_folder_is_reviewed_whole_in_the_cache_folder(self):
+        folder = self.top / "plain folder"
+        self.write(folder, "notes.md", "# Notes\n")
+
+        work, state = self.init_work(cwd=folder)
+
+        self.assertEqual(work.parent.parent, self.top / "home" / ".cache" / "hey-review-my-work")
+        self.assertEqual((state["mode"], state["root_kind"]), ("whole", "folder"))
+        self.assertEqual([entry["path"] for entry in state["files"]], ["notes.md"])
+
+    def test_base_in_plain_folder_is_refused(self):
+        folder = self.top / "plain folder"
+        self.write(folder, "notes.md", "# Notes\n")
+
+        result = self.run_review("init", "--base", "main", cwd=folder)
+
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr.strip(), "error: --base, --since and --mr need a git repository")
+
+    def test_new_review_archives_the_earlier_one(self):
+        first, _state = self.init_work()
+
+        second, _state = self.init_work()
+
+        self.assertEqual(sorted(path.name for path in (first.parent / "_done").iterdir()), [first.name])
+        self.assertTrue((second / "state.json").is_file())
+
+
+DESIGN = "# Design\n\nIntro.\n\n## Waves\n\nForty units.\n\n## Boss\n\nBig.\n"
+BOSS_FIELDS = "".join(f'    "f{number}": {number},\n' for number in range(1, 25)) + '    "f25": 25\n'
+LEVEL = '{\n  "intro": 1,\n  "boss": {\n' + BOSS_FIELDS + '  },\n  "outro": 2\n}\n'
+TABLE = "name,cost\nsword,10\nshield,12\nbow,8\n"
+
+
+class FileClassTest(OtherWorkScriptTest):
+    def setUp(self):
+        super().setUp()
+        self.bin = self.top / "bin"
+        self.bin.mkdir()
+        (self.bin / "git").symlink_to(shutil.which("git"))
+        self.env["PATH"] = str(self.bin)
+
+    def add_converter(self, name):
+        script = self.bin / name
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+
+    def write_bytes(self, relative, content):
+        path = self.repo / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    def read_classes(self, state):
+        return {entry["path"]: entry["class"] for entry in state["files"]}
+
+    def test_whole_review_sorts_files_into_classes(self):
+        self.write(self.repo, "tools/build.py", "print(1)\n")
+        self.write(self.repo, "package-lock.json", "{}\n")
+        self.write_bytes("art/icon.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        self.write_bytes("art/brush.psd", b"8BPS\0\1\0\0")
+
+        _work, state = self.init_work("--whole")
+
+        self.assertEqual(self.read_classes(state), {
+            "docs/design.md": "prose", "data/level 1.json": "data", "tools/build.py": "source",
+            "package-lock.json": "generated", "art/icon.png": "image", "art/brush.psd": "binary",
+        })
+
+    def test_office_file_without_converter_is_binary_with_install_hint(self):
+        self.write_bytes("docs/spec.docx", b"PK\3\4\0\0")
+
+        _work, state = self.init_work("--whole", "--path", "docs/spec.docx")
+
+        self.assertEqual(
+            [(entry["class"], entry.get("note")) for entry in state["files"]],
+            [("binary", "no converter; install pandoc to read it")],
+        )
+
+    def test_office_file_in_a_test_folder_is_unread_binary_without_converter_or_hint(self):
+        self.add_converter("pandoc")
+        self.write_bytes("tests/fixtures/spec.docx", b"PK\3\4\0\0")
+        self.write_bytes("tests/fixtures/old.doc", b"\xd0\xcf\x11\xe0\0\0")
+
+        _work, state = self.init_work("--whole", "--path", "tests/fixtures")
+
+        self.assertEqual(
+            {entry["path"]: (entry["class"], entry.get("converter"), entry.get("note")) for entry in state["files"]},
+            {"tests/fixtures/spec.docx": ("binary", None, None), "tests/fixtures/old.doc": ("binary", None, None)},
+        )
+
+    def test_office_file_with_converter_is_read_through_it(self):
+        self.add_converter("soffice")
+        self.write_bytes("data/costs.xlsx", b"PK\3\4\0\0")
+
+        _work, state = self.init_work("--whole", "--path", "data/costs.xlsx")
+
+        self.assertEqual(
+            [(entry["class"], entry.get("converter"), entry["tokens"]) for entry in state["files"]],
+            [("data", "soffice", None)],
+        )
+
+    def test_whole_text_file_size_is_its_bytes_in_tokens(self):
+        _work, state = self.init_work("--whole", "--path", "docs/design.md")
+
+        size = len("# Design\n\nForty units.\n")
+        self.assertEqual([entry["tokens"] for entry in state["files"]], [-(-size // 4)])
+
+
+class ReadingUnitTest(OtherWorkScriptTest):
+    def setUp(self):
+        super().setUp()
+        self.write(self.repo, "docs/design.md", DESIGN)
+        self.write(self.repo, "data/level 1.json", LEVEL)
+        self.write(self.repo, "data/items.csv", TABLE)
+        self.git(self.repo, "commit", "--quiet", "-am", "content")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "--quiet", "-m", "table")
+
+    def read_units(self, path):
+        _work, state = self.init_work("--since", "HEAD")
+        units = {entry["path"]: entry.get("units") for entry in state["files"]}
+        self.assertIn(path, units, state["files"])
+        return units[path]
+
+    def test_changed_prose_line_reads_its_section(self):
+        self.write(self.repo, "docs/design.md", DESIGN.replace("Forty units.", "Forty-six units."))
+
+        self.assertEqual(self.read_units("docs/design.md"), [[5, 8]])
+
+    def test_deleted_prose_line_reads_the_section_it_was_in(self):
+        self.write(self.repo, "docs/design.md", DESIGN.replace("Big.\n", ""))
+
+        self.assertEqual(self.read_units("docs/design.md"), [[9, 10]])
+
+    def test_comment_in_code_fence_does_not_split_the_section(self):
+        guide = "# Install\n\nRun:\n\n```bash\n# fetch the tools\ngit clone x\n```\n\nThen make.\n\n# Usage\nRun it.\n"
+        self.write(self.repo, "docs/guide.md", guide)
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "--quiet", "-m", "guide")
+        self.write(self.repo, "docs/guide.md", guide.replace("Then make.", "Then run make."))
+
+        self.assertEqual(self.read_units("docs/guide.md"), [[1, 11]])
+
+    def test_changed_data_line_reads_its_record_and_ten_lines_around(self):
+        self.write(self.repo, "data/level 1.json", LEVEL.replace('"f1": 1,', '"f1": 2,'))
+
+        self.assertEqual(self.read_units("data/level 1.json"), [[1, 29]])
+
+    def test_top_level_data_line_reads_ten_lines_around(self):
+        self.write(self.repo, "data/level 1.json", LEVEL.replace('"outro": 2', '"outro": 3'))
+
+        self.assertEqual(self.read_units("data/level 1.json"), [[20, 31]])
+
+    def test_changed_table_row_reads_the_header_and_the_row(self):
+        self.write(self.repo, "data/items.csv", TABLE.replace("shield,12", "shield,14"))
+
+        self.assertEqual(self.read_units("data/items.csv"), [[1, 1], [3, 3]])
+
+    def test_list_prints_the_files_of_the_newest_review(self):
+        self.write(self.repo, "data/items.csv", TABLE.replace("shield,12", "shield,14"))
+        work, _state = self.init_work("--since", "HEAD")
+
+        result = self.run_review("list")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "files: 1 (data 1), +1 -1")
+        self.assertRegex(result.stdout.splitlines()[2],
+                         r"^  data +work  \+1 -1  ~\d+\.\dk  data/items\.csv  \(lines 1, 3\)$")
+        self.assertTrue(work.is_dir())
+
+
+class OtherWorkTriageBase(OtherWorkScriptTest):
+    """A whole review of the test repository with helpers to record its triage and mark steps; no tests."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(self.repo, "tools/build.py", "print(1)\n")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "--quiet", "-m", "tool")
+        self.work, self.state = self.init_work("--whole")
+
+    def write_review(self, **changes):
+        review = {
+            "task": "Level 1 matches the design",
+            "fields": ["level design"],
+            "areas": WORK_AREAS,
+            "groups": [{"name": "Level 1", "files": ["docs/design.md", "data/level 1.json"]}],
+            "excluded": {"tools/build.py": "reviewed by hey-review-my-code"},
+        }
+        review.update(changes)
+        (self.work / "review.json").write_text(json.dumps(review))
+
+    def mark(self, step, candidates=0, proofs=0):
+        counts = ["--candidates", str(candidates), "--proofs", str(proofs)] if step.startswith("group-") else []
+        return self.run_review("mark", step, *counts)
+
+    def judged_group(self):
+        files = ["docs/design.md", "data/level 1.json"]
+        return {"name": "Level 1", "files": files, "judged": judge_by_all(files)}
+
+    def mark_in_order(self, *steps):
+        for step in steps:
+            result = self.mark(step)
+            self.assertEqual(result.returncode, 0, f"mark {step}: {result.stderr}")
+
+
+class OtherWorkTriageTest(OtherWorkTriageBase):
+
+    def test_complete_triage_is_marked_with_its_coverage(self):
+        self.write_review()
+
+        result = self.mark("triage")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "read 2 of 3 files: code 0 of 1, other work 2 of 2; excluded: 1",
+            "steps done: triage",
+        ])
+
+    def test_file_in_no_group_is_refused(self):
+        self.write_review(groups=[{"name": "Design", "files": ["docs/design.md"]}])
+
+        result = self.mark("triage")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr.splitlines()[1:], [
+            "other work files in no group and not excluded (1):", "  data/level 1.json",
+        ])
+
+    def test_code_file_in_no_group_and_not_excluded_is_refused(self):
+        self.write_review(excluded={})
+
+        result = self.mark("triage")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr.splitlines()[1:], [
+            "code files in no group and not excluded (1):", "  tools/build.py",
+        ])
+
+    def test_code_file_in_a_group_counts_as_read(self):
+        self.write_review(
+            groups=[{"name": "Level 1", "files": ["docs/design.md", "data/level 1.json", "tools/build.py"]}],
+            excluded={}, areas=BOTH_LENS_AREAS, profile=CODE_PROFILE,
+        )
+
+        result = self.mark("triage")
+
+        self.assertEqual((result.returncode, result.stdout.splitlines()[0]),
+                         (0, "read 3 of 3 files: code 1 of 1, other work 2 of 2; excluded: 0"))
+
+    def test_missing_goal_fields_and_areas_are_named(self):
+        self.write_review(task="", fields=None, areas=[])
+
+        result = self.mark("triage")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr.splitlines(), [
+            "error: the triage record in review.json is not complete:",
+            "\"task\": the goal the work is checked against, from the task or the Goal question",
+            "\"fields\": the list of fields the other work belongs to, such as [\"level design\"]",
+            "\"areas\": the ids of the areas that judge every group",
+        ])
+
+    def test_two_groups_need_the_sessions_answer(self):
+        two_groups = [{"name": "Design", "files": ["docs/design.md"]}, {"name": "Data", "files": ["data/level 1.json"]}]
+        self.write_review(groups=two_groups)
+
+        result = self.mark("triage")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr.splitlines()[1:], [
+            "\"sessions\": \"manual\" or \"auto\", the answer to the Sessions question for 2 reading groups",
+        ])
+
+    def test_two_groups_with_the_sessions_answer_pass(self):
+        two_groups = [{"name": "Design", "files": ["docs/design.md"]}, {"name": "Data", "files": ["data/level 1.json"]}]
+        self.write_review(groups=two_groups, sessions="manual")
+
+        result = self.mark("triage")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_status_shows_the_session_plan_and_the_next_group_fit(self):
+        self.write_review()
+        tokens = sum(entry["tokens"] for entry in self.state["files"] if entry["class"] in ("prose", "data"))
+
+        result = self.run_review("status")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0], "state: in-progress")
+        self.assertEqual(lines[3:], [
+            "code since init: unchanged",
+            "steps done: none",
+            "automatic sessions: off",
+            "task: Level 1 matches the design",
+            "fields: level design",
+            "areas: task, robustness, evidence, fit, simplicity, clarity",
+            "findings: 0",
+            "groups: 0 of 1 done; sessions planned: 1",
+            "context budget per session: ~350.0k tokens (CONTEXT_GUARD_FIRST_WARNING)",
+            "read 2 of 3 files: code 0 of 1, other work 2 of 2; excluded: 1",
+            "files judged: task 0 of 2, robustness 0 of 2, evidence 0 of 2, fit 0 of 2, simplicity 0 of 2, "
+            "clarity 0 of 2",
+            f"  group-1 ~{review.format_tokens(tokens)} session 1  Level 1",
+            "next: group-1 Level 1 (session 1 of 1)",
+            f"next group expected context growth: ~{review.format_tokens(review.estimate_group_context(tokens))} "
+            "tokens (provisional, from code reviews); context now: unknown",
+            "patches: none; applied: none",
+            "artifact: none",
+            "worktree: none",
+        ])
+
+    def test_group_before_triage_is_refused(self):
+        self.write_review(groups=[self.judged_group()])
+
+        result = self.mark("group-1")
+
+        self.assertEqual((result.returncode, result.stderr),
+                         (2, "error: mark group-1 comes after triage, baseline; finish and mark them first\n"))
+
+    def test_group_not_judged_by_every_area_is_refused(self):
+        group = self.judged_group()
+        group["judged"]["evidence"] = ["docs/design.md"]
+        self.write_review(groups=[group])
+        self.mark_in_order("triage", "baseline")
+
+        result = self.mark("group-1")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr.splitlines()[1:], ["evidence (1):", "  data/level 1.json"])
+
+    def test_closing_steps_follow_every_group_in_order(self):
+        self.write_review(groups=[self.judged_group()])
+
+        self.mark_in_order("triage", "baseline", "group-1", "seams", "fixes")
+        result = self.mark("report")
+
+        self.assertEqual(result.stdout, "steps done: triage, baseline, group-1, seams, fixes, report\n")
+
+    def test_seams_before_every_group_is_refused(self):
+        self.write_review(groups=[self.judged_group()])
+        self.mark_in_order("triage", "baseline")
+
+        result = self.mark("seams")
+
+        self.assertEqual(result.stderr, "error: mark seams comes after group-1; finish and mark them first\n")
+
+    def test_report_names_every_missing_closing_step(self):
+        self.write_review(groups=[self.judged_group()])
+        self.mark_in_order("triage", "baseline", "group-1")
+
+        result = self.mark("report")
+
+        self.assertEqual(result.stderr, "error: mark report comes after seams, fixes; finish and mark them first\n")
+
+    def test_unknown_step_is_refused(self):
+        result = self.mark("code")
+
+        self.assertEqual(result.stderr,
+                         "error: unknown step code; steps: triage, baseline, group-N, seams, tests, fixes, report\n")
+
+    def test_recorded_report_page_shows_in_status(self):
+        self.write_review()
+
+        recorded = self.run_review("artifact", "a1b2-page", "v3")
+        result = self.run_review("status")
+
+        self.assertEqual(recorded.stdout, "artifact: a1b2-page version v3\n")
+        self.assertIn("artifact: a1b2-page version v3", result.stdout.splitlines())
+
+    def test_status_without_a_review(self):
+        folder = self.top / "empty folder"
+        folder.mkdir()
+
+        result = self.run_review("status", cwd=folder)
+
+        self.assertEqual((result.returncode, result.stdout), (0, "state: none\n"))
+
+    def test_status_with_a_damaged_state_names_the_file(self):
+        (self.work / "state.json").write_text("{broken")
+
+        result = self.run_review("status")
+
+        expected = (f"error: state.json in {self.work} is damaged (Expecting property name enclosed in double quotes: "
+                    "line 1 column 2 (char 1)); restore it or delete the work folder\n")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, "", expected))
+
+
+class GroupRecordTest(OtherWorkTriageBase):
+    """mark group-N records what the work model is fitted from (session, position, context growth, sizes)."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+        design, level = ["docs/design.md"], ["data/level 1.json"]
+        self.write_review(groups=[
+            {"name": "Design", "files": design, "judged": judge_by_all(design)},
+            {"name": "Level 1", "files": level, "judged": judge_by_all(level)},
+        ], sessions="manual")
+
+    def enter_session(self, session_id, context_tokens):
+        """Points CLAUDE_CODE_SESSION_ID at a transcript whose last main-loop entry holds context_tokens."""
+        claude_dir = self.top / "claude config"
+        transcript = claude_dir / "projects" / "-work-repo" / f"{session_id}.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        usage = {"input_tokens": 1_000, "cache_read_input_tokens": context_tokens - 1_000}
+        transcript.write_text(json.dumps({"type": "assistant", "message": {"usage": usage}}) + "\n")
+        self.env["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+        self.env["CLAUDE_CODE_SESSION_ID"] = session_id
+
+    def read_group_records(self):
+        return json.loads((self.work / "state.json").read_text())["groups"]
+
+    def file_tokens(self, path):
+        return next(entry["tokens"] for entry in self.state["files"] if entry["path"] == path)
+
+    def test_groups_of_one_session_record_position_and_growth_from_the_previous_mark(self):
+        self.enter_session("session-a", 40_000)
+        self.run_review("status")
+        self.enter_session("session-a", 50_000)
+        self.mark_in_order("triage", "baseline")
+        self.enter_session("session-a", 120_000)
+        first = self.mark("group-1", candidates=3, proofs=2)
+        self.enter_session("session-a", 170_000)
+        second = self.mark("group-2", candidates=1, proofs=1)
+
+        self.assertEqual((first.returncode, second.returncode), (0, 0), first.stderr + second.stderr)
+        records = self.read_group_records()
+        skill_version = hashlib.sha256((SCRIPT.parent / "SKILL.md").read_bytes()).hexdigest()[:12]
+        design_tokens = self.file_tokens("docs/design.md")
+        self.assertEqual(records["group-1"], {
+            "session": "session-a", "position": 1, "context_before": 50_000, "context_after": 120_000,
+            "code_tokens": 0, "work_tokens": design_tokens, "class_tokens": {"prose": design_tokens},
+            "criteria_tokens": 0, "candidates": 3, "proofs": 2, "skill_version": skill_version, "host": "cli",
+        })
+        self.assertEqual({key: records["group-2"][key] for key in ("position", "context_before", "context_after")},
+                         {"position": 2, "context_before": 120_000, "context_after": 170_000})
+
+    def test_first_group_of_a_new_session_grows_from_its_first_status(self):
+        self.enter_session("session-a", 50_000)
+        self.mark_in_order("triage", "baseline", "group-1")
+        self.enter_session("session-b", 30_000)
+        self.run_review("status")
+        self.enter_session("session-b", 90_000)
+
+        self.mark_in_order("group-2")
+
+        record = self.read_group_records()["group-2"]
+        self.assertEqual({key: record[key] for key in ("session", "position", "context_before", "context_after")},
+                         {"session": "session-b", "position": 1, "context_before": 30_000, "context_after": 90_000})
+
+    def test_group_marked_again_keeps_the_record_of_its_first_mark(self):
+        self.enter_session("session-a", 50_000)
+        self.mark_in_order("triage", "baseline")
+        self.enter_session("session-a", 120_000)
+        self.mark_in_order("group-1")
+        self.enter_session("session-a", 125_000)
+
+        self.mark_in_order("group-1")
+
+        record = self.read_group_records()["group-1"]
+        self.assertEqual({key: record[key] for key in ("position", "context_before", "context_after")},
+                         {"position": 1, "context_before": 50_000, "context_after": 120_000})
+
+    def test_group_outside_a_session_records_sizes_without_context(self):
+        self.mark_in_order("triage", "baseline")
+
+        self.mark_in_order("group-2")
+
+        record = self.read_group_records()["group-2"]
+        self.assertEqual({key: record[key] for key in ("session", "position", "context_before", "context_after",
+                                                       "work_tokens")},
+                         {"session": None, "position": None, "context_before": None, "context_after": None,
+                          "work_tokens": self.file_tokens("data/level 1.json")})
+
+    def test_mixed_group_records_code_and_other_work_tokens_by_lens_after_moves(self):
+        files = ["docs/design.md", "tools/build.py"]
+        design, tool = self.file_tokens("docs/design.md"), self.file_tokens("tools/build.py")
+        cases = [("lenses as read", {}, (tool, design)),
+                 ("tool moved to other work", {"tools/build.py": {"lens": "work", "reason": "a level script"}},
+                  (0, design + tool))]
+        for name, moves, (code_tokens, work_tokens) in cases:
+            with self.subTest(name):
+                self.work, self.state = self.init_work("--whole")
+                self.write_review(groups=[{"name": "Mixed", "files": files,
+                                           "judged": judge_by_all(files, BOTH_LENS_AREAS)},
+                                          {"name": "Level 1", "files": ["data/level 1.json"],
+                                           "judged": judge_by_all(["data/level 1.json"])}],
+                                  areas=BOTH_LENS_AREAS, profile=CODE_PROFILE, sessions="manual", excluded={},
+                                  lensMoves=moves)
+                self.mark_in_order("triage", "baseline")
+
+                self.mark_in_order("group-1")
+
+                record = self.read_group_records()["group-1"]
+                self.assertEqual({key: record[key] for key in ("code_tokens", "work_tokens", "class_tokens")},
+                                 {"code_tokens": code_tokens, "work_tokens": work_tokens,
+                                  "class_tokens": {"prose": design, "source": tool}})
+
+    def test_field_criteria_size_is_recorded(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA)
+        review = json.loads((self.work / "review.json").read_text())
+        review["areas"].append("field-level-design")
+        review["criteriaFiles"] = {"level design": LEVEL_DESIGN_PATH}
+        for group in review["groups"]:
+            group["judged"]["field-level-design"] = group["files"]
+        (self.work / "review.json").write_text(json.dumps(review))
+        self.mark_in_order("triage", "baseline")
+
+        self.mark_in_order("group-1")
+
+        self.assertEqual(self.read_group_records()["group-1"]["criteria_tokens"],
+                         -(-len(LEVEL_DESIGN_CRITERIA.encode()) // BYTES_PER_TOKEN))
+
+    def test_group_mark_without_counts_is_refused(self):
+        self.mark_in_order("triage", "baseline")
+
+        result = self.run_review("mark", "group-1")
+
+        self.assertEqual((result.returncode, result.stderr), (2, "error: mark group-1 needs --candidates C --proofs "
+                                                                 "P: the candidates noted in the group and the proofs "
+                                                                 "run for them\n"))
+
+
+APPROVED_HEADER = "Approved: 2026-12-20\n"
+LEVEL_DESIGN_CRITERIA = (
+    "# Review criteria: level design\n\n"
+    "Field: level design\n"
+    "Built: 2026-12-20\n"
+    + APPROVED_HEADER
+    + "Topics from: Unity, \"Level design basics\", <https://unity.com/blog/level-design-basics>\n"
+    "Decisions applied: none\n"
+    "Sources: 4 opened, the last 3 added no criterion\n\n"
+    "## 1. Landmarks orient the player\n\n"
+    "- Check: each area has a landmark visible from its entries.\n"
+    "- Sources: Unity, <https://unity.com/blog/level-design-basics>\n"
+    "  § Landmarks.\n"
+    "- Proof: quote of the level's layout data.\n"
+    "- Added: 2026-12-20\n"
+)
+LEVEL_DESIGN_PATH = ".claude/review-criteria/level-design.md"
+
+
+class ReadingUnitLookupTest(unittest.TestCase):
+    """Sections and records of one file are found once for all its changed lines, with the same ranges per line."""
+
+    def test_every_line_of_nested_data_reads_its_innermost_record(self):
+        lines = ["{", '  "a": {', '    "x": 1,', '    "y": 2', "  },", '  "b": 3', "}"]
+        known = {}
+
+        records = [review.find_record(lines, index, known) for index in range(len(lines))]
+
+        self.assertEqual(records, [(0, 0), (1, 1), (1, 4), (1, 4), (4, 4), (5, 5), (6, 6)])
+
+    def test_every_line_of_markdown_reads_its_section_and_plain_text_its_paragraph(self):
+        lines = ["intro", "# One", "a", "", "b", "## Two", "c"]
+        cases = [(".md", [(0, 0), (1, 4), (1, 4), (1, 4), (1, 4), (5, 6), (5, 6)]),
+                 (".txt", [(0, 2), (0, 2), (0, 2), (0, 6), (4, 6), (4, 6), (4, 6)])]
+        for suffix, sections in cases:
+            with self.subTest(suffix):
+                self.assertEqual(review.list_sections(lines, suffix), sections)
+
+
+class GroupModelTest(unittest.TestCase):
+    """A group's growth: the code model when it has code, else the work model's median for its place in the
+    session, else the code model as a stand-in."""
+
+    def test_without_recorded_groups_the_code_model_stands_in(self):
+        with mock.patch.dict(review.WORK_GROUP_GROWTH_TOKENS, {"first": None, "later": None}):
+            result = review.estimate_group_growth(0, 9_500, 1)
+
+        self.assertEqual(result, (review.estimate_group_context(9_500), "provisional, from code reviews"))
+
+    def test_recorded_medians_apply_by_place_in_the_session(self):
+        cases = [(1, 1, 60_000, "provisional, from 1 run"), (2, 3, 25_000, "provisional, from 3 runs"),
+                 (5, 3, 25_000, "provisional, from 3 runs")]
+        for position, runs, growth, label in cases:
+            with self.subTest(position=position, runs=runs), \
+                    mock.patch.dict(review.WORK_GROUP_GROWTH_TOKENS, {"first": 60_000, "later": 25_000}), \
+                    mock.patch.object(review, "WORK_MODEL_RUNS", runs):
+                self.assertEqual(review.estimate_group_growth(0, 9_500, position), (growth, label))
+
+    def test_group_with_code_uses_the_code_model_over_all_its_tokens(self):
+        with mock.patch.dict(review.WORK_GROUP_GROWTH_TOKENS, {"first": 60_000, "later": 25_000}):
+            result = review.estimate_group_growth(4_000, 9_500, 2)
+
+        self.assertEqual(result, (review.estimate_group_context(13_500), "from code reviews"))
+
+    def test_next_group_position_counts_the_groups_marked_in_this_session(self):
+        state = {"contexts": [
+            {"session": "a", "step": "triage", "context": 1}, {"session": "a", "step": "group-1", "context": 2},
+            {"session": "b", "step": "status", "context": 3}, {"session": "b", "step": "group-2", "context": 4},
+            {"session": "b", "step": "group-3", "context": 5},
+        ]}
+        cases = [("a", 2), ("b", 3), ("c", 1), (None, 1)]
+        for session, position in cases:
+            environment = {"CLAUDE_CODE_SESSION_ID": session} if session else {}
+            with self.subTest(session=session), mock.patch.dict(os.environ, environment, clear=True):
+                self.assertEqual(review.get_next_group_position(state), position)
+
+
+class CriteriaFileTest(unittest.TestCase):
+    def test_valid_file_gives_header_and_criteria_with_wrapped_lines_joined(self):
+        header, criteria, problems = review.check_criteria(LEVEL_DESIGN_CRITERIA)
+
+        self.assertEqual(problems, [])
+        self.assertEqual((header["Field"], header["Approved"]), ("level design", "2026-12-20"))
+        self.assertEqual(criteria, [{"number": 1, "name": "Landmarks orient the player", "entries": {
+            "Check": "each area has a landmark visible from its entries.",
+            "Sources": "Unity, <https://unity.com/blog/level-design-basics> § Landmarks.",
+            "Proof": "quote of the level's layout data.",
+            "Added": "2026-12-20",
+        }}])
+
+    def test_draft_needs_no_approval_date(self):
+        draft = LEVEL_DESIGN_CRITERIA.replace(APPROVED_HEADER, "")
+
+        self.assertEqual(review.check_criteria(draft, is_draft=True)[2], [])
+
+    def test_broken_files_name_their_problem(self):
+        second = "\n## 1. Paths lead somewhere\n\n- Check: x\n- Sources: y\n- Proof: z\n- Added: 2026-12-21\n"
+        cases = [
+            ("not approved", LEVEL_DESIGN_CRITERIA.replace(APPROVED_HEADER, ""), "header Approved: missing"),
+            ("bad date", LEVEL_DESIGN_CRITERIA.replace("Built: 2026-12-20", "Built: today"),
+             "header Built: today is not a date like 2026-12-20"),
+            ("no criteria", LEVEL_DESIGN_CRITERIA.split("## 1.")[0],
+             "no criteria: each is a heading like '## 1. <name>'"),
+            ("entry missing", LEVEL_DESIGN_CRITERIA.replace("- Proof: quote of the level's layout data.\n", ""),
+             "criterion 1: '- Proof:' missing"),
+            ("number reused", LEVEL_DESIGN_CRITERIA + second,
+             "criterion 1: numbers must rise in the order the criteria were added"),
+            ("unknown entry", LEVEL_DESIGN_CRITERIA + "- Severity: high\n", "criterion 1: unknown entries Severity"),
+            ("understood value", LEVEL_DESIGN_CRITERIA + "- Understood: partly\n",
+             "criterion 1: Understood may only say 'named only'"),
+        ]
+        for name, text, problem in cases:
+            with self.subTest(name):
+                self.assertEqual(review.check_criteria(text)[2], [problem])
+
+    def test_saved_path_follows_the_field_area_id(self):
+        self.assertEqual(review.get_criteria_path("Level Design"), LEVEL_DESIGN_PATH)
+
+
+class FieldCriteriaTriageTest(OtherWorkTriageBase):
+    def write_field_review(self, **changes):
+        review = {"areas": [*WORK_AREAS, "field-level-design"],
+                  "criteriaFiles": {"level design": LEVEL_DESIGN_PATH}}
+        review.update(changes)
+        self.write_review(**review)
+
+    def test_field_area_with_approved_criteria_is_marked(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA)
+        self.write_field_review()
+
+        result = self.mark("triage")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], "steps done: triage")
+
+    def test_field_area_without_approved_criteria_is_refused(self):
+        cases = [
+            ("no file named", {"criteriaFiles": {}}, None,
+             f"\"criteriaFiles\": \"level design\": must be {LEVEL_DESIGN_PATH}, the approved criteria the area "
+             "applies"),
+            ("file not saved", {}, None,
+             f"\"criteriaFiles\": \"level design\": {LEVEL_DESIGN_PATH} does not exist; save the approved criteria "
+             "there first"),
+            ("not approved", {}, LEVEL_DESIGN_CRITERIA.replace(APPROVED_HEADER, ""),
+             f"\"criteriaFiles\": \"level design\": {LEVEL_DESIGN_PATH}: header Approved: missing"),
+            ("another field", {}, LEVEL_DESIGN_CRITERIA.replace("Field: level design", "Field: economy"),
+             f"\"criteriaFiles\": \"level design\": {LEVEL_DESIGN_PATH} is for the field 'economy'"),
+            ("area of no field", {"fields": []}, None, "\"areas\": field-level-design names no field of \"fields\""),
+        ]
+        for name, changes, text, problem in cases:
+            with self.subTest(name):
+                saved = self.repo / LEVEL_DESIGN_PATH
+                saved.unlink(missing_ok=True)
+                if text is not None:
+                    self.write(self.repo, LEVEL_DESIGN_PATH, text)
+                self.write_field_review(**changes)
+
+                result = self.mark("triage")
+
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr.splitlines(),
+                                 ["error: the triage record in review.json is not complete:", problem])
+
+
+class CriteriaCommandTest(OtherWorkScriptTest):
+    def test_list_names_each_saved_file_with_its_state(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA)
+        self.write(self.repo, ".claude/review-criteria/economy.md", "Field: economy\n")
+
+        result = self.run_review("criteria")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            ".claude/review-criteria/economy.md: economy, not approved, 0 criteria; 6 problems, shown by: criteria "
+            ".claude/review-criteria/economy.md",
+            f"{LEVEL_DESIGN_PATH}: level design, approved 2026-12-20, 1 criterion",
+        ])
+
+    def test_list_names_one_problem_in_the_singular(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA.replace(APPROVED_HEADER, ""))
+
+        result = self.run_review("criteria")
+
+        self.assertEqual((result.returncode, result.stdout), (0, f"{LEVEL_DESIGN_PATH}: level design, not approved, "
+                                                                 f"1 criterion; 1 problem, shown by: criteria "
+                                                                 f"{LEVEL_DESIGN_PATH}\n"))
+
+    def test_list_without_saved_files_says_so(self):
+        result = self.run_review("criteria")
+
+        self.assertEqual((result.returncode, result.stdout), (0, "no saved criteria in .claude/review-criteria/\n"))
+
+    def test_draft_check_passes_without_approval_and_a_saved_check_refuses_it(self):
+        draft = self.top / "draft.md"
+        draft.write_text(LEVEL_DESIGN_CRITERIA.replace(APPROVED_HEADER, ""))
+
+        as_draft = self.run_review("criteria", str(draft), "--draft")
+        as_saved = self.run_review("criteria", str(draft))
+
+        self.assertEqual((as_draft.returncode, as_draft.stdout),
+                         (0, "criteria ok: level design, not approved, 1 criterion\n"))
+        self.assertEqual((as_saved.returncode, as_saved.stderr),
+                         (2, f"error: {draft} is not valid criteria:\nheader Approved: missing\n"))
+
+
+class OtherWorkEstimateTest(OtherWorkScriptTest):
+    def test_sessions_pack_code_and_other_work_together(self):
+        # Five eighths and a quarter of a session: one session together, where counting each kind apart gives two.
+        code = "x = 1\n" * (SESSION_READ_TOKENS * BYTES_PER_TOKEN * 5 // 8 // 6)
+        notes = "# Notes\n\n" + "word " * (SESSION_READ_TOKENS * BYTES_PER_TOKEN // 4 // 5) + "\n"
+        self.write(self.repo, "tools/build.py", code)
+        self.write(self.repo, "docs/notes.md", notes)
+        code_tokens = -(-len(code.encode()) // BYTES_PER_TOKEN)
+        notes_tokens = -(-len(notes.encode()) // BYTES_PER_TOKEN)
+
+        result = self.run_review("estimate", "--whole", "--path", "tools/build.py", "docs/notes.md")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[1], (
+            f"estimate: reading ~{review.format_tokens(code_tokens + notes_tokens)} tokens, code "
+            f"~{review.format_tokens(code_tokens)}, other work ~{review.format_tokens(notes_tokens)}; sessions 1 "
+            f"(~{review.format_tokens(SESSION_READ_TOKENS)} tokens each, the triage's packing)"))
+
+
+class OtherWorkFixTest(OtherWorkScriptTest):
+    def run_ok(self, *args, cwd=None):
+        result = self.run_review(*args, cwd=cwd)
+        self.assertEqual(result.returncode, 0, f"{args}: {result.stdout}{result.stderr}")
+        return result.stdout
+
+    def create_place(self, prefix, cwd=None):
+        """Runs worktree create and returns the path of the worktree or copy it prints after the prefix."""
+        lines = [line for line in self.run_ok("worktree", "create", cwd=cwd).splitlines() if line.startswith(prefix)]
+        self.assertEqual(len(lines), 1, lines)
+        return Path(lines[0].removeprefix(prefix).split(" (")[0])
+
+    def make_plain_folder(self):
+        folder = self.top / "plain folder"
+        self.write(folder, "notes.md", "# Notes\n\nForty units.\n")
+        return folder
+
+    def test_git_fix_is_saved_as_patch_and_applied_on_request(self):
+        self.init_work()
+        worktree = self.create_place("worktree: ")
+        (worktree / "data/level 1.json").write_text('{"units": 40}\n')
+
+        saved = self.run_ok("patch", "save", "E1")
+        applied = self.run_ok("apply", "E1")
+
+        self.assertIn("E1.patch", saved)
+        self.assertEqual((worktree / "data/level 1.json").read_text(), '{"units": 46}\n')
+        self.assertEqual(applied, "applied: E1\n")
+        self.assertEqual((self.repo / "data/level 1.json").read_text(), '{"units": 40}\n')
+
+    def test_applied_patch_is_not_applied_twice(self):
+        self.init_work()
+        worktree = self.create_place("worktree: ")
+        (worktree / "data/level 1.json").write_text('{"units": 40}\n')
+        self.run_ok("patch", "save", "E1")
+        self.run_ok("apply", "E1")
+
+        result = self.run_ok("apply", "all")
+
+        self.assertEqual(result, "applied: none\nalready applied: E1\n")
+
+    def test_bad_finding_id_is_refused(self):
+        self.init_work()
+
+        result = self.run_review("patch", "save", "e1")
+
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (2, "error: bad finding id e1; expected an area letter of TABREXPKFUDSVLQCN or a field's two or three "
+                "letters, and a number\n"),
+        )
+
+    def test_folder_fix_is_made_in_a_copy_and_applied_on_request(self):
+        folder = self.make_plain_folder()
+        self.init_work(cwd=folder)
+        copy = self.create_place("copy: ", cwd=folder)
+        (copy / "notes.md").write_text("# Notes\n\nForty-six units.\n")
+
+        self.run_ok("patch", "save", "C1", cwd=folder)
+        applied = self.run_ok("apply", "C1", cwd=folder)
+
+        self.assertEqual((copy / "notes.md").read_text(), "# Notes\n\nForty units.\n")
+        self.assertEqual(applied, "applied: C1\n")
+        self.assertEqual((folder / "notes.md").read_text(), "# Notes\n\nForty-six units.\n")
+
+    def test_folder_patch_applied_before_is_not_applied_twice(self):
+        folder = self.make_plain_folder()
+        self.init_work(cwd=folder)
+        copy = self.create_place("copy: ", cwd=folder)
+        (copy / "notes.md").write_text("# Notes\n\nForty-six units.\n")
+        self.run_ok("patch", "save", "C1", cwd=folder)
+        self.run_ok("apply", "C1", cwd=folder)
+
+        result = self.run_ok("apply", "all", cwd=folder)
+
+        self.assertEqual(result, "applied: none\nalready applied: C1\n")
+        self.assertEqual((folder / "notes.md").read_text(), "# Notes\n\nForty-six units.\n")
+
+    def test_git_only_worktree_options_are_refused_in_a_plain_folder(self):
+        folder = self.make_plain_folder()
+        work, _state = self.init_work(cwd=folder)
+        cases = [("link", ["worktree", "link", "notes.md"]), ("base", ["worktree", "create", "--base"])]
+        for name, args in cases:
+            with self.subTest(name):
+                result = self.run_review(*args, cwd=folder)
+
+                self.assertEqual((result.returncode, result.stderr), (2, (
+                    "error: worktree link and --base need a git repository; outside git, worktree create makes a "
+                    "folder copy\n")))
+                self.assertEqual(json.loads((work / "state.json").read_text())["copy"], None)
+
+    def test_finish_refuses_unsaved_copy_edits(self):
+        folder = self.make_plain_folder()
+        self.init_work(cwd=folder)
+        copy = self.create_place("copy: ", cwd=folder)
+        (copy / "notes.md").write_text("changed\n")
+
+        result = self.run_review("finish", cwd=folder)
+
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (2, "error: the folder copy has unsaved edits; patch save or worktree reset first\n"),
+        )
+
+    def test_finish_archives_the_review_and_removes_its_copies(self):
+        folder = self.make_plain_folder()
+        work, _state = self.init_work(cwd=folder)
+        copy = self.create_place("copy: ", cwd=folder)
+
+        result = self.run_ok("finish", cwd=folder)
+
+        self.assertEqual(result, f"archived: {work.parent / '_done' / work.name} (in-progress)\n")
+        self.assertEqual((copy.exists(), copy.with_name(copy.name + "-baseline").exists()), (False, False))
 
 
 if __name__ == "__main__":
