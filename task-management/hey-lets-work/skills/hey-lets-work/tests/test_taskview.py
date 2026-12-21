@@ -1988,6 +1988,33 @@ class BuildWarningTest(TaskFolderTest):
         self.assertEqual([line for line in lines if line.startswith("! ")], [])
 
 
+OVER_CAP_PLAN = PLAN.replace("""   - 3.1 [x] done step
+   - [ ] 3.2 open step — research: 1
+     with a second line
+""", "".join(f"   - 3.{n} [ ] step {n} — follows: src/app.py:1\n" for n in range(1, 14)))
+OVER_CAP_WARNING = ("! Phase: phase 3 has 13 steps, over the cap of 12; move a group of steps with its own goal into a"
+                    " new phase (SKILL.md § Phases, Numbering).")
+
+
+class PhaseSizeWarningTest(TaskFolderTest):
+    """Phase 3 of OVER_CAP_PLAN is the open phase, with 13 steps."""
+
+    def setUp(self):
+        super().setUp()
+        write_task(self.tasks, "sample", plan=OVER_CAP_PLAN)
+        (self.tasks / "ACTIVE").write_text("sample\n")
+
+    def test_state_warns_about_open_phase_over_the_cap(self):
+        lines = run_main("state", "--dir", str(self.root))[1].splitlines()
+
+        self.assertIn(OVER_CAP_WARNING, lines)
+
+    def test_resume_warns_about_open_phase_over_the_cap(self):
+        lines = run_main("resume", "--dir", str(self.root))[1].splitlines()
+
+        self.assertIn(OVER_CAP_WARNING, lines)
+
+
 class ClosedGateWarningTest(TaskFolderTest):
     """Phase 1 of CLOSED_PLAN is a closed build phase."""
 

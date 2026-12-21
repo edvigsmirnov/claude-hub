@@ -57,7 +57,7 @@ pins by hand. The session names the hooks and the desktop rule set are also reco
 `~/.cache/hey-lets-work/titles/` for 30 days, so a session that takes a task of another repository, or continues in
 a new process, still replaces the old task's name.
 
-Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `Worktree:`, `State:`, `Remaining:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`, `Sessions:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
+Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `Worktree:`, `State:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`, `Sessions:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
 
 **Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repository (or with `--dir`); it resolves the task folder like the hook (§ Slug), or takes it from `--task <slug>`.
 
