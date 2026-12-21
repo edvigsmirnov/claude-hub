@@ -19,7 +19,7 @@ QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
 REDIRECT = re.compile(r"(?<![0-9&<>=-])>>?\s*([^\s&|;)<>]+)")
 TEE = re.compile(r"\btee\s+(-a\s+)?([^\s&|;)]+)")
 PYTHON_WRITE = re.compile(r"python3?\b.*(open\([^)]*['\"][wa]b?['\"]|write_text\(|write_bytes\()", re.S)
-TASK_STATE = re.compile(r"\.claude/tasks\b|\.git/hey-review-my-code\b|\b(LOG|STATUS|PLAN|NOTES|candidates)\.md\b")
+TASK_STATE = re.compile(r"\.claude/tasks\b|\.git/hey-review-my-(code|work)\b|\b(LOG|STATUS|PLAN|NOTES|candidates)\.md\b")
 TEMPORARY_VARIABLE = re.compile(r"\b[A-Z]+=\S*(" + "|".join(re.escape(part) for part in TEMPORARY) + ")")
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 

@@ -25,6 +25,8 @@ KIND_CASES = [
 TARGET_CASES = [
     ("sed -i 's/a/b/' .claude/tasks/feature-x/PLAN.md", "task state"),
     ("echo done >> LOG.md", "task state"),
+    ("echo '{}' > .git/hey-review-my-code/review-1/review.json", "task state"),
+    ("echo '{}' > .git/hey-review-my-work/review-1/review.json", "task state"),
     ("echo x > ~/.cache/tool/out.txt", "temporary"),
     ("sed -i 's/a/b/' src/app.py", "source"),
 ]
