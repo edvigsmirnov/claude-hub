@@ -188,6 +188,9 @@ LARGEST_COUNTED_FILE = 2_000_000
 LARGE_FILE_NOTE = "over 2 MB, not read"
 OVER_SIZE_LABEL = "files over 2 MB"
 BINARY_SAMPLE_BYTES = 8000
+# The header of Unity's text serialization. The GameCI .gitattributes for Unity marks these files linguist-generated
+# only to hide them from language statistics; people author them in the Unity Editor, so they are reviewed as data.
+UNITY_YAML_HEADER = re.compile(rb"%YAML [0-9.]+\r?\n%TAG !u! tag:unity3d\.com,")
 # Pack limits for a long git cat-file --batch run, so its memory stays bounded on large repositories.
 CAT_FILE_LIMITS = [
     "-c", "core.packedGitWindowSize=64m", "-c", "core.packedGitLimit=512m", "-c", "core.deltaBaseCacheLimit=64m",
@@ -1029,6 +1032,20 @@ def read_generated_attributes(root, paths):
     return generated
 
 
+def read_generated_files(root, mode, base, head, files):
+    """Returns the paths of the changed files that .gitattributes marks linguist-generated or linguist-vendored,
+    except Unity YAML files."""
+    entries = {entry["path"]: entry for entry in files}
+    generated = set()
+    for path in read_generated_attributes(root, list(entries)):
+        entry = entries[path]
+        is_text = not entry["binary"] and not entry.get("kind")
+        if is_text and UNITY_YAML_HEADER.match(read_content_sample(root, mode, base, head, entry)):
+            continue
+        generated.add(path)
+    return generated
+
+
 def is_test_name(name):
     lower = name.lower()
     stem = name.split(".")[0]
@@ -1747,7 +1764,7 @@ def read_review_target(root, root_kind, arguments):
             raise ReviewError("--base, --since and --mr need a git repository")
         mode, base_ref, base, head, files = describe_folder(root, arguments)
 
-    generated = read_generated_attributes(root, [entry["path"] for entry in files]) if root_kind == "git" else set()
+    generated = read_generated_files(root, mode, base, head, files) if root_kind == "git" else set()
     for entry in files:
         entry["class"] = classify_file(entry["path"], entry["binary"], generated, entry.get("kind"))
         entry["lens"] = get_file_lens(entry["class"])

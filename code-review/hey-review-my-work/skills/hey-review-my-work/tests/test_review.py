@@ -4163,6 +4163,25 @@ class OtherWorkInitTest(OtherWorkScriptTest):
         self.assertEqual(classes, {".gitattributes": "config", "docs/design.md": "prose",
                                    "data/level 1.json": "generated"})
 
+    def test_unity_yaml_file_marked_generated_is_data(self):
+        self.write(self.repo, ".gitattributes", "*.asset linguist-generated\n")
+        self.write(self.repo, "data/shop.asset",
+                   "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!114 &11400000\nMonoBehaviour:\n  price: 40\n")
+
+        _work, state = self.init_work("--whole", "--path", "data/shop.asset")
+
+        self.assertEqual([(entry["path"], entry["class"], entry["lens"]) for entry in state["files"]],
+                         [("data/shop.asset", "data", "work")])
+
+    def test_marked_generated_file_without_unity_header_stays_generated(self):
+        self.write(self.repo, ".gitattributes", "*.asset linguist-generated\n")
+        self.write(self.repo, "data/shop.asset", "price: 40\n%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n")
+
+        _work, state = self.init_work("--whole", "--path", "data/shop.asset")
+
+        self.assertEqual([(entry["path"], entry["class"], entry["lens"]) for entry in state["files"]],
+                         [("data/shop.asset", "generated", None)])
+
     def test_plain_folder_is_reviewed_whole_in_the_cache_folder(self):
         folder = self.top / "plain folder"
         self.write(folder, "notes.md", "# Notes\n")
