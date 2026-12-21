@@ -1024,7 +1024,26 @@ class PositionTest(unittest.TestCase):
 
     def test_total_is_entry_count_when_last_id_has_letter(self):
         phases = taskview.parse_phases(["1. [ ] one", "   - 1.1 [ ] a", "1b. [ ] extra"])
-        self.assertEqual(taskview.describe_position(phases, 0), "Position: phase 1 of 2: one; next step 1.1 (1 of 1)")
+        self.assertEqual(taskview.describe_position(phases, 0), "Position: phase 1 of 2: one; next step 1.1, a (1 of 1)")
+
+    def test_next_step_is_named_by_its_text_before_the_first_dash_or_colon_without_kind(self):
+        cases = [
+            ("   - 1.1 [ ] build — readers at setup — follows: a.py:1 — check: tests", "1.1, readers at setup"),
+            ("   - 1.1 [ ] build — install: copy the skill — check: diff", "1.1, install"),
+            ("   - [ ] 1.1 research (depth: code) — cause of the hang", "1.1, cause of the hang"),
+            ("   - 1.1 [ ] research: 14, 15 — Leak stains: floor stains around drips", "1.1, Leak stains"),
+            ("   - [ ] 1.1 [research (depth: code)] play smoke on 6.7", "1.1, play smoke on 6.7"),
+            ("   - [ ] 1.1 (moved 2026-12-08, user) Install per project", "1.1, Install per project"),
+            ("   - 1.1 [ ] review: real triage on a repository", "1.1, real triage on a repository"),
+            ("   - 1.1 [ ] research (depth: practice) — static app landing pages:", "1.1, static app landing pages"),
+            ("   - 1.1 [ ] the step text is longer than forty characters in all", "1.1, the step text is longer than forty ch..."),
+            ("   - 1.1 [ ]", "1.1"),
+        ]
+        for step_line, expected_label in cases:
+            with self.subTest(step_line=step_line):
+                phases = taskview.parse_phases(["1. [ ] build — one", step_line])
+                self.assertEqual(taskview.describe_position(phases, 0),
+                                 f"Position: phase 1 of 1: build — one; next step {expected_label} (1 of 1)")
 
 
 class NumberingTest(unittest.TestCase):
@@ -1109,7 +1128,7 @@ class ResumeTest(TaskFolderTest):
         self.assertNotIn("# STATUS.md", out)
         self.assertNotIn("! Decisions", out)
         self.assertIn("Position: phase 3 of 5: build — current phase — follows: src/app.py:1 — check: tests; next step"
-                      " 3.2 (2 of 2)", out)
+                      " 3.2, open step (2 of 2)", out)
         self.assertNotIn("! Numbering", out)
 
     def test_prints_approach_line_of_header(self):

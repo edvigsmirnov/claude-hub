@@ -29,6 +29,11 @@ PHASE = re.compile(r"^(\d[0-9A-Za-z]*)\.\s+\[(.)\]")
 STEP = re.compile(
     r"^\s*-\s+(?:\[(?P<before>.)\]\s+)?(?P<id>\d[0-9A-Za-z]*(?:\.[0-9A-Za-z]+)+)(?:\s+\[(?P<after>.)\])?(?:\s|$)"
 )
+STEP_KIND = r"(?:research|design|build|review)"
+# A tag before a step's name: "[build]", "(done ...)", "research: 14, 15 —", "build (depth: code) —", "review:".
+STEP_TAG = re.compile(rf"^(?:\[[^\]]*\]|\([^)]*\)|(?:research|follows):[^—]*—|{STEP_KIND}(?:\s*\([^)]*\))?\s+—|{STEP_KIND}:)\s*")
+STEP_NAME_END = re.compile(r" — |:(?:\s|$)")
+STEP_NAME_WIDTH = 40
 PHASE_ID = re.compile(r"\d+")
 STEP_ID = re.compile(r"\d+\.\d+")
 NUMBERING_IDS_SHOWN = 8
@@ -538,8 +543,26 @@ def describe_position(phases, current):
     open_steps = [index for index, (_, mark) in enumerate(steps) if not is_closed(mark)]
     if open_steps:
         index = open_steps[0]
-        position += f"; next step {steps[index][0]} ({index + 1} of {len(steps)})"
+        step_id = steps[index][0]
+        name = get_step_name(body, step_id)
+        label = f"{step_id}, {name}" if name else step_id
+        position += f"; next step {label} ({index + 1} of {len(steps)})"
     return position
+
+
+def get_step_name(body, step_id):
+    """Return the start of a step's text, without the tags before it, up to the first " — " or colon: the name a
+    report gives beside the step id, since a bare id means nothing to a reader who did not write the plan. Empty for
+    a step without text."""
+    for line in body[1:]:
+        match = STEP.match(line)
+        if match and match.group("id") == step_id:
+            text = line[match.end():].strip()
+            while tag := STEP_TAG.match(text):
+                text = text[tag.end():]
+            name = STEP_NAME_END.split(text, maxsplit=1)[0]
+            return shorten(name.strip(), STEP_NAME_WIDTH)
+    return ""
 
 
 def parse_inbox(lines):

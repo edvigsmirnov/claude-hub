@@ -7,6 +7,7 @@ Commit: <at step end | on request>; Push: <yes | no>
 Sync: <at step end | on request>
 Sessions: <manual | auto>, optionally "auto, max <n>" (automatic sessions in a row, default 20)
 Worktree: <absolute path> on `<branch>`; only when the task has its own worktree
+Readers: <who reads the texts the task writes, e.g. "developers, later readers">; only when the `writing-standards` rule is installed
 
 ## Goal
 

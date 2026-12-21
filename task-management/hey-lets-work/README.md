@@ -19,7 +19,8 @@ or the research behind it. Each build phase ends with a review gate over its cha
 change of code would outgrow one review session; the final review covers only what changed since the gates. Phase
 starts and closes, with planned and final step counts, are recorded in the task's `phases.jsonl`. Ideas and remarks
 that come up during the work go to the plan's inbox; Claude sorts them in at each step end without breaking off the
-current step.
+current step. When the `writing-standards` rule from `writing/writing-standard` is installed, task setup also asks
+who reads the texts the task writes and records the answer in the plan.
 
 Several tasks can run at once in one repository. Every worktree of the repository shares the task folders of the
 main checkout, each Claude Code session keeps the task it was given whatever other sessions do, and
