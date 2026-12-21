@@ -54,7 +54,8 @@ PHASE_RECORD_FIELDS = ("event", "phase", "kind", "time", "commit", "tree", "step
 PHASE_KIND = re.compile(r"[a-z]+")
 SNAPSHOT_TIMEOUT_SECONDS = 60
 ESTIMATE_TIMEOUT_SECONDS = 120
-ESTIMATE_SESSIONS = re.compile(r"^estimate: reading .*; sessions (\d+) ", re.M)
+ESTIMATE_SIZES = re.compile(r"^estimate: reading ~\S+ tokens, code ~(\S+), other work ~(\S+); sessions (\d+) ", re.M)
+REVIEW_SKILL = "hey-review-my-work"
 BUILD_TAG = re.compile(r"(?:^|\s)(?:follows|research):\s*\S")
 APPROACH_REVIEW = re.compile(r"^Approach:.*?;\s*review:\s*((?:none|in)\b.*)$")
 PINS = ".pins"
@@ -71,6 +72,9 @@ SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
 TITLE_RECORD_DAYS = 30
 # Background task states that no longer run; any other state, known or not, holds the handoff.
 FINISHED_TASK_STATES = {"completed", "failed", "killed", "stopped"}
+# Monitors watch for events until they are stopped, such as the live-update monitors the artifacts server arms on
+# every publish, so a running monitor never holds the handoff.
+WATCHER_TASK_TYPES = {"monitor"}
 
 
 def run_git(directory, *args, strip=True):
@@ -1258,7 +1262,7 @@ def build_check_list(folder, root, name):
 def write_working_tree(root):
     """Return the id of a git tree holding the working state, ignored files left out; None outside git.
 
-    It adds the working files to a copy of the index, as hey-review-my-code's `tree-key` does, so both give the same
+    It adds the working files to a copy of the index, as hey-review-my-work's `tree-key` does, so both give the same
     id for one working state, and the real index stays untouched.
     """
     index_path = run_git(root, "rev-parse", "--git-path", "index")
@@ -1414,58 +1418,42 @@ def find_gate_base(folder, phase_id):
     return start["tree"] if start else None
 
 
-def find_review_script(root, skill="hey-review-my-code", file_name="review.py"):
-    """Return the installed script of a review skill, user scope first, else None."""
+def find_review_script(root):
+    """Return the installed review.py of hey-review-my-work, user scope first, else None."""
     for claude_dir in (get_claude_dir(), root / ".claude"):
-        script = claude_dir / "skills" / skill / file_name
+        script = claude_dir / "skills" / REVIEW_SKILL / "review.py"
         if script.is_file():
             return script
     return None
 
 
-def run_review_estimate(root, script, base):
-    """Return (sessions, None) from a review skill's estimate since the base tree, or (None, reason): review.py
-    sizes code, hey-review-my-work's work.py documents, data and images. The reason names the skill."""
-    skill = script.parent.name
+def describe_sessions(sessions, sizes, base):
+    """Words for the review size since the base; a kind the estimate sizes at ~0.0k tokens is left out."""
+    if sessions == 0:
+        return f"no code or other work since {base[:7]}"
+    size = f"{sessions} review session{'s' if sessions != 1 else ''} since {base[:7]}"
+    kinds = [f"{kind} ~{tokens}" for kind, tokens in sizes.items() if tokens != "0.0k"]
+    return f"{size}: {', '.join(kinds)} tokens" if kinds else size
+
+
+def estimate_gate_sessions(root, base):
+    """Return (sessions, {"code": tokens, "other work": tokens}, None) from hey-review-my-work's estimate since the
+    base tree, the tokens as it prints them ("1.2k"), or (None, None, reason)."""
+    script = find_review_script(root)
+    if script is None:
+        return None, None, f"{REVIEW_SKILL} is not installed"
     try:
         result = subprocess.run([sys.executable, "-I", str(script), "estimate", "--since", base], cwd=root,
                                 capture_output=True, text=True, timeout=ESTIMATE_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
-        return None, f"{skill} estimate took over {ESTIMATE_TIMEOUT_SECONDS} s"
+        return None, None, f"{REVIEW_SKILL} estimate took over {ESTIMATE_TIMEOUT_SECONDS} s"
     except OSError as error:
-        return None, f"{skill} estimate did not start: {error}"
-    match = ESTIMATE_SESSIONS.search(result.stdout)
+        return None, None, f"{REVIEW_SKILL} estimate did not start: {error}"
+    match = ESTIMATE_SIZES.search(result.stdout)
     if result.returncode != 0 or not match:
         problem = (result.stderr.strip().splitlines() or ["no sessions line"])[-1]
-        return None, f"{skill} estimate failed: {problem}"
-    return int(match.group(1)), None
-
-
-def describe_sessions(code_sessions, work_sessions, base):
-    """Words for the review size since the base; work_sessions is None when hey-review-my-work is not installed."""
-    total = code_sessions + (work_sessions or 0)
-    if total == 0:
-        return f"no code since {base[:7]}" if work_sessions is None else f"no code or work since {base[:7]}"
-    size = f"{total} review session{'s' if total != 1 else ''} since {base[:7]}"
-    return size if work_sessions is None else f"{size}: code {code_sessions}, work {work_sessions}"
-
-
-def estimate_gate_sessions(root, base):
-    """Return (code sessions, work sessions or None, None) for the change since the base, or (None, None, reason).
-    Work sessions are None when hey-review-my-work is not installed: then only code is sized."""
-    script = find_review_script(root)
-    if script is None:
-        return None, None, "hey-review-my-code is not installed"
-    code_sessions, reason = run_review_estimate(root, script, base)
-    if code_sessions is None:
-        return None, None, reason
-    work_script = find_review_script(root, "hey-review-my-work", "work.py")
-    if work_script is None:
-        return code_sessions, None, None
-    work_sessions, reason = run_review_estimate(root, work_script, base)
-    if work_sessions is None:
-        return None, None, reason
-    return code_sessions, work_sessions, None
+        return None, None, f"{REVIEW_SKILL} estimate failed: {problem}"
+    return int(match.group(3)), {"code": match.group(1), "other work": match.group(2)}, None
 
 
 def build_gate(folder, root, phase_id):
@@ -1480,16 +1468,18 @@ def build_gate(folder, root, phase_id):
     is_phase_end = all(is_closed(mark) for _, mark in parse_steps(body))
     base = find_gate_base(folder, phase_id)
     if base is None:
-        code_sessions, work_sessions = None, None
+        sessions, sizes = None, None
         reason = f"no start or gate recorded for phase {phase_id}; run taskview.py phase start {phase_id}"
     else:
-        code_sessions, work_sessions, reason = estimate_gate_sessions(root, base)
-    size = reason if code_sessions is None else describe_sessions(code_sessions, work_sessions, base)
+        sessions, sizes, reason = estimate_gate_sessions(root, base)
+    size = reason if sessions is None else describe_sessions(sessions, sizes, base)
+    if sessions == 0:
+        return [f"gate: not due ({size})"]
     if is_phase_end:
         return [f"gate: due at phase end ({size})"]
-    if code_sessions is None:
+    if sessions is None:
         return [f"gate: unknown ({size})"]
-    if code_sessions + (work_sessions or 0) > 1:
+    if sessions > 1:
         return [f"gate: due ({size})"]
     return [f"gate: not due ({size})"]
 
@@ -1639,7 +1629,8 @@ def record_handoff_stop(hook_input):
             return
         marker = json.loads(path.read_text(encoding="utf-8"))
         tasks = hook_input.get("background_tasks") or []
-        running = sum(1 for task in tasks if task.get("status") not in FINISHED_TASK_STATES)
+        running = sum(1 for task in tasks
+                      if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES)
         write_json_file(path, {**marker, "stop": {"time": format_utc(get_utc_now()), "background": running}})
 
 

@@ -67,10 +67,9 @@ managed settings block skills-directory plugins, use `/hey-lets-work-save`, `/cl
 Automatic sessions need the plugin's mod too; without it a handoff marker is never taken and the session waits as
 with `Sessions: manual`.
 
-Install `code-review/hey-review-my-code` and `code-review/hey-review-my-work` too: review gates run the first on code
-and the second on other work, and `taskview.py gate` sizes the change since the last gate with both skills'
-`estimate` commands: code with the first, documents, data and images with the second. Without hey-review-my-work
-only code is sized; without hey-review-my-code, `gate` still asks for the gate at each build phase end.
+Install `code-review/hey-review-my-work` too: review gates run it on code and other work alike, and
+`taskview.py gate` sizes the change since the last gate, code, documents, data and images together, with its
+`estimate` command. Without it, `gate` still asks for the gate at each build phase end.
 
 Install `context-efficiency/context-guard` too. A session stops for its context on the guard's note, or before its
 context would pass `CONTEXT_GUARD_FIRST_WARNING` tokens (default `350000`); the skill cannot measure the context

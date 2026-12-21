@@ -821,9 +821,11 @@ class HandoffTest(TaskFolderTest):
         self.assertEqual(err, "")
         return code, out
 
-    def stop(self, *statuses):
-        hook_input = {"session_id": "session-1", "cwd": str(self.root),
-                      "background_tasks": [{"id": f"b{n}", "status": status} for n, status in enumerate(statuses)]}
+    def stop(self, *statuses, tasks=None):
+        """Run the Stop hook with background tasks of these statuses, or with the given task records."""
+        if tasks is None:
+            tasks = [{"id": f"b{n}", "status": status} for n, status in enumerate(statuses)]
+        hook_input = {"session_id": "session-1", "cwd": str(self.root), "background_tasks": tasks}
         with unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(hook_input))):
             code, out, err = run_main("hook", "stop")
         self.assertEqual((code, out, err), (0, "", ""))
@@ -870,6 +872,13 @@ class HandoffTest(TaskFolderTest):
         self.stop("completed", "failed", "killed", "stopped")
         self.assertEqual(self.take(), "handoff: go\n")
         self.assertEqual(self.take(), "handoff: none\n")
+
+    def test_handoff_goes_while_only_monitors_run(self):
+        self.assertEqual(self.handoff()[0], 0)
+        self.stop(tasks=[{"id": "m1", "type": "monitor", "status": "running",
+                          "description": "live updates for artifact (auto-armed on publish)"}])
+
+        self.assertEqual(self.take(), "handoff: go\n")
 
     def test_handoff_needs_a_log_entry_after_an_automatic_session_started(self):
         self.hand_over()
@@ -1976,8 +1985,7 @@ class ClosedGateWarningTest(TaskFolderTest):
         self.assertEqual(self.gate_warnings(), [])
 
 
-HUB_REVIEW_SCRIPT = SCRIPT.parents[4] / "code-review" / "hey-review-my-code" / "skills" / "hey-review-my-code" / "review.py"
-HUB_WORK_SCRIPT = SCRIPT.parents[4] / "code-review" / "hey-review-my-work" / "skills" / "hey-review-my-work" / "work.py"
+HUB_REVIEW_SCRIPT = SCRIPT.parents[4] / "code-review" / "hey-review-my-work" / "skills" / "hey-review-my-work" / "review.py"
 
 
 class GateTest(TaskFolderTest):
@@ -1986,11 +1994,11 @@ class GateTest(TaskFolderTest):
     def setUp(self):
         super().setUp()
         if not HUB_REVIEW_SCRIPT.is_file():
-            self.skipTest("hey-review-my-code is not beside this skill, as it is in the hub repository")
+            self.skipTest("hey-review-my-work is not beside this skill, as it is in the hub repository")
         self.folder = write_task(self.tasks, "sample")
         (self.tasks / "ACTIVE").write_text("sample\n")
         self.claude_dir = self.root / "claude config"
-        script = self.claude_dir / "skills" / "hey-review-my-code" / "review.py"
+        script = self.claude_dir / "skills" / "hey-review-my-work" / "review.py"
         script.parent.mkdir(parents=True)
         shutil.copy2(HUB_REVIEW_SCRIPT, script)
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.claude_dir)
@@ -2032,30 +2040,16 @@ class GateTest(TaskFolderTest):
         base = self.start_phase()
         self.write_code_tokens("src/large.py", 90_000)
 
-        self.assertEqual(self.run_view("gate"), (0, f"gate: due (2 review sessions since {base[:7]})\n", ""))
+        self.assertEqual(self.run_view("gate"),
+                         (0, f"gate: due (2 review sessions since {base[:7]}: code ~101.3k tokens)\n", ""))
 
-    def test_docs_only_change_mid_phase_is_not_due(self):
-        base = self.start_phase()
-        self.write_file("README.md", "# Readme\n")
-
-        self.assertEqual(self.run_view("gate"), (0, f"gate: not due (no code since {base[:7]})\n", ""))
-
-    def install_work_script(self):
-        """Copies the hub's hey-review-my-work work.py beside the copied review.py, as an install puts it."""
-        if not HUB_WORK_SCRIPT.is_file():
-            self.skipTest("hey-review-my-work is not in this repository, as it is in the hub")
-        script = self.claude_dir / "skills" / "hey-review-my-work" / "work.py"
-        script.parent.mkdir(parents=True)
-        shutil.copy2(HUB_WORK_SCRIPT, script)
-
-    def test_work_sizes_documents_and_data_beside_the_code(self):
+    def test_one_estimate_packs_code_and_documents_into_the_same_sessions(self):
         cases = [
-            ("small document", {"README.md": 10}, "not due (1 review session since {base}: code 0, work 1)"),
-            ("code and document", {"src/app.py": 10, "README.md": 10},
-             "due (2 review sessions since {base}: code 1, work 1)"),
-            ("nothing changed", {}, "not due (no code or work since {base})"),
+            ("small document", {"README.md": 400}, "not due (1 review session since {base}: other work ~0.4k tokens)"),
+            ("code and document", {"src/app.py": 70_000, "README.md": 400},
+             "not due (1 review session since {base}: code ~78.8k, other work ~0.4k tokens)"),
+            ("nothing changed", {}, "not due (no code or other work since {base})"),
         ]
-        self.install_work_script()
         base = self.start_phase()
         for name, files, verdict in cases:
             with self.subTest(name):
@@ -2067,7 +2061,6 @@ class GateTest(TaskFolderTest):
                 self.assertEqual(self.run_view("gate"), (0, f"gate: {verdict.format(base=base[:7])}\n", ""))
 
     def test_line_changed_in_a_document_over_one_session_is_due(self):
-        self.install_work_script()
         self.write_code_tokens("docs/large.md", 90_000)
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "large document")
@@ -2075,12 +2068,11 @@ class GateTest(TaskFolderTest):
         self.write_file("docs/large.md", "CD = 34\n" + "AB = 12\n" * 44_999)
 
         self.assertEqual(self.run_view("gate"),
-                         (0, f"gate: due (2 review sessions since {base[:7]}: code 0, work 2)\n", ""))
+                         (0, f"gate: due (2 review sessions since {base[:7]}: other work ~90.0k tokens)\n", ""))
 
-    def test_failed_work_estimate_makes_the_size_unknown_and_names_the_skill(self):
-        self.install_work_script()
-        work_script = self.claude_dir / "skills" / "hey-review-my-work" / "work.py"
-        work_script.write_text("import sys\nsys.exit('error: unknown command estimate')\n")
+    def test_failed_estimate_makes_the_size_unknown_and_names_the_skill(self):
+        script = self.claude_dir / "skills" / "hey-review-my-work" / "review.py"
+        script.write_text("import sys\nsys.exit('error: unknown command estimate')\n")
         self.start_phase()
         self.write_code_tokens("src/app.py", 200_000)
 
@@ -2093,6 +2085,16 @@ class GateTest(TaskFolderTest):
         self.close_open_steps()
 
         self.assertEqual(self.run_view("gate"), (0, f"gate: due at phase end (1 review session since {base[:7]})\n", ""))
+
+    def test_phase_end_with_nothing_changed_since_the_recorded_gate_is_not_due(self):
+        self.start_phase()
+        self.write_file("src/app.py", "print(2)\n")
+        self.run_view("gate", "record", "clean", "src")
+        gate_tree = taskview.write_working_tree(self.root)
+        self.close_open_steps()
+
+        self.assertEqual(self.run_view("gate"),
+                         (0, f"gate: not due (no code or other work since {gate_tree[:7]})\n", ""))
 
     def test_record_makes_the_gate_tree_the_next_base(self):
         self.start_phase()
@@ -2124,8 +2126,8 @@ class GateTest(TaskFolderTest):
 
         at_phase_end = self.run_view("gate")
 
-        self.assertEqual(mid_phase, (0, "gate: unknown (hey-review-my-code is not installed)\n", ""))
-        self.assertEqual(at_phase_end, (0, "gate: due at phase end (hey-review-my-code is not installed)\n", ""))
+        self.assertEqual(mid_phase, (0, "gate: unknown (hey-review-my-work is not installed)\n", ""))
+        self.assertEqual(at_phase_end, (0, "gate: due at phase end (hey-review-my-work is not installed)\n", ""))
 
     def test_phase_without_start_is_unknown(self):
         self.assertEqual(self.run_view("gate"), (0, "gate: unknown (no start or gate recorded for phase 3; "
@@ -2147,8 +2149,8 @@ class GateTest(TaskFolderTest):
 
         _, out, _ = run_main("resume", "--dir", str(self.root))
 
-        self.assertIn(f"\n! Gate: phase 3 due (2 review sessions since {base[:7]}); run the review gate at this step"
-                      " end.\n", out)
+        self.assertIn(f"\n! Gate: phase 3 due (2 review sessions since {base[:7]}: code ~101.3k tokens); run the "
+                      "review gate at this step end.\n", out)
 
     def test_resume_warns_at_phase_end_whatever_the_change_size(self):
         base = self.start_phase()
