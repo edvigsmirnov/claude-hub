@@ -207,7 +207,9 @@ applies, `areas/general.md` for Research adequacy, Robustness, Evidence, Fit wit
 field's saved criteria file with `areas/criteria.md` § Applying. The test pass reads `common.md`, `proof.md` and
 `areas/tests.md`. `areas/sources.md` is for people tracing a criterion to its source; never load it. The Tests,
 Comments and Naming areas check against the rules `test-standards`, `comment-standards` and `naming-standards`. They
-are in context when installed; read a missing one from `${CLAUDE_SKILL_DIR}/../../rules/<name>.md`.
+are in context when installed; read a missing one from `${CLAUDE_SKILL_DIR}/../../rules/<name>.md`. The Comments area
+also checks against the rule `writing-standards` when it is in context; without it, skip those checks and do not
+look for the rule.
 
 When this session wrote the change, review it as someone else's: take the intent from the task and the diff, not
 from memory of writing it, and recheck each assumption the work relies on.

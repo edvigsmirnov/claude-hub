@@ -1,7 +1,7 @@
 # Comment standards
 
-Every comment written or changed meets these criteria, in any language. The repository's own comment conventions
-and lint win where they differ.
+Every comment written or changed meets these criteria, in any language, and those of `writing-standards` where that
+rule is installed. The repository's own comment conventions and lint win where they differ.
 
 1. **Purpose**: a comment states what the code cannot show: why a choice was made, a workaround, an order that
    matters, a warning about code that looks removable, the contract of an interface, or what a regular expression
@@ -18,11 +18,12 @@ and lint win where they differ.
 7. **Interface**: an interface comment says how to use the unit (inputs, outputs, units, ranges, empty or null
    meaning, side effects, errors, preconditions and when it may be called: thread, order), and its cost only when
    callers depend on it; never how it works inside.
-8. **No history**: no change logs, author names, dates or old behaviour; version control keeps them. No
-   commented-out code.
-9. **Self-contained**: a comment states the fact itself. It never names a task, plan, step, phase or note file
-   (`4.2`, `PROJ-101 step 3`, `notes/4.2.md`), even beside the fact: those ids mean nothing once the task closes.
-   Links fit stable external sources: a standard, copied code, an issue on a `TODO` or workaround.
+8. **No history**: no change logs, author names, dates or old behaviour, and no "now", "new" or "previously";
+   version control keeps them. No commented-out code.
+9. **Self-contained**: a comment states the fact itself and stays true without the task that wrote it. A task, plan,
+   step or note file id (`4.2`, `PROJ-101 step 3`, `notes/4.2.md`) stays out even when the comment also states the
+   fact: the id means nothing once the task closes. Links fit stable external
+   sources: a standard, copied code, an issue on a `TODO` or workaround.
 10. **Open work**: a `TODO` names an owner or issue in the repository's format and says what is missing as a task
     someone can act on. A change that does the work deletes the `TODO`.
 11. **No noise**: no position markers, closing-brace labels, boilerplate docs that repeat the signature, or empty
