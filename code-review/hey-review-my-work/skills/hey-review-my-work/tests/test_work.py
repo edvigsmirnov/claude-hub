@@ -503,6 +503,15 @@ class TriageTest(TriageBase):
 
         self.assertEqual((result.returncode, result.stdout), (0, "state: none\n"))
 
+    def test_status_with_a_damaged_state_names_the_file(self):
+        (self.work / "state.json").write_text("{broken")
+
+        result = self.run_work("status")
+
+        expected = (f"error: state.json in {self.work} is damaged (Expecting property name enclosed in double quotes: "
+                    "line 1 column 2 (char 1)); restore it or delete the work folder\n")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, "", expected))
+
 
 class GroupRecordTest(TriageBase):
     """mark group-N records what the work model is fitted from (session, position, context growth, sizes)."""

@@ -47,6 +47,7 @@ from review import (  # noqa: E402
     DOC_SUFFIXES,
     GROUP_STEP,
     SKIPPED_FOLDERS,
+    NoWorkFolderError,
     ReviewError,
     apply_patch,
     archive_earlier_reviews,
@@ -291,7 +292,7 @@ def find_work(arguments):
     for folder in reversed(list_work_folders(get_work_base(root, root_kind))):
         if load_state(folder)["root"] == str(root):
             return folder
-    raise ReviewError("no work review here; run init first")
+    raise NoWorkFolderError("no work review here; run init first")
 
 
 def read_work_target(root, root_kind, arguments):
@@ -860,7 +861,7 @@ def print_triage_record(review):
 def run_status(arguments):
     try:
         work = find_work(arguments)
-    except ReviewError:
+    except NoWorkFolderError:
         print("state: none")
         return
     state = load_state(work)
