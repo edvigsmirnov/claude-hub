@@ -98,8 +98,9 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
    - add `--path P...` to limit any of these to some paths.
    `estimate` takes the same target options except `--mr` and starts no review: it prints the code and other-work
    sizes and the sessions they need; hey-lets-work review gates call it.
-2. `init` always starts a new review: it moves the earlier reviews of this checkout to `_done/` in the work base, and
-   the new review reads nothing from them unless the Earlier review question says so. It prints the work folder,
+2. `init` always starts a new review: it moves the earlier reviews of this checkout to `_done/` in the work base,
+   except those another running Claude Code session holds: they stay open, named on `held:` lines. The new review
+   reads nothing from the archived ones unless the Earlier review question says so. It prints the work folder,
    base, and per file its class, lens and reading size in tokens (code: the whole file, or in a diff its changed
    functions in full; other work: its reading units), the total and the sessions it needs. When `init` stops for a
    missing merge base or unmerged files, tell the user what it printed; for the base, offer `--base HEAD` or the base
