@@ -107,6 +107,11 @@ tokens (default `350000`), the setting the `context-guard` plugin uses for its f
 of `~/.claude/settings.json` to change both. The review measures the context itself, so it stops without the
 plugin; installing `context-efficiency/context-guard` adds its note as a second stop signal.
 
+Install `writing/writing-standard` too: the review then checks documents, comments, commit messages, the merge
+request description, text shown to users and instructions for models in code against its `writing-standards`
+rule. Without it, Clarity checks only that terms are defined, that nothing misleads and that one term names one
+thing.
+
 `/hey-review-my-work-fresh-session` is a mod command and needs a Claude Code version with mods; without them, or
 when managed settings block skills-directory plugins, use `/clear` and `/hey-review-my-work continue`.
 
