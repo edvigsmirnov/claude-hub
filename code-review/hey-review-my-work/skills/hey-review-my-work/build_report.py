@@ -150,6 +150,10 @@ NOT_RUN = re.compile(r"^not run", re.IGNORECASE)
 NOT_RUN_WITH_REASON = re.compile(r"^Not run:\s*\S")
 SENTENCE_END = re.compile(r"[.?!;](?:\s+|$)")
 FIELD_LETTERS = re.compile(r"^[A-Z]{2,3}$")
+# Labels that name the kind of a finding's basis, such as `Project rule (<source>):`. An impact states its effect
+# first and its basis in plain words last (areas/common.md § Rule sources), so it never opens with one of them.
+BASIS_LABEL = re.compile(
+    r"^\s*(Task|Project rule|Field criterion|Counted consistency|Best practice|Field practice)\s*\(")
 TITLE_MAX_WORDS = 12
 SENTENCE_MAX_WORDS = 25
 SUMMARY_MAX_SENTENCES = 2
@@ -413,6 +417,11 @@ def check_finding(problems, finding, where, section, seen_ids, base_folder, cont
     check_title(problems, finding.get("title"), f"{where}.title")
     for key in ("problem", "impact"):
         check_sentences(problems, finding.get(key), f"{where}.{key}")
+    impact = finding.get("impact")
+    label = BASIS_LABEL.match(impact) if has_text(impact) else None
+    if label:
+        problems.append(f"{where}.impact: opens with the label '{label.group(1)} (...)'; state the effect first and "
+                        "end with the basis in plain words (areas/common.md § Rule sources)")
 
     finding_id = finding.get("id")
     if not has_text(finding_id):
@@ -503,6 +512,10 @@ def check_section(problems, section, content, seen_ids, base_folder, context):
     checked = content.get("checked")
     if not isinstance(checked, list) or not any(has_text(item) for item in checked):
         problems.append(f"{where}.checked: list what was checked")
+    else:
+        for index, item in enumerate(checked):
+            if has_text(item):
+                check_sentences(problems, item, f"{where}.checked[{index}]")
     if field and "criteria" not in content:
         problems.append(f"{where}.criteria: list each criterion of the field's saved file with its result")
     check_depth(problems, section, content, f"{where}.depth", context)

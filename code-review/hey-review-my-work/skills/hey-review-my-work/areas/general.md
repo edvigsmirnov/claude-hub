@@ -1,7 +1,8 @@
 # General areas
 
-The five areas that judge only work-lens files (documents, content data, pictures), whatever the field; their place
-in report order is in `review.py`'s area list. A finding id is the area letter and a number (`L1`). Task fit
+The five areas that judge work-lens files (documents, content data, pictures), whatever the field; Clarity also
+judges the texts its trigger adds (`common.md` § Lenses). Their place in report order is in `review.py`'s area
+list. A finding id is the area letter and a number (`L1`). Task fit
 (`task.md`) and Reuse and simplicity (`simplicity.md`) judge both lenses and have their own files. Each field the
 work belongs to adds one area after all others, `field-<name>` with two or three letters from the field name
 (`field-level-design`, `LD1`), holding the field's approved criteria (`criteria.md`). Rules for all areas:
@@ -56,10 +57,20 @@ Owns how the work meets the people and systems around it.
 
 ## Clarity (`clarity`, L)
 
-Owns whether the work's audience can read it as meant.
+Owns whether the readers can read a text as meant: documents and data labels of the work, and by its trigger
+(`common.md` § Lenses) also the commit messages and merge request description of the reviewed change and model
+instructions written as strings in code. Comments belong to Comments, shown text to User experience, identifiers
+to Naming.
+
+With the rule `writing-standards` in context, check each text against its criteria for the readers the setup
+names (`SKILL.md` § 1), and name the criterion by number and name (`writing-standards` 3, Result first). Without
+the rule, check the first two items below. The third applies in both cases.
 
 - Jargon, acronyms and key concepts are defined for the audience [ACM General, Essential].
 - Language, tables and visuals are not misleading [ACM General, Essential].
 - One term per concept across the documents and data labels of the work, by counted consistency (`common.md`
   § Rule sources). Terms in shown text and localization files belong to User experience, terms in identifiers to
   Naming.
+
+A commit message is quoted with its commit id, the merge request description with its line, a string in code with
+its `path:line`.

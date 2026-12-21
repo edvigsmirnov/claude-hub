@@ -27,6 +27,7 @@ localization files in every review, since no work area checks their keys, placeh
 | repository docs (README, `CLAUDE.md`, `AGENTS.md`, docs folders, changelogs, configuration samples) and any document naming code the change touches | Conventions and docs | each documented command, path, option and name against the code; docs updated with the change |
 | stored data and configuration that code reads across versions (saves, serialized assets, configuration keys and defaults, fixtures, seed data) | Compatibility | old data on new code, version skew |
 | localization files and layout assets (scenes, prefabs, UXML, styles, fonts) | User experience | key completeness, placeholder parity, length limits, shown terms, layout |
+| a review of commits or a merge request; model instructions written as strings in code (prompt templates, text a hook or tool returns to a model) | Clarity | the wording of the commit messages, the merge request description and those strings |
 
 One owner per fact two areas share; the other area points to the owner:
 
@@ -35,6 +36,7 @@ One owner per fact two areas share; the other area points to the owner:
 | localization keys, placeholders and length limits | User experience | Clarity; `proof.md` § By kind of work keeps only the quote for tone, terms and errors |
 | data keys, ids, units and value ranges the current code reads | the seam pass, filed by effect | Fit with surroundings; Compatibility keeps only version skew |
 | counted terms | Clarity in documents and data labels, User experience in shown text, Naming in identifiers | Clarity skips localization files and shown literals |
+| criteria of `writing-standards` | Comments in comments, User experience in shown text of code and localization files, Clarity in documents and data labels of the work, commit messages, the merge request description and model instructions in code | each text is judged by one of the three |
 | a documented command, path, option or name | Conventions and docs | Evidence keeps claims about results, quality and readiness |
 | consumers of the work | the seam pass for code readers, Compatibility for old versions | Fit with surroundings keeps people, teams and non-code consumers |
 | one way to do one job, known building blocks first | Reuse and simplicity | Design keeps a unit placed in the wrong layer or module |
@@ -59,11 +61,14 @@ Every convention, practice or work judgement takes its rule from the first sourc
 7. Preference is no finding: rejecting work because the reviewer would have used another method is invalid [ACM
    General, Instructions to reviewers].
 
-A finding's `impact` opens with its basis: `Task (<clause>): ...`, `Project rule (<source>): ...`,
-`Field criterion (<name>): ...`, `Counted consistency (<n> of <m> <units>): ...`, `Best practice (<source>): ...`
-for code or `Field practice (<source>): ...` for other work. Every fix is written in the repository's style. A
-change that follows a project rule conflicting with established practice gets a `questions` entry on code and a
-judgement entry on other work, not a finding.
+A finding's `impact` first states the effect: who or what is affected, and the path that reaches it. Its last
+sentence gives the basis in plain words: the task clause, the written rule and where it stands ("`CLAUDE.md`
+§ Commits allows only the types dev, feat, fix and misc"), the field criterion by name, the count ("none of the 22
+other theme folders copies pictures"), or the source of the practice. The kinds above decide whether a point is a
+finding; the reader needs the basis, not the kind's name, so no impact opens with a label such as
+`Project rule (<source>):`, and `build_report.py` refuses one that does. Every fix is written in the repository's
+style. A change that follows a project rule conflicting with established practice gets a `questions` entry on code
+and a judgement entry on other work, not a finding.
 
 ## Reading
 

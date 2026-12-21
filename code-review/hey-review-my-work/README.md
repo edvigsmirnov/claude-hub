@@ -37,8 +37,9 @@ finding. Every criterion names its source; `skills/hey-review-my-work/areas/sour
 Three rules list the criteria Claude follows in any project, and the review checks the work against the same
 criteria: `test-standards` for tests, `comment-standards` for comments, `naming-standards` for names. The
 repository's own conventions win where they differ. Claude Code loads the rules at the start of every session, about
-500 tokens of context each. When `writing/writing-standard` is installed, comments also meet its `writing-standards`
-rule and the review checks them against it; without that item, those checks are skipped.
+500 tokens of context each. When `writing/writing-standard` is installed, the review also checks every text in its
+scope against that item's `writing-standards` rule: documents, comments, commit messages, the merge request
+description, text shown to users and instructions for models in code. Without that item, those checks are skipped.
 
 ## How to use
 

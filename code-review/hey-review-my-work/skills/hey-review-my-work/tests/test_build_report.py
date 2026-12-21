@@ -337,6 +337,13 @@ INVALID_CASES = [
      "findings[0]: must be an object"),
     ("finding without impact", lambda data: data["sections"]["correctness"]["findings"][0].pop("impact"),
      "findings[0].impact: missing text"),
+    ("long checked item",
+     lambda data: data["sections"]["task"].update(checked=["Short item.", " ".join(["word"] * 26)]),
+     "sections.task.checked[1]: sentence of 26 words, at most 25"),
+    ("impact opens with a basis label",
+     lambda data: data["sections"]["correctness"]["findings"][0].update(
+         impact="Counted consistency (3 of 4 files): the page shows an old balance."),
+     "findings[0].impact: opens with the label 'Counted consistency (...)'"),
     ("long finding title",
      lambda data: data["sections"]["correctness"]["findings"][0].update(title=" ".join(["word"] * 13)),
      "findings[0].title: 13 words, at most 12"),
@@ -386,6 +393,12 @@ class ValidateTest(unittest.TestCase):
                 change(data)
                 problems = build_report.validate(data, self.folder)
                 self.assertTrue(any(expected in problem for problem in problems), problems)
+
+    def test_impact_with_basis_after_the_effect_is_accepted(self):
+        data = make_valid_review()
+        finding = data["sections"]["correctness"]["findings"][0]
+        finding["impact"] = "Tasks (all of them) show an old balance. The task asks for the current balance."
+        self.assertEqual(build_report.validate(data, self.folder), [])
 
     def test_word_limits_count_at_whitespace_and_split_only_at_sentence_ends(self):
         data = make_valid_review()
@@ -1151,6 +1164,17 @@ class LensContractTest(unittest.TestCase):
         sections = build_report.get_sections(data, ["work"], [])
         self.assertEqual([section["id"] for section in sections],
                          ["task", "research", "robustness", "evidence", "fit", "ux", "simplicity", "clarity", FIELD_ID])
+
+    def test_code_review_shows_clarity_when_the_triage_names_it_for_commit_messages(self):
+        write_state(self.folder, test_map=TEST_MAP)
+        data = add_test_map(make_valid_review())
+        data["areas"].append("clarity")
+        data["sections"]["clarity"] = {"checked": ["The commit messages of the range."], "findings": []}
+        self.assertEqual(build_report.validate(data, self.folder), [])
+        sections = build_report.get_sections(data, ["code"], [])
+        self.assertEqual([section["id"] for section in sections],
+                         ["task", "correctness", "security", "performance", "compatibility", "ux", "design",
+                          "simplicity", "conventions", "clarity", "tests", "comments", "naming"])
 
 
 FIELD = "Level design"

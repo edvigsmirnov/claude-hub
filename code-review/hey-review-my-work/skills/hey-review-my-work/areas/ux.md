@@ -52,7 +52,8 @@ Frequency in the studies first, then the heuristic headings:
    codes; near its cause; weight matches impact (modal only for severe or irreversible, not at start-up, not for
    common undoable actions); no blame; input kept after an error; terms match the product's counted terms
    (`grep -c` per term in the language file or sibling texts); spelling and grammar of new English text; no
-   placeholder, `null`, `NaN`, raw key or `{0}` shown.
+   placeholder, `null`, `NaN`, raw key or `{0}` shown. With the rule `writing-standards` in context, new and
+   changed shown text also meets its criteria, named by number and name (`common.md` § Lenses, owner table).
 3. Layout per form factor [WCAG 1.4.4, 1.4.10; Apple text size; Owl Eyes]: each touched surface at the smallest
    and largest supported size and aspect ratio, inside safe and work areas (taskbars, notches), with the longest
    shipped text: nothing cut off, overlapping, covered or off-screen; no missing images; scrolling only where

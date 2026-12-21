@@ -136,7 +136,7 @@ AREAS = [
     {"id": "conventions", "letter": "V", "title": "Conventions and docs", "lenses": ["code"], "cross": True,
      "group": "C", "optional": False, "depth": True, "specialist": False, "codeExceptions": [],
      "maxSeverity": "blocker"},
-    {"id": "clarity", "letter": "L", "title": "Clarity", "lenses": ["work"], "cross": False, "group": None,
+    {"id": "clarity", "letter": "L", "title": "Clarity", "lenses": ["work"], "cross": True, "group": None,
      "optional": False, "depth": False, "specialist": False, "codeExceptions": [], "maxSeverity": "blocker"},
     {"id": "tests", "letter": "Q", "title": "Tests", "lenses": ["code"], "cross": False, "group": "C",
      "optional": True, "depth": False, "specialist": False, "codeExceptions": [], "maxSeverity": "should-fix"},

@@ -54,7 +54,7 @@ Most frequent in past reviews first [Aghajani], then style and consistency [Goog
    code example in docs runs when cheap [Google; Aghajani].
 3. Changelog and change description: where the repository keeps a changelog, an entry in its format and section
    [Keep a Changelog]; when the review covers commits, each message follows the repository's written commit format
-   and still describes what the commit does [Google CL descriptions].
+   and still describes what the commit does [Google CL descriptions]; how well it reads is Clarity's.
 4. Formatting and suppressions: with a configured formatter or linter, run it on the changed files and report new
    violations only; without one, written rules, then counted style, on new and touched lines only [PEP 8].
    Suppression directives: one the tool reports as unused [ESLint reportUnusedDisableDirectives; mypy

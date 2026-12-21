@@ -69,7 +69,7 @@ A finding of a work area names its criterion and may point at any place (a scene
   "title": "Wave 3 exceeds the unit cap",
   "location": "data/level 1.json:3", "also": ["data/level 2.json:8"],
   "problem": "What is wrong, as the reader would see it in the work.",
-  "impact": "Project rule (docs/budget.md): who or what is affected, and how.",
+  "impact": "Who or what is affected, and how. Then the basis: docs/budget.md caps each wave at 40 units.",
   "criterion": { "name": "Unit cap per wave", "source": "docs/budget.md § Waves" },
   "proof": { "method": "calculation", "command": "data/level 1.json:3 units", "output": "46 - 40 = 6 over the cap" },
   "solutions": [{ "title": "Lower wave 3 to 40 units", "reason": "Why this fix.",
@@ -99,13 +99,16 @@ Rules the build enforces:
 
 ## Writing
 
-`title`, `problem`, `impact`, solution `title` and `reason`, `summary` and `questions` are read by the change's
-author, who did not run the review. Write plain full sentences with one fact each. Put the main point first. Say what
-review terms mean instead of using them: "the tests still pass when line 1735 drops the check", not "mutation
-survived"; no worktree, base side, trace item or probe. Put code names in backticks. A finding title states the
-problem; a solution title is an instruction ("Refresh the cache entry"). `build_report.py` rejects a title over 12
-words, a sentence over 25 words (split at `.`, `?`, `!` and `;`) and a `summary` over 2 sentences. `checked`,
-mutations and `verification` are the record of the review, not read first; they keep their detail.
+`title`, `problem`, `impact`, solution `title` and `reason`, `summary`, `questions`, `checked` and the chat summary
+are read by the change's author, who did not run the review. With the rule `writing-standards` in context they
+meet it, written for that reader; without it, write plain full sentences with one fact each and the main point
+first. In both cases, say what review terms mean instead of using them: "the tests still pass when line 1735 drops
+the check", not "mutation survived"; no worktree, base side, trace item or probe. An id goes with its name
+("Criterion 2, Landmarks orient the player"), since the reader has not seen the review's lists. Put code names in
+backticks. A finding title states the problem; a solution title is an instruction ("Refresh the cache entry").
+`build_report.py` rejects a title over 12 words, a sentence over 25 words (split at `.`, `?`, `!` and `;`) in these
+texts and in each `checked` item, a `summary` over 2 sentences, and an `impact` that opens with a basis label.
+Mutations and `verification` are the record of the review, not read first; they keep their detail.
 
 When the user writes in a language other than English, write every text of `review.json` in that language, set
 `"language"` to its code (`"de"`), and add `"labels"` with the page texts translated: `build_report.py --labels`

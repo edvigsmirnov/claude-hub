@@ -109,7 +109,9 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
    an issue key in the branch name or commits (read it when an issue-tracker tool is connected); the MR or PR
    description; commit messages. With none, the Goal question asks (offering the purpose the README or the work's own
    docs state). Read the plan's next phases too when the user asks to consider planned work. For code, the kind of
-   change decides what the requirement is (`flows/code.md` § Profile, kind table).
+   change decides what the requirement is (`flows/code.md` § Profile, kind table). With the rule
+   `writing-standards` in context, also find who reads the work's texts: the plan's `Readers:` line, else the
+   audience its documents state, else the repository's developers.
 4. Read the project docs: agent instructions (`CLAUDE.md`, `AGENTS.md` and the docs they link for the changed area),
    contributing guide, linter and formatter configs, design docs, specs, team guides. Their rules are the
    conventions, and their terms and decided exceptions are the local ones.
@@ -141,6 +143,7 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
 **What:** <scope>. <n> files (+<a> -<d>), mostly <main parts>.
 **Kind:** <profile in plain words, such as: a bug fix in released code>.        <code lens>
 **Goal:** <what the change should do> (<source>).
+**Readers:** <who reads the texts of the work> (<source>).                   <writing-standards in context>
 **Fields:** <field>: saved criteria from <date>. <field>: criteria built first.  <work lens with fields>
 
 **How the review goes:**
@@ -216,16 +219,18 @@ applies, `areas/general.md` for Research adequacy, Robustness, Evidence, Fit wit
 field's saved criteria file with `areas/criteria.md` § Applying. The test pass reads `common.md`, `proof.md` and
 `areas/tests.md`. `areas/sources.md` is for people tracing a criterion to its source; never load it. The Tests,
 Comments and Naming areas check against the rules `test-standards`, `comment-standards` and `naming-standards`. They
-are in context when installed; read a missing one from `${CLAUDE_SKILL_DIR}/../../rules/<name>.md`. The Comments area
-also checks against the rule `writing-standards` when it is in context; without it, skip those checks and do not
-look for the rule.
+are in context when installed; read a missing one from `${CLAUDE_SKILL_DIR}/../../rules/<name>.md`. The Comments,
+User experience and Clarity areas also check against the rule `writing-standards` when it is in context, each for
+the texts it owns (`common.md` § Lenses); without it, skip those checks and do not look for the rule.
 
 When this session wrote the change, review it as someone else's: take the intent from the task and the diff, not
 from memory of writing it, and recheck each assumption the work relies on.
 
 Once per review, before the first group:
 - Write the task's requirement list (`areas/task.md`) into `<work>/candidates.md` from the task, ticket and
-  description triage collected.
+  description triage collected, and the readers the setup named.
+- When the review covers commits, read their messages (`git log --format=%B <base>..<head>`), and with `--mr` the
+  description; Clarity judges them with the first group.
 - With `"earlier": "recheck"`, run `earlier` and keep its findings in `candidates.md` as leads (`common.md`
   § Leads) of the group that holds their file; an earlier proof never stands for a new one.
 - When the code lens has files, run `flows/code.md` § Before the first group.
@@ -291,8 +296,8 @@ in `areas/proof.md`; `build_report.py` refuses a method the area does not take.
   finding and neither changing the verdict: a suspected security hole, data loss or data corruption that no
   available means can prove goes into `questions` as `Unproven risk: <what>, <what was tried>, <what would prove
   it>`; a point of other work with an opened criterion but no proof from the work goes to `judgement`.
-- Severity, filing and origin follow `common.md`; the `impact` opens with its basis and names the path that reaches
-  the defect, or who or what is affected.
+- Severity, filing and origin follow `common.md`; the `impact` names the path that reaches the defect, or who or
+  what is affected, and ends with its basis (`common.md` § Rule sources).
 
 ## 5. Verify fixes and save them as patches
 
