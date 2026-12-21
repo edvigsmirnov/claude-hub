@@ -4,16 +4,21 @@
 Commands (run inside the reviewed repository or folder):
   init [--base REF | --since TREEISH | --mr N [--remote NAME] | --whole] [--path P ...]
                      (moves the earlier reviews of this checkout to _done/ in the work base, without their
-                      worktrees and scratch files; names the newest one that shares a file and has open findings)
+                      worktrees and scratch files, except a review another running Claude Code session holds,
+                      which it prints as a held: line; names the newest archived review that shares a file and has
+                      open findings)
   estimate [--base REF | --since TREEISH | --whole] [--path P ...]  (sizes a review without starting one)
-  list               (the files of the newest review again, with class, lens, reading units and size)
+  list               (the files of the review again, with class, lens, reading units and size)
   criteria [FILE [--draft]]  (lists the project's saved field criteria, or checks one criteria file)
   earlier            (the open findings of the earlier review init named)
   finish             (moves the review to _done/ now, without its worktrees and scratch files, and prints its new
                       folder and state; refused while its worktree has unsaved edits)
   status             (state: none, in-progress, findings-open, fixed, or outdated for a review recorded by the
                       earlier hey-review-my-work, which only status and finish accept; the first status of a
-                      Claude Code session records its context size, where the session's first group starts)
+                      Claude Code session records its context size, where the session's first group starts; a
+                      held: line per review of this checkout another running session holds)
+  take               (inside a Claude Code session: makes it the holder of the --work review, else of the newest
+                      review another session holds; that session no longer sees it)
   tree-key
   mark STEP [--candidates C --proofs P]
                      (steps in order: triage, baseline, group-N in any order, seams, tests when the tests area
@@ -58,7 +63,8 @@ Commands (run inside the reviewed repository or folder):
   co-change [--since DATE]  (history partners of each changed file: at least 5 shared commits and 30 % degree,
                       marked touched or untouched by the change; a whole review lists partners only)
 
---work DIR before the command picks a work folder; the default is the newest one.
+--work DIR before the command picks a work folder. The default is the newest review of this checkout; inside a
+Claude Code session, the newest one the session holds, else the newest one no other running session holds.
 """
 import argparse
 import base64
@@ -221,6 +227,10 @@ STEPS_AFTER_GROUPS = ("seams", "tests", "fixes", "report")
 EARLIER_SKILL_NOTE = ("recorded by the earlier hey-review-my-work, which this version cannot continue; run finish, "
                       "then init to start the review again")
 ARCHIVE_FOLDER = "_done"
+PROC = Path("/proc")
+# Field 22 of /proc/<pid>/stat is the process start time in clock ticks since boot: with the pid it tells a
+# Claude Code session from a later process that reuses its pid.
+PROC_START_FIELD = 22
 # Throwaway files of a review; an archived review keeps its state, review.json, candidates, report and patches.
 ARCHIVE_DROPPED = ("scratch", "no-hooks", MUTATION_RECORD)
 SKILL_FOLDER = Path(__file__).resolve().parent
@@ -582,6 +592,14 @@ class ReviewError(Exception):
 
 class NoWorkFolderError(ReviewError):
     pass
+
+
+class ReviewHeldError(ReviewError):
+    """Another running Claude Code session holds the review; holder is its holder record."""
+
+    def __init__(self, holder):
+        super().__init__(f"held by session {holder.get('session') or '?'} (pid {holder['pid']})")
+        self.holder = holder
 
 
 def get_git_environment(extra=None):
@@ -1817,6 +1835,7 @@ def run_init(arguments):
 
     work_base = get_work_base(root, root_kind)
     work = create_work_folder(work_base, head[:7] if head else "nohead")
+    session = get_session_process()
     state = {
         "version": 1,
         "root": str(root),
@@ -1836,6 +1855,7 @@ def run_init(arguments):
         "copy": None,
         "applied": [],
         "files": files,
+        "holder": make_holder(session) if session else None,
     }
     if root_kind == "folder" or head is not None:
         state["tree_key"] = get_tree_key(state)
@@ -1897,7 +1917,8 @@ def is_archived_with(earlier_root, root):
 
 def archive_earlier_reviews(work_base, root, current_work):
     """Moves the earlier reviews of this checkout, and those of deleted checkouts, to <work base>/_done/ without
-    their worktrees and scratch files; a review whose worktree has unsaved edits stays open and is named."""
+    their worktrees and scratch files. A review another running Claude Code session holds stays open, and so does
+    one whose worktree has unsaved edits, which is named."""
     for folder in list_work_folders(work_base):
         if folder == current_work:
             continue
@@ -1907,7 +1928,11 @@ def archive_earlier_reviews(work_base, root, current_work):
             continue
         if not is_archived_with(earlier_root, root):
             continue
-        archived = archive_review(root, folder)
+        try:
+            archived = archive_review(root, folder, keeps_held=True)
+        except ReviewHeldError as held:
+            print(format_held(folder, held.holder))
+            continue
         if archived is None:
             print(f"kept the earlier review {folder.name}, its worktree has unsaved edits: "
                   f"review.py --work {folder} worktree remove")
@@ -1916,14 +1941,18 @@ def archive_earlier_reviews(work_base, root, current_work):
         print(f"archived the earlier review {folder.name} ({review_state})")
 
 
-def archive_review(root, work):
+def archive_review(root, work, keeps_held=False):
     """Moves an open review's work folder to _done/ beside it, without its worktrees and scratch files.
 
     root is the git checkout that registered the worktrees. Returns (archived folder, review state), or None when
-    the review's worktree has unsaved edits: the review then stays open and unchanged.
+    the review's worktree has unsaved edits: the review then stays open and unchanged. With keeps_held, a review
+    another running Claude Code session holds also stays open, and ReviewHeldError names its holder.
     """
     with lock_state(work):
         state = load_state(work)
+        # Checked under the state lock, so a session that takes the review at the same moment keeps it.
+        if keeps_held and is_held_by_another(state, get_session_process()):
+            raise ReviewHeldError(read_holder(state))
         worktree = state.get("worktree")
         if worktree and check_worktree(root, worktree["path"], worktree["baseline"]) == "ok" \
                 and has_worktree_edits(worktree):
@@ -1970,7 +1999,7 @@ def remove_path(path):
 
 
 def find_work(arguments, allows_earlier_skill=False):
-    """Returns the work folder named by --work, else the newest open review of this repository or folder. Raises
+    """Returns the work folder named by --work, else the review of this checkout that pick_work chooses. Raises
     ReviewError for a review recorded by the earlier hey-review-my-work unless allows_earlier_skill is set."""
     if arguments.work:
         work = Path(arguments.work)
@@ -1978,13 +2007,180 @@ def find_work(arguments, allows_earlier_skill=False):
             raise ReviewError(f"no state.json in {work}")
     else:
         root, root_kind = locate_root()
-        folders = list_work_folders(get_work_base(root, root_kind))
-        work = next((folder for folder in reversed(folders) if load_state(folder)["root"] == str(root)), None)
-        if work is None:
-            raise NoWorkFolderError("no review work folder here; run init first")
+        work = pick_work(get_work_base(root, root_kind), root)
     if not allows_earlier_skill and is_recorded_by_earlier_skill(load_state(work)):
         raise ReviewError(f"{work}: {EARLIER_SKILL_NOTE}")
     return work
+
+
+def pick_work(work_base, root):
+    """Returns the open review of this checkout that a command without --work works on.
+
+    Outside Claude Code: the newest one. Inside: the newest one this session holds, else the newest one no other
+    running session holds, which this session then holds. Raises NoWorkFolderError when there is none.
+    """
+    folders = [folder for folder in reversed(list_work_folders(work_base)) if load_state(folder)["root"] == str(root)]
+    if not folders:
+        raise NoWorkFolderError("no review work folder here; run init first")
+    session = get_session_process()
+    if session is None:
+        return folders[0]
+    own = next((folder for folder in folders if is_held_by(load_state(folder), session)), None)
+    if own is not None:
+        return own
+    for folder in folders:
+        if hold_review(folder, session):
+            return folder
+    held_lines = "\n".join(format_held(folder, holder) for folder, holder in list_held_reviews(work_base, root))
+    raise NoWorkFolderError(f"no review of this session here; run init, or take a held review:\n{held_lines}")
+
+
+def get_session_process():
+    """Returns {"pid", "start"} of the Claude Code process that runs this command, or None outside Claude Code.
+
+    The process, not the session id, holds a review: CLAUDE_PID stays the same through /clear and /compact, so the
+    session after a handoff goes on with the same review.
+    """
+    try:
+        pid = int(os.environ.get("CLAUDE_PID", ""))
+    except ValueError:
+        return None
+    return {"pid": pid, "start": read_process_start(pid)}
+
+
+def read_process_start(pid):
+    """Returns the start time of a running process as text, or None when it does not run or the system gives no
+    start time (Windows). The text is only compared with an earlier read on the same machine."""
+    if os.name == "nt":
+        return None
+    if PROC.is_dir():
+        try:
+            stat = (PROC / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        # The process name in parentheses may hold spaces, so the fields are counted after its closing one.
+        fields_after_name = stat.rsplit(")", 1)[-1].split()
+        return fields_after_name[PROC_START_FIELD - 3]
+    try:
+        result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                                check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() or None
+
+
+def make_holder(session):
+    """Returns the holder record of a review: the session's process, its session id and when the hold began."""
+    return {**session, "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
+            "time": datetime.datetime.now().isoformat(timespec="seconds")}
+
+
+def read_holder(state):
+    """Returns the review's holder record, or None when it has none or the record is damaged."""
+    holder = state.get("holder")
+    if not isinstance(holder, dict) or not isinstance(holder.get("pid"), int):
+        return None
+    return holder
+
+
+def is_held_by(state, session):
+    holder = read_holder(state)
+    return holder is not None and holder["pid"] == session["pid"] and holder.get("start") == session["start"]
+
+
+def is_held_by_another(state, session):
+    """Returns whether a running Claude Code process other than session (None outside Claude Code) holds the review.
+
+    A process holds its review also while it waits for a prompt, so an open but idle chat keeps its review open.
+    """
+    holder = read_holder(state)
+    if holder is None or (session is not None and is_held_by(state, session)):
+        return False
+    start = holder.get("start")
+    if start is None:
+        return is_process_running(holder["pid"])
+    return read_process_start(holder["pid"]) == start
+
+
+def list_held_reviews(work_base, root):
+    """Returns (work folder, holder) of each open review of this checkout that another running Claude Code session
+    holds, oldest first."""
+    session = get_session_process()
+    held = []
+    for folder in list_work_folders(work_base):
+        try:
+            state = load_state(folder)
+        except ReviewError:
+            continue
+        if state.get("root") == str(root) and is_held_by_another(state, session):
+            held.append((folder, read_holder(state)))
+    return held
+
+
+def format_held(work, holder):
+    """Returns the held: line of a review another session holds. Last active is when that session's transcript
+    last changed, so the user can tell a working session from a chat left open."""
+    since = holder.get("time") or "?"
+    transcript = find_session_transcript(holder.get("session"))
+    active = since
+    if transcript is not None:
+        with contextlib.suppress(OSError):
+            active = datetime.datetime.fromtimestamp(transcript.stat().st_mtime).isoformat(timespec="seconds")
+    return (f"held: {work} by session {holder.get('session') or '?'} (pid {holder['pid']}), since {since}, "
+            f"last active {active}")
+
+
+def print_held_reviews():
+    root, root_kind = locate_root()
+    for folder, holder in list_held_reviews(get_work_base(root, root_kind), root):
+        print(format_held(folder, holder))
+
+
+def run_take(arguments):
+    """Makes this Claude Code session the holder of the review --work names, else of the newest review of this
+    checkout that another session holds. Refused while this session holds another review."""
+    session = get_session_process()
+    if session is None:
+        raise ReviewError("take runs only inside a Claude Code session (no CLAUDE_PID)")
+    if arguments.work:
+        work = find_work(arguments)
+        if work.parent.name == ARCHIVE_FOLDER:
+            raise ReviewError(f"{work} is already archived")
+    else:
+        root, root_kind = locate_root()
+        held = list_held_reviews(get_work_base(root, root_kind), root)
+        if not held:
+            raise ReviewError("no review held by another session here")
+        work = held[-1][0]
+    # A session goes on with the newest review it holds, so a second one it took would not be the one it works on.
+    for folder in list_work_folders(work.parent):
+        if folder != work and is_held_by(load_state(folder), session):
+            raise ReviewError(f"this session holds the review {folder}; finish it first, then take")
+    with lock_state(work):
+        state = load_state(work)
+        holder = read_holder(state)
+        if is_held_by(state, session):
+            print(f"took: {work} (already this session's)")
+            return
+        if is_held_by_another(state, session):
+            taken_from = f"from session {holder.get('session') or '?'} (pid {holder['pid']})"
+        else:
+            taken_from = "(not held)"
+        state["holder"] = make_holder(session)
+        save_state(work, state)
+    print(f"took: {work} {taken_from}")
+
+
+def hold_review(work, session):
+    """Makes session the holder of the review unless another running session holds it; returns whether it did."""
+    with lock_state(work):
+        state = load_state(work)
+        if is_held_by_another(state, session):
+            return False
+        if not is_held_by(state, session):
+            state["holder"] = make_holder(session)
+            save_state(work, state)
+    return True
 
 
 def is_recorded_by_earlier_skill(state):
@@ -2367,9 +2563,8 @@ def estimate_group_growth(code_tokens, work_tokens, position=1):
     return median, f"provisional, from {WORK_MODEL_RUNS} run{'s' if WORK_MODEL_RUNS != 1 else ''}"
 
 
-def find_session_transcript():
-    """Returns the transcript of the Claude Code session running this command, or None outside one."""
-    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+def find_session_transcript(session_id):
+    """Returns the transcript of the Claude Code session with this id, or None without an id or a transcript."""
     if not session_id:
         return None
     configured = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -2380,7 +2575,7 @@ def find_session_transcript():
 
 def read_session_context_tokens():
     """Returns the session's current context size in tokens, or None without a transcript or a usage entry."""
-    transcript_path = find_session_transcript()
+    transcript_path = find_session_transcript(os.environ.get("CLAUDE_CODE_SESSION_ID"))
     if transcript_path is None:
         return None
     with open(transcript_path, "rb") as transcript:
@@ -2482,6 +2677,7 @@ def run_status(arguments):
         work = find_work(arguments, allows_earlier_skill=True)
     except NoWorkFolderError:
         print("state: none")
+        print_held_reviews()
         return
     if is_recorded_by_earlier_skill(load_state(work)):
         print("state: outdated")
@@ -2494,6 +2690,7 @@ def run_status(arguments):
     review = load_review(work)
     print(f"state: {get_review_state(state, review)}")
     print(f"work dir: {work}")
+    print_held_reviews()
     base_text = f"{state['base_ref']} ({state['base'][:7]})" if state["base"] else "none"
     print(f"mode: {state['mode']}; base: {base_text}; created: {state['created']}")
     if state["mode"] == "mr":
@@ -6612,7 +6809,8 @@ def count_argument(text):
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--work", help="work folder; default: newest of this repository or folder")
+    parser.add_argument("--work", help="work folder; default: the review this Claude Code session holds, else the "
+                        "newest review of this checkout no other running session holds")
     commands = parser.add_subparsers(dest="command_name", required=True)
 
     init = commands.add_parser("init", help="create a work folder and list the changed files")
@@ -6635,13 +6833,13 @@ def build_parser():
     estimate.add_argument("--path", nargs="+", default=[], help="limit the estimate to these paths")
     estimate.set_defaults(handler=run_estimate, mr=None, remote="origin")
 
-    commands.add_parser("list", help="list the files of the newest review again").set_defaults(handler=run_list)
+    commands.add_parser("list", help="list the files of the review again").set_defaults(handler=run_list)
     criteria = commands.add_parser("criteria", help="list the project's saved field criteria, or check one file")
     criteria.add_argument("file", nargs="?", help="a criteria file to check")
     criteria.add_argument("--draft", action="store_true", help="the file is a draft, not approved yet")
     criteria.set_defaults(handler=run_criteria)
 
-    commands.add_parser("status", help="show the state of the newest review").set_defaults(handler=run_status)
+    commands.add_parser("status", help="show the state of the review").set_defaults(handler=run_status)
     commands.add_parser("tree-key", help="print the hash of the working state").set_defaults(handler=run_tree_key)
 
     commands.add_parser(
@@ -6650,6 +6848,9 @@ def build_parser():
     commands.add_parser(
         "finish", help="archive the review to _done/ without its worktrees and scratch files"
     ).set_defaults(handler=run_finish)
+    commands.add_parser(
+        "take", help="make this Claude Code session the holder of a review another session holds"
+    ).set_defaults(handler=run_take)
 
     mark = commands.add_parser("mark", help="record a finished step")
     mark.add_argument("step", help="triage, baseline, group-N, seams, tests, fixes or report")

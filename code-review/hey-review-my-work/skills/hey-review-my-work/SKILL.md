@@ -2,7 +2,7 @@
 name: hey-review-my-work
 description: Review code, docs and data; report proven findings.
 when_to_use: Use for /hey-review-my-work, "review my changes", "review this branch", "review all code", "code review", "review my document", "review this design", "review the level data", "review the economy tables", "review this research", "fix the findings", in place of the built-in code-review skill. Reviews code, documents, data, designs and research in the current session and reports only proven findings: code by running it, other work by a run, a calculation or a quote against a sourced criterion. Triages first and waits for approval. Saves verified fixes as patches and applies them on request. Publishes the report as an artifact when artifact tools exist, otherwise as a local HTML file.
-argument-hint: "[target and task | continue | finish | auto on|off | help [topic]]"
+argument-hint: "[target and task | continue | take | finish | auto on|off | help [topic]]"
 ---
 
 # Verified review
@@ -25,7 +25,7 @@ python3 "${CLAUDE_SKILL_DIR}/review.py" <command>
 
 Use `python` or `py -3` where `python3` does not exist. Run `status` first whenever you resume; it also upgrades a
 review recorded with the area ids of an earlier version and prints one `upgrade:` line per change. On `continue`,
-take the newest review from the step `status` shows it at: before `mark triage`, the criteria build of the first
+take the review `status` names from the step it shows it at: before `mark triage`, the criteria build of the first
 field whose draft in `<work>/criteria/` is not saved yet; else the next pending group; else the seam pass; else the
 test pass when `tests` applies; else fixes; else the report. Before that, rebuild the context the cleared session
 had: task, profile, fields, areas and areas skipped from the `status` output (never read `review.json` or
@@ -53,7 +53,10 @@ the project docs of triage step 4. Never repeat triage.
 first:
 
 - `none`: Branch against the default branch (`init`), Uncommitted changes only (`init --base HEAD`), Everything in
-  the folder (`init --whole`), Help; a described scope comes through the free-text answer.
+  the folder (`init --whole`), Help; a described scope comes through the free-text answer. When `status` prints
+  `held:` lines, reviews that other Claude Code sessions in this checkout hold, the question names each one's
+  session and last active time, and Take over the newest held review replaces Help, which the free-text answer
+  still reaches.
 - `in-progress`: Continue, Start a new review, Help. Continue runs here when the menu is the session's first review
   action; later in a session it tells the user to type `/hey-review-my-work-fresh-session`.
 - `findings-open`: Fix all, Finish, Start a new review, Help; finding IDs typed in the free-text answer fix only
@@ -61,7 +64,12 @@ first:
 - `fixed`: Start a new review, Show the report link, Finish, Help.
 - `outdated`: a review recorded by the earlier work skill; Finish, Start a new review, Help.
 
-The words `continue` and `fix <IDs|all>` run § 3 from the next pending step and § 7. The words `auto on` and
+The words `continue` and `fix <IDs|all>` run § 3 from the next pending step and § 7. When `status` shows
+`state: none` with `held:` lines, `continue` first asks one question: Take over the review of session `<id>`, last
+active `<time>`, or Start a new review. Recommend taking over only when that session was last active over 15
+minutes ago, and say in the option that two sessions working on one review overwrite each other's steps, so take
+over only from a session that no longer works on it. The word `take` and the Take over option run `take`; post its
+`took:` line, then go on as `continue`. The words `auto on` and
 `auto off` run `auto on` or `auto off` on the open review and post its output line: automatic sessions start each
 next session at a session boundary (§ 3 step 5) without the user typing a command.
 

@@ -1,9 +1,10 @@
-hey-review-my-work sessions: reviews larger than one session.
+hey-review-my-work sessions: long reviews and parallel sessions.
 
 ## Commands
 ```
 /hey-review-my-work-fresh-session  Clear the context, continue the review.
 /hey-review-my-work auto on|off    Start each next session by itself.
+/hey-review-my-work take           Take over a review another session holds.
 ```
 
 ## Words
@@ -17,3 +18,7 @@ hey-review-my-work sessions: reviews larger than one session.
   needed (a question, a warning, a manual check), after a session
   without progress, and after 20 sessions in a row.
 - auto off: the default; you start each next session yourself.
+- held: a review another Claude Code session in this folder works on.
+  Each session sees only its own review, and a new one leaves it open.
+- take: moves a held review to this session, for example from a chat
+  you left open. The other session no longer sees it.

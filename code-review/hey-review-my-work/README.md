@@ -51,6 +51,7 @@ rule and the review checks them against it; without that item, those checks are 
 | `/hey-review-my-work-fresh-session` | Clear the context, continue the review. |
 | `/hey-review-my-work-finish` | Archive the review, remove its copies. |
 | `/hey-review-my-work auto on\|off` | Start each next session by itself. |
+| `/hey-review-my-work take` | Take over a review another session holds. |
 | `/hey-review-my-work help [topic]` | Show the help page or a topic: areas, fields, sessions. |
 
 `[target]` names what to review in words: "my branch", "the uncommitted changes", "all code", "docs/design", "the
@@ -78,7 +79,9 @@ Each review keeps its report and fix patches in a folder under `.git/hey-review-
 (`~/.cache/hey-review-my-work/` outside git), and its worktrees under `~/.cache/hey-review-my-work/worktrees/`. Your
 files stay untouched until fix mode, and fix mode never stages or commits. A new review moves the earlier reviews of
 the same checkout to `_done/` in that folder, without their worktrees and scratch files, and asks whether to recheck
-the findings an earlier review left unfixed. `/hey-review-my-work-finish` moves the open review there at once.
+the findings an earlier review left unfixed. A review that another running Claude Code session holds stays open:
+each session goes on with its own review, and `/hey-review-my-work take` moves a held review to the session that
+runs it. `/hey-review-my-work-finish` moves the session's open review there at once.
 Delete a folder in `_done/` to drop an old review.
 
 ## Install notes
