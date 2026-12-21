@@ -73,7 +73,8 @@ and each option description says the criteria are listed above the dialog: Appro
 types what to change, by criterion number), or Drop the field (it is reviewed with the general areas only, its
 section `"applies": false` with the reason "Criteria for <field> not approved.").
 On approval, set `Approved:` to today, copy the draft to `.claude/review-criteria/<name>.md` and name the file in
-`criteriaFiles` of the triage record.
+`criteriaFiles` of the triage record. In a git repository the folder is in the main worktree, also when the review
+runs in another worktree, so the saved file outlives a temporary one; `criteria` names that folder then.
 
 ## Reuse and update
 

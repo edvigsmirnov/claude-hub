@@ -10,13 +10,18 @@ Every file of the review gets one lens from its class; the lens decides which ar
 
 | Class | Lens | Files |
 |---|---|---|
-| `source`, `test` | code | program code and its tests |
-| `config` | code | build and tool configuration (`package.json`, `tsconfig*.json`, `*.csproj`, `*.sln`, `*.asmdef`, `pyproject.toml`, CI files, `Dockerfile`, `Makefile`, linter and formatter configs, `.editorconfig`); application settings the code reads at start (`appsettings*.json`, `*.ini`, `*.env.example`, files under a `config/` or `settings/` folder) |
-| `prose`, `data`, `image` | work | documents; content data (level and scene files, economy and balance tables, localization texts, other data files); pictures |
-| `generated`, `binary`, `link`, `submodule` | none | never read |
+| `source` | code | source code |
+| `test` | code | test code; test data, a data file the tests use (a JSON fixture, a snapshot) |
+| `config` | code | build and tool configuration (`package.json`, `*.csproj`, CI files); settings the code reads (`appsettings.json`, `.env.example`) |
+| `prose` | work | documents (a README, a design doc, a spec) |
+| `data` | work | content data (level files, balance tables, localization texts) |
+| `image` | work | pictures |
+| `generated`, `binary`, `link`, `submodule` | none | generated files (build output, vendored copies, lock files), other binary files, links and submodules: never read |
 
-Triage may move a file to the other lens with its reason (balance values under `config/` are content; a YAML file
-the build reads outside `config/` is a code companion), recorded per file.
+`init` prints each file's class with its evidence: a repository declaration, a test runner's configuration or
+default, the file's content, a saved project rule, or a guess from its name or folder. Triage confirms or corrects
+each guess, and corrects any other class only with its reason (balance tables under `config/balance/**` are content
+data, class `data`; a YAML file the build reads is configuration, class `config`), recorded by glob.
 
 A file of one lens also gets an area of the other when its trigger holds; that area owns the fact there. A cross
 area joins only when the review has code-lens files or the file is a repository doc; User experience joins

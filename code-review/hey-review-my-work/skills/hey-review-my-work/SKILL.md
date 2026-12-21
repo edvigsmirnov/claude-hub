@@ -23,7 +23,9 @@ review survives compaction and a new session. Run it from the reviewed repositor
 python3 "${CLAUDE_SKILL_DIR}/review.py" <command>
 ```
 
-Use `python` or `py -3` where `python3` does not exist. Run `status` first whenever you resume; it also upgrades a
+Use `python` or `py -3` where `python3` does not exist. After a cleared context, `status` also finds the review this
+session holds in another folder and names it in a `reviewed folder:` line: run every later command and proof from
+that folder. Run `status` first whenever you resume; it also upgrades a
 review recorded with the area ids of an earlier version and prints one `upgrade:` line per change. On `continue`,
 take the review `status` names from the step it shows it at: before `mark triage`, the criteria build of the first
 field whose draft in `<work>/criteria/` is not saved yet; else the next pending group; else the seam pass; else the
@@ -101,9 +103,12 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
 2. `init` always starts a new review: it moves the earlier reviews of this checkout to `_done/` in the work base,
    except those another running Claude Code session holds: they stay open, named on `held:` lines. The new review
    reads nothing from the archived ones unless the Earlier review question says so. It prints the work folder,
-   base, and per file its class, lens and reading size in tokens (code: the whole file, or in a diff its changed
-   functions in full, and a test data file its reading units; other work: its reading units), the total and the
-   sessions it needs. When `init` stops for a missing merge base or unmerged files, tell the user what it printed;
+   base, and per file its class with the evidence for it (`by` a repository declaration, a test runner's
+   configuration or default, the file's content or a saved project rule; `guess:` and the name rule when only the
+   file's name or folder suggests it), its marks (`lock`, `fixture`), lens and reading size in tokens (code: the
+   whole file, or in a diff its changed functions in full, and a test data file its reading units; other work: its
+   reading units), the total and the sessions it needs. A `class guesses` block follows when a class is a guess:
+   one line per class, rule and pattern, which triage confirms or corrects. When `init` stops for a missing merge base or unmerged files, tell the user what it printed;
    for the base, offer `--base HEAD` or the base it names.
 3. Find the task, first match wins: the argument; a plan or task file the repository keeps for this branch or work;
    an issue key in the branch name or commits (read it when an issue-tracker tool is connected); the MR or PR
@@ -115,23 +120,27 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
 4. Read the project docs: agent instructions (`CLAUDE.md`, `AGENTS.md` and the docs they link for the changed area),
    contributing guide, linter and formatter configs, design docs, specs, team guides. Their rules are the
    conventions, and their terms and decided exceptions are the local ones.
-5. Read `${CLAUDE_SKILL_DIR}/areas/common.md`. Every file has the lens of its class (`init` prints it); move a file
-   to the other lens only with a reason (§ Lenses), recorded in `lensMoves`. A cross area joins a file of the other
+5. Read `${CLAUDE_SKILL_DIR}/areas/common.md`. Every file has the lens of its class (`init` prints both). Each guessed
+   class is confirmed or corrected through the Classes question; any other class is corrected only with a reason
+   (§ Lenses). Both are recorded in `classMoves` by glob, and a corrected file takes the lens of its new class. A
+   cross area joins a file of the other
    lens when its trigger holds (§ Lenses). Then read `${CLAUDE_SKILL_DIR}/flows/code.md` when the code lens has
    files and `${CLAUDE_SKILL_DIR}/flows/work.md` when the work lens has files, and run their § Triage: profile,
    areas and checks for code; fields, criteria files and areas for other work.
 6. Split the files into reading groups by cohesion (one module, feature or call chain; one document; one level with
    its data; a feature's code with its design doc), each with a short plain name. A group may mix lenses; each area
-   judges only the files of its lens. One session reads about 80k tokens of code (the triage's packing, no measured
-   source; one group of that size fits a session by the context model fitted over 20 review sessions), and `status`
-   gives the provisional estimate for other work; the rest of a session's context goes to callers, proofs and
-   notes. Split a group larger than that, and order the groups so that related ones share a session. Order by risk:
+   judges only the files of its lens. A group reads at most about 80k tokens of code (no measured source; one group
+   of that size fits a session by the context model fitted over 20 review sessions), and `status` gives the
+   provisional estimate for other work; the rest of a session's context goes to callers, proofs and notes. Split a
+   group larger than that, and order the groups so that related ones share a session; `status` places the groups in
+   sessions with the same context model as the stop rule of § 3 step 5. Order by risk:
    entry points, external input, player-facing numbers and the parts that hold the task's decisions first; glue
    code, configuration and generated files last; never by path. A file shared by several features may sit in each of
    their groups; its size then counts in each. With more than one session, the review covers every group across
    sessions and never samples to fit one. Every file with a lens sits in a group, or in `excluded` with the reason it
    is not read (a vendored copy, an empty stub, a part the user left out, an office file without a converter);
-   generated and binary files are never read, lock files only checked for being regenerated. A code group that the
+   generated and binary files are never read. `init` marks lock files `lock`; they are never read, only checked
+   against their manifest. A code group that the
    Security threat pass or the Design architecture check marks as high risk gets `"risk": "high"` and a second pass
    (§ 3).
 7. Post the setup, then ask. Start the review only after the answers. A line or sentence in `< >` shows only when its
@@ -176,6 +185,10 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
    - **Goal**, always: "Is this the goal: <goal>?" Yes; "Yes, and check the planned next steps" when a plan has them
      (the plan's next phases count as requirements); with no stage signal for code, "Yes, in released code" and
      "Yes, in unreleased code" (released: compatibility and old data count). The user may type a correction.
+   - **Classes**, when `init` printed `class guesses`: "Are these file kinds right: <each pattern and its kind in
+     plain words>?", one question for all guesses. Confirm and save (later reviews of this project start from them,
+     saved to `.claude/review-criteria/classes.json`, which the project may commit or ignore); Confirm for this
+     review; or the user types a correction (a pattern and the kind its files are).
    - **Fields**, when the work lens has a field: "Which fields does the work belong to?" Multi-select, one option
      per proposed field ("Saved criteria from <date> are reused." or "Criteria are built first. You approve
      them."), at most three, and "None" (the general checks only); the user types any other field.
@@ -195,15 +208,20 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
 9. The answers are the approval. When Sessions is answered Automatically, run `auto on`. Record the answered triage
    at once at the top level of `<work>/review.json`, so a new session finds it in `status`: `"task"`,
    `"taskSource"`, `"profile"` when the code lens has files (`flows/code.md` § Profile), `"fields"` when the work
-   lens has files (empty when none) and `"criteriaFiles"` for the saved files reused, `"groups": [{"name": "...",
+   lens has files (empty when none) and `"criteriaFiles": {"<field>": ".claude/review-criteria/<name>.md"}` for
+   the saved criteria each field area applies, `"groups": [{"name": "...",
    "files": ["..."], "judged": {}}]` (`"risk": "high"` only on a high-risk group; `judged` fills during the review),
-   `"excluded": {"<path>": "<reason>"}`, `"lensMoves": {"<path>": {"lens": "work", "reason": "..."}}` when triage
-   moved a file, `"areas": ["task", ...]`, `"areasSkipped": {"performance": "<reason>"}`, with more than one group
+   `"excluded": {"<path>": "<reason>"}`, `"classMoves": [{"glob": "config/balance/**", "class": "data", "reason":
+   "...", "save": true}]` (git wildmatch globs in order, a later entry winning; one entry per guess pattern, with the
+   guessed class to confirm it; `"save": true` for the answer Confirm and save and for a correction the user wants
+   kept), `"areas": ["task", ...]`, `"areasSkipped": {"performance": "<reason>"}`, with more than one group
    `"sessions": "manual"` or `"auto"`, and after an `earlier review:` line `"earlier": "recheck"` or `"fresh"`. Then,
    per field without saved criteria, build them, ask their approval and save them (`flows/work.md` § Criteria). Then
    run `mark triage`; it refuses and names each missing part, each field area without an approved criteria file, each
-   file with a lens in no group and not excluded, a missing Sessions answer or `auto` with automatic sessions off,
-   and a missing Earlier review answer. Group `n` is the n-th entry; `status` then lists each group's size and
+   file with a lens in no group and not excluded, each class guess no `classMoves` glob covers, a move whose glob
+   matches no file under review, a missing Sessions answer or `auto` with automatic sessions off, and a missing
+   Earlier review answer. When it passes, it saves the moves marked `"save"` to
+   `.claude/review-criteria/classes.json`. Group `n` is the n-th entry; `status` then lists each group's size and
    session and names the next group.
 
 ## 2. Baseline checks
@@ -308,9 +326,15 @@ job: extend the existing function (an optional parameter, a wider type) before a
 Run `worktree create` (`--base` when the code lens needs a base tree, `flows/code.md` § Baseline): in git it prints
 a detached worktree of the exact state under review under `~/.cache/hey-review-my-work/worktrees/`, untracked files
 included, ignored ones (installed dependencies) left out; outside git it makes a folder copy. Run again, it moves an
-unedited worktree to the current state and makes a missing one again. For each `blocker` and `should-fix` finding:
+unedited worktree to the current state and makes a missing one again. In a repository too large to check out whole
+(a game client with its binary assets), and when the proofs need no full build, use `worktree create --sparse
+[<path> ...]`: it checks out only the review's files and the paths given, and run again with more paths it adds
+them. For each `blocker` and `should-fix` finding:
 edit the worktree or copy, rerun the proof there, then `patch save <ID>`, which writes `<work>/fixes/<ID>.patch` and
-resets the worktree or copy. Set the solution's `patch` to `fixes/<ID>.patch` and its `verified` to what ran and
+resets the worktree or copy. Two fixes that change the same or neighbouring lines conflict when applied one after
+the other, so `patch save` and `mark fixes` refuse them: save both as one patch of the first finding, as the refusal
+says, and point the second finding's solution `patch` at it; `apply` takes it for both. Set the solution's `patch` to
+`fixes/<ID>.patch` and its `verified` to what ran and
 what it showed; a fix whose proof cannot run again starts `verified` with `Not run:` and the reason. A `nit` fix may
 use `Not run:` when the build checks it. Linked dependencies, servers and heavy installs: `flows/code.md` § Fixes.
 Run `worktree remove` when all fixes are saved (it removes the base worktree too), then `mark fixes`.

@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import select
 import shutil
 import signal
@@ -35,6 +36,8 @@ CODE_PROFILE = {"kinds": ["fix"], "emergency": False, "stage": "unreleased", "fi
 # The triage record parts besides groups and exclusions that mark triage needs: the task, the areas and profile
 # and, as the test repository's README has the work lens, the fields.
 TRIAGE_PARTS = {"task": "Return 2 from run.", "areas": BOTH_LENS_AREAS, "profile": CODE_PROFILE, "fields": []}
+# The triage's confirmation of the class init guesses for the .gitignore of ReviewScriptTest's repository.
+GITIGNORE_CONFIRMED = {"glob": "**/.gitignore", "class": "config", "reason": "ignore list"}
 
 
 def judge_by_all(files, areas=WORK_AREAS):
@@ -513,6 +516,55 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertEqual(json.loads((work / "state.json").read_text())["applied"], ["B1"])
         self.review("worktree", "remove")
 
+    def list_worktree_files(self, worktree):
+        return sorted(path.relative_to(worktree).as_posix() for path in worktree.rglob("*")
+                      if path.is_file() and ".git" not in path.relative_to(worktree).parts)
+
+    def test_sparse_worktree_checks_out_the_review_files_and_the_paths_given(self):
+        self.init_review("--path", "src/app.py")
+
+        output = self.review("worktree", "create", "--sparse", ".gitignore")
+
+        worktree = Path(output.splitlines()[0].removeprefix("worktree: "))
+        self.assertEqual(output.splitlines()[1:], [
+            "sparse: 2 paths checked out; worktree create --sparse <path> adds more",
+            "git set extensions.worktreeConfig in the repository's .git/config, which keeps the sparse setting to "
+            "the worktree; the checkout itself stays whole",
+        ])
+        self.assertEqual(self.list_worktree_files(worktree), [".gitignore", "src/app.py"])
+        self.assertIn("README.md", self.list_worktree_files(self.repo))
+
+    def test_sparse_worktree_adds_paths_when_created_again(self):
+        self.init_review("--path", "src/app.py")
+        worktree = Path(self.review("worktree", "create", "--sparse").splitlines()[0].removeprefix("worktree: "))
+
+        self.review("worktree", "create", "--sparse", "README.md")
+
+        self.assertEqual(self.list_worktree_files(worktree), ["README.md", "src/app.py"])
+
+    def test_sparse_worktree_saves_a_fix_without_the_files_it_left_out(self):
+        self.init_review("--path", "src/app.py")
+        worktree = Path(self.review("worktree", "create", "--sparse").splitlines()[0].removeprefix("worktree: "))
+        self.write("src/app.py", "def run():\n    return 3\n", folder=worktree)
+        self.write("src/fix helper.py", "HELP = 1\n", folder=worktree)
+
+        output = self.review("patch", "save", "B1")
+
+        self.assertEqual(output.splitlines()[0].split(": ", 1)[1], "src/app.py, src/fix helper.py")
+        self.assertEqual(self.list_worktree_files(worktree), ["src/app.py"])
+        self.review("apply", "B1")
+        self.assertEqual((self.repo / "src/app.py").read_text(), "def run():\n    return 3\n")
+        self.assertEqual((self.repo / "src/fix helper.py").read_text(), "HELP = 1\n")
+        self.assertEqual((self.repo / "README.md").read_text(), "# App\n\nUsage.\n")
+
+    def test_worktree_create_refuses_sparse_paths_on_a_whole_checkout(self):
+        self.init_review("--path", "src/app.py")
+        self.create_worktree()
+
+        error = self.read_review_error("worktree", "create", "--sparse", "README.md")
+
+        self.assertIn("checks out the whole repository; run worktree remove, then worktree create --sparse", error)
+
     def test_apply_keeps_finding_order_and_reports_failures(self):
         self.init_review()
         worktree = Path(self.review("worktree", "create").split("worktree: ", 1)[1].strip())
@@ -547,8 +599,8 @@ class ReviewScriptTest(ScriptTestCase):
         work, _state = self.init_review()
         (work / "review.json").write_text(json.dumps({"fields": ["level design", "economy"]}))
         worktree = Path(self.review("worktree", "create").split("worktree: ", 1)[1].strip())
-        for number, finding_id in enumerate(["ZZ1", "EC1", "LD1", "Q1", "L1", "B1", "T2"]):
-            self.write("src/app.py", f"def run():\n    return {number + 10}\n", folder=worktree)
+        for finding_id in ["ZZ1", "EC1", "LD1", "Q1", "L1", "B1", "T2"]:
+            self.write(f"src/fix_{finding_id.lower()}.py", "FIXED = True\n", folder=worktree)
             self.review("patch", "save", finding_id)
         self.review("worktree", "remove")
 
@@ -631,22 +683,32 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertEqual([(entry["units"], entry["tokens"]) for entry in state["files"]],
                          [([[5, 8]], -(-(len(section) + len(deleted)) // 4))])
 
-    def test_status_plans_sessions_from_groups(self):
-        work, state = self.init_review("--whole")
-        files = state["files"]
-        for entry, tokens in zip(files, [50_000, 40_000, 30_000, 70_000]):
-            entry["tokens"] = tokens
-        state["steps"] = ["triage", "baseline"]
-        (work / "state.json").write_text(json.dumps(state))
-        groups = [{"name": f"part {entry['path']}", "files": [entry["path"]]} for entry in files[:4]]
-        groups[0]["judged"] = {"correctness": [files[0]["path"]]}
-        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["correctness"]}))
+    def test_status_keeps_a_done_group_in_the_session_that_marked_it(self):
+        work = self.write_two_group_review(40_000)
+        self.write_session_transcript(100_000)
         self.review("mark", "group-1", *GROUP_COUNTS)
+        self.env["CLAUDE_CODE_SESSION_ID"] = "second-session"
+
         status = self.review("status")
-        self.assertIn("groups: 1 of 4 done; sessions planned: 3", status)
-        self.assertIn("group-1 ~50.0k session 1 done", status)
-        self.assertIn("group-3 ~30.0k session 2  ", status)
-        self.assertIn(f"next: group-2 part {files[1]['path']} (session 2 of 3)", status)
+
+        groups = json.loads((work / "review.json").read_text())["groups"]
+        self.assertIn("groups: 1 of 2 done; sessions planned: 2\n", status)
+        self.assertIn(f"  group-1 ~40.0k session 1 done  {groups[0]['name']}\n", status)
+        self.assertIn(f"next: group-2 {groups[1]['name']} (session 2 of 2)\n", status)
+
+    def test_status_plans_the_next_group_where_the_stop_rule_puts_it(self):
+        # A 40k-token group grows the context ~156.8k; a new session starts at ~53.0k.
+        cases = ((100_000, "fits", 1, 2), (200_000, "stop before it", 2, 3))
+        for context_tokens, verdict, next_session, sessions in cases:
+            with self.subTest(context_tokens=context_tokens):
+                self.write_two_group_review(40_000)
+                self.write_session_transcript(context_tokens)
+
+                status = self.review("status")
+
+                self.assertIn(f"sessions planned: {sessions}\n", status)
+                self.assertRegex(status, rf"next: group-1 .* \(session {next_session} of {sessions}\)\n")
+                self.assertIn(f": {verdict}\n", status)
 
     def write_one_group_review(self):
         work, state = self.init_review()
@@ -751,6 +813,8 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertEqual(record["context_after"], None)
 
     def test_status_gives_oversized_first_group_session_one(self):
+        # With a 150k budget, a 90k-token group (growth ~182.8k) passes the budget even from a session's start.
+        self.env["CONTEXT_GUARD_FIRST_WARNING"] = "150000"
         work, state = self.init_review("--whole")
         files = state["files"][:2]
         for entry, tokens in zip(files, [90_000, 10_000]):
@@ -759,8 +823,9 @@ class ReviewScriptTest(ScriptTestCase):
         groups = [{"name": f"part {entry['path']}", "files": [entry["path"]]} for entry in files]
         (work / "review.json").write_text(json.dumps({"groups": groups}))
         status = self.review("status")
-        self.assertIn("sessions planned: 2", status)
+        self.assertIn("sessions planned: 2\n", status)
         self.assertIn("group-1 ~90.0k session 1  ", status)
+        self.assertIn("group-2 ~10.0k session 2  ", status)
 
     def test_mark_triage_refuses_until_groups_cover_every_file_with_a_lens(self):
         work, state = self.init_review("--whole")
@@ -784,7 +849,8 @@ class ReviewScriptTest(ScriptTestCase):
 
         groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py", "README.md"]}]
         excluded = {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}
-        review_path.write_text(json.dumps({**TRIAGE_PARTS, "groups": groups, "excluded": excluded}))
+        review_path.write_text(json.dumps({**TRIAGE_PARTS, "groups": groups, "excluded": excluded,
+                                           "classMoves": [GITIGNORE_CONFIRMED]}))
         output = self.review("mark", "triage")
         self.assertIn("read 4 of 6 files: code 3 of 5, other work 1 of 1; excluded: 2", output)
         self.assertIn("triage", load_steps(work))
@@ -794,7 +860,8 @@ class ReviewScriptTest(ScriptTestCase):
         work, _state = self.init_review("--whole")
         groups = [{"name": "all", "files": ["src/app.py", "src/new mod.py", "src/extra file.py", "tests/test_app.py",
                                             ".gitignore", "README.md"]}]
-        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["correctness", "bugs", 3]}))
+        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["correctness", "bugs", 3],
+                                                      "classMoves": [GITIGNORE_CONFIRMED]}))
 
         error = self.read_review_error("mark", "triage")
 
@@ -860,35 +927,92 @@ class ReviewScriptTest(ScriptTestCase):
             "tests and field areas may",
         ])
 
-    def test_mark_triage_reads_the_lens_after_the_triage_moves_it(self):
+    def test_mark_triage_reads_the_lens_of_the_class_the_triage_moves_a_file_to(self):
         work, _state = self.init_review("--whole")
         groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py", "README.md"]}]
         excluded = {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}
-        moves = {"README.md": {"lens": "code", "reason": "lists the command line options"},
-                 ".gitignore": {"lens": "work", "reason": "release checklist"}}
+        moves = [{"glob": "README.md", "class": "config", "reason": "lists the command line options"},
+                 {"glob": ".gitignore", "class": "prose", "reason": "release checklist"}]
         (work / "review.json").write_text(json.dumps({**TRIAGE_PARTS, "groups": groups, "excluded": excluded,
-                                                      "lensMoves": moves}))
+                                                      "classMoves": moves}))
 
         output = self.review("mark", "triage")
 
         self.assertIn("read 4 of 6 files: code 4 of 5, other work 0 of 1; excluded: 2", output)
 
-    def test_mark_triage_refuses_lens_moves_it_cannot_apply(self):
+    def test_mark_triage_refuses_class_moves_it_cannot_apply(self):
+        work, _state = self.init_review("--whole")
+        groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py", "README.md"]}]
+        excluded = {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}
+        moves = [GITIGNORE_CONFIRMED,
+                 {"glob": "src/missing/**", "class": "source", "reason": "gone"},
+                 {"glob": "README.md", "class": "docs", "reason": "x"},
+                 {"glob": "src/app.py", "class": "data"},
+                 {"class": "source", "reason": "no glob"},
+                 {"glob": "src/new mod.py", "class": "submodule", "reason": "a git kind"}]
+        (work / "review.json").write_text(json.dumps({**TRIAGE_PARTS, "groups": groups, "excluded": excluded,
+                                                      "classMoves": moves}))
+
+        error = self.read_review_error("mark", "triage")
+
+        classes = "binary, config, data, generated, image, prose, source, test"
+        self.assertEqual(error.splitlines(), [
+            "error: the triage record in review.json is not complete:",
+            f'class moves without "glob", a "reason" and a "class" of {classes} (4):',
+            "  README.md", "  src/app.py", "  classMoves[4]", "  src/new mod.py",
+            "class moves whose glob matches no file under review (1):",
+            "  src/missing/**",
+        ])
+        self.assertNotIn("triage", load_steps(work))
+
+    def test_mark_triage_refuses_class_moves_that_are_not_a_list(self):
+        work, _state = self.init_review("--whole")
+        groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py", "README.md"]}]
+        excluded = {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}
+        moves = {"README.md": {"lens": "code", "reason": "lists the command line options"}}
+        (work / "review.json").write_text(json.dumps({**TRIAGE_PARTS, "groups": groups, "excluded": excluded,
+                                                      "classMoves": moves}))
+
+        error = self.read_review_error("mark", "triage")
+
+        self.assertIn('"classMoves": a list of {"glob": "<pattern>", "class": "<class>", "reason": "...", '
+                      '"save": true or false}', error.splitlines())
+        self.assertNotIn("triage", load_steps(work))
+
+    def test_mark_triage_refuses_class_guesses_no_move_covers(self):
         self.write("package-lock.json", "{}\n")
         work, _state = self.init_review("--whole")
         groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py", "README.md"]}]
         excluded = {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}
-        moves = {"src/missing.py": {"lens": "code", "reason": "gone"}, "README.md": {"lens": "docs", "reason": "x"},
-                 "src/app.py": {"lens": "work"}, "package-lock.json": {"lens": "code", "reason": "pinned versions"}}
-        (work / "review.json").write_text(json.dumps({"groups": groups, "excluded": excluded, "lensMoves": moves}))
+        (work / "review.json").write_text(json.dumps({**TRIAGE_PARTS, "groups": groups, "excluded": excluded}))
 
         error = self.read_review_error("mark", "triage")
 
-        self.assertIn("lens moves of paths that are not under review (1):\n  src/missing.py", error)
-        self.assertIn("lens moves of files that are never read (1):\n  package-lock.json", error)
-        self.assertIn('lens moves without "lens" "code" or "work" and a "reason" (2):\n  README.md\n  src/app.py',
-                      error)
+        self.assertEqual(error.splitlines(), [
+            "error: the triage record in review.json is not complete:",
+            'class guesses that no "classMoves" glob confirms or corrects; add a move per pattern, with the guessed '
+            "class to confirm it (2):",
+            "  **/.gitignore (config, configuration file name)",
+            "  **/package-lock.json (generated, lock file name)",
+        ])
         self.assertNotIn("triage", load_steps(work))
+
+    def test_mark_triage_reads_a_guessed_generated_file_the_triage_corrects(self):
+        self.write("package-lock.json", "{}\n")
+        work, _state = self.init_review("--whole")
+        groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py", "README.md"]}]
+        excluded = {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code"}
+        moves = [GITIGNORE_CONFIRMED, {"glob": "**/*.json", "class": "config", "reason": "hand-pinned versions"}]
+        (work / "review.json").write_text(json.dumps({**TRIAGE_PARTS, "groups": groups, "excluded": excluded,
+                                                      "classMoves": moves}))
+
+        error = self.read_review_error("mark", "triage")
+
+        self.assertEqual(error.splitlines(), [
+            "error: the triage record in review.json is not complete:",
+            "code files in no group and not excluded (1):",
+            "  package-lock.json",
+        ])
 
     def write_marked_review(self, fields, steps):
         """Inits a whole review with two reading groups plus the given review.json fields and records steps as
@@ -989,7 +1113,7 @@ class ReviewScriptTest(ScriptTestCase):
         work, _state = self.init_review("--whole")
         groups = [{"name": "app", "files": ["src/app.py", "src/new mod.py", "src/extra file.py", "README.md"]},
                   {"name": "tests", "files": ["tests/test_app.py", ".gitignore"]}]
-        review = {**TRIAGE_PARTS, "groups": groups}
+        review = {**TRIAGE_PARTS, "groups": groups, "classMoves": [GITIGNORE_CONFIRMED]}
         if sessions_answer is not None:
             review["sessions"] = sessions_answer
         (work / "review.json").write_text(json.dumps(review))
@@ -1037,7 +1161,8 @@ class ReviewScriptTest(ScriptTestCase):
         review = {**TRIAGE_PARTS,
                   "groups": [{"name": "app", "files": ["src/app.py", "src/new mod.py", "tests/test_app.py"]}],
                   "excluded": {"src/extra file.py": "scratch file", ".gitignore": "ignore list, no code",
-                               "README.md": "title only"}}
+                               "README.md": "title only"},
+                  "classMoves": [GITIGNORE_CONFIRMED]}
         if earlier_answer is not None:
             review["earlier"] = earlier_answer
         (work / "review.json").write_text(json.dumps(review))
@@ -1173,6 +1298,16 @@ class ReviewScriptTest(ScriptTestCase):
         status = self.review("status")
 
         self.assertIn("files judged: task 2 of 2, correctness 1 of 1, clarity 1 of 1\n", status)
+
+    def test_status_counts_files_a_cross_area_judged_in_the_other_lens(self):
+        work, _state = self.init_review("--whole")
+        files = ["src/app.py", "README.md"]
+        groups = [{"name": "app and readme", "files": files, "judged": {"conventions": files}}]
+        (work / "review.json").write_text(json.dumps({"groups": groups, "areas": ["conventions"]}))
+
+        status = self.review("status")
+
+        self.assertIn("files judged: conventions 2 of 2\n", status)
 
     def test_mark_group_records_step_and_status_counts_judged_files_per_area(self):
         work, _state = self.init_review("--whole")
@@ -1958,6 +2093,40 @@ class ReviewScriptTest(ScriptTestCase):
 
         self.assertIn(f"work dir: {second}\n", output)
 
+    def make_other_folder(self):
+        """Returns a folder outside the reviewed repository, as the start folder of a session that reviews it."""
+        folder = self.top / "other folder"
+        folder.mkdir()
+        return folder
+
+    def test_session_finds_its_review_of_another_folder_after_a_clear(self):
+        env, _process = self.start_session("session-a")
+        work = self.init_session_review(env, "README.md")
+        cleared_env = {**env, "CLAUDE_CODE_SESSION_ID": "session-a-cleared"}
+
+        output = self.review("status", cwd=self.make_other_folder(), env=cleared_env)
+
+        self.assertIn(f"work dir: {work}\nreviewed folder: {self.repo} (not the current folder)\n", output)
+
+    def test_session_finds_no_review_of_another_folder_once_it_is_finished(self):
+        env, _process = self.start_session("session-a")
+        self.init_session_review(env, "README.md")
+        self.review("finish", env=env)
+
+        output = self.review("status", cwd=self.make_other_folder(), env=env)
+
+        self.assertEqual(output, "state: none\n")
+
+    def test_session_finds_no_review_of_another_folder_that_another_session_took(self):
+        first_env, _process = self.start_session("session-a")
+        second_env, _process = self.start_session("session-b")
+        work = self.init_session_review(first_env, "README.md")
+        self.review("--work", str(work), "take", env=second_env)
+
+        output = self.review("status", cwd=self.make_other_folder(), env=first_env)
+
+        self.assertEqual(output, "state: none\n")
+
     def test_init_outside_claude_code_keeps_review_a_running_session_holds(self):
         first_env, _process = self.start_session("session-a")
         first = self.init_session_review(first_env, "README.md")
@@ -2099,18 +2268,78 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertTrue((first.parent / "_done" / first.name / "state.json").is_file())
         self.assertIn(f"work dir: {second}\n", self.review("status", env=second_env))
 
+    CALC_LINES = [f"VALUE_{number} = {number}\n" for number in range(1, 13)]
+
+    def edit_calc_line(self, worktree, index, text):
+        edited = list(self.CALC_LINES)
+        edited[index] = text
+        self.write("src/calc.py", "".join(edited), folder=worktree)
+
     def save_calc_fixes(self, first_line, second_line):
-        """Saves B1 and B2, each replacing one line of a 12-line file in the worktree."""
-        lines = [f"VALUE_{number} = {number}\n" for number in range(1, 13)]
-        self.write("src/calc.py", "".join(lines))
-        self.init_review()
+        """Saves B1 and B2, each replacing one line of a 12-line file in the worktree; B2 is saved by hand when it
+        conflicts with B1, as patch save refuses it."""
+        self.write("src/calc.py", "".join(self.CALC_LINES))
+        work, _state = self.init_review()
         worktree = self.create_worktree()
-        for finding_id, (index, text) in (("B1", first_line), ("B2", second_line)):
-            edited = list(lines)
-            edited[index] = text
-            self.write("src/calc.py", "".join(edited), folder=worktree)
-            self.review("patch", "save", finding_id)
-        return lines
+        self.edit_calc_line(worktree, *first_line)
+        self.review("patch", "save", "B1")
+        self.edit_calc_line(worktree, *second_line)
+        if abs(first_line[0] - second_line[0]) <= 1:
+            (work / "fixes" / "B2.patch").write_text(self.git(worktree, "diff") + "\n")
+            self.git(worktree, "checkout", "--", "src/calc.py")
+        else:
+            self.review("patch", "save", "B2")
+        return list(self.CALC_LINES)
+
+    def test_patch_save_refuses_a_fix_that_changes_or_touches_lines_of_another_finding(self):
+        cases = ((4, "line 5"), (5, "line 6"))
+        for index, lines in cases:
+            with self.subTest(index=index):
+                self.write("src/calc.py", "".join(self.CALC_LINES))
+                work, _state = self.init_review()
+                worktree = self.create_worktree()
+                self.edit_calc_line(worktree, 4, "VALUE_5 = 50\n")
+                self.review("patch", "save", "B1")
+                self.edit_calc_line(worktree, index, "VALUE = 500\n")
+
+                error = self.read_review_error("patch", "save", "B2")
+
+                self.assertIn(f"not saved: fixes/B2.patch and fixes/B1.patch both change src/calc.py ({lines} of the "
+                              "baseline), so they conflict when applied one after the other", error)
+                self.assertIn("run patch save B1 (it replaces that patch), and set the solution patch of B2 to "
+                              "fixes/B1.patch", error)
+                self.assertFalse((work / "fixes" / "B2.patch").exists())
+                self.assertEqual((worktree / "src/calc.py").read_text().splitlines()[index], "VALUE = 500")
+
+    def test_mark_fixes_refuses_patches_saved_by_hand_that_change_the_same_line(self):
+        work = self.write_marked_review({"areas": ["correctness"]}, ["triage", "baseline", "group-1", "group-2",
+                                                                     "seams"])
+        (work / "fixes").mkdir()
+        for finding_id, value in (("B1", "50"), ("B2", "500")):
+            (work / "fixes" / f"{finding_id}.patch").write_text(
+                "diff --git a/src/calc.py b/src/calc.py\n--- a/src/calc.py\n+++ b/src/calc.py\n"
+                f"@@ -5 +5 @@\n-VALUE_5 = 5\n+VALUE_5 = {value}\n")
+
+        error = self.read_review_error("mark", "fixes")
+
+        self.assertIn("saved patches conflict when applied one after the other: fixes/B2.patch and fixes/B1.patch "
+                      "both change src/calc.py (line 5 of the baseline)", error)
+        self.assertNotIn("fixes", load_steps(work))
+
+    def test_apply_takes_a_finding_whose_solution_names_another_findings_patch(self):
+        work, _state = self.init_review()
+        worktree = self.create_worktree()
+        self.write("src/app.py", "def run():\n    return 3\n", folder=worktree)
+        self.review("patch", "save", "B1")
+        findings = [{"id": finding_id, "solutions": [{"patch": "fixes/B1.patch"}]} for finding_id in ("B1", "B2")]
+        (work / "review.json").write_text(json.dumps({"sections": {"correctness": {"findings": findings}}}))
+
+        first = self.review("apply", "all")
+        second = self.review("apply", "B2")
+
+        self.assertEqual(first.splitlines(), ["applied: B1 B2"])
+        self.assertEqual(second.splitlines(), ["applied: none", "already applied: B2"])
+        self.assertEqual((self.repo / "src/app.py").read_text(), "def run():\n    return 3\n")
 
     def test_apply_merges_fix_whose_context_earlier_fix_changed(self):
         lines = self.save_calc_fixes((4, "VALUE_5 = 50\n"), (7, "VALUE_8 = 80\n"))
@@ -2123,18 +2352,21 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertEqual((self.repo / "src/calc.py").read_text(), "".join(expected))
 
     def test_apply_reports_conflicting_fix_and_keeps_earlier_fix(self):
-        lines = self.save_calc_fixes((4, "VALUE_5 = 50\n"), (4, "VALUE_5 = 500\n"))
-        staged_before = self.capture_user_state()[1]
+        # Fixes of the same line and of the next line both conflict, which is why patch save refuses both.
+        for second_index in (4, 5):
+            with self.subTest(second_index=second_index):
+                lines = self.save_calc_fixes((4, "VALUE_5 = 50\n"), (second_index, "VALUE = 500\n"))
+                staged_before = self.capture_user_state()[1]
 
-        output = self.review("apply", "all", expect=1)
+                output = self.review("apply", "all", expect=1)
 
-        expected = list(lines)
-        expected[4] = "VALUE_5 = 50\n"
-        self.assertEqual(output.splitlines(), [
-            "applied: B1", "failed: B2: conflicts with an earlier fix; apply by hand",
-        ])
-        self.assertEqual((self.repo / "src/calc.py").read_text(), "".join(expected))
-        self.assertEqual(self.capture_user_state()[1], staged_before)
+                expected = list(lines)
+                expected[4] = "VALUE_5 = 50\n"
+                self.assertEqual(output.splitlines(), [
+                    "applied: B1", "failed: B2: conflicts with an earlier fix; apply by hand",
+                ])
+                self.assertEqual((self.repo / "src/calc.py").read_text(), "".join(expected))
+                self.assertEqual(self.capture_user_state()[1], staged_before)
 
     def test_apply_rerun_skips_applied_fix(self):
         self.init_review()
@@ -2205,10 +2437,10 @@ class ReviewScriptTest(ScriptTestCase):
         self.write("src/app.py", "def run():\n    return 3\n")
         self.assertEqual(self.review("check", "list"), "no recorded checks for the current code\n")
 
-    def test_check_list_drops_results_after_docs_edit_in_test_folder(self):
+    def test_check_list_drops_results_after_document_edit_in_a_test_fixture_folder(self):
         self.init_review()
         self.review("check", "record", "pytest", "3 passed")
-        self.write("tests/expected.md", "# Expected output\n")
+        self.write("tests/fixtures/expected.md", "# Expected output\n")
         self.assertEqual(self.review("check", "list"), "no recorded checks for the current code\n")
 
     def test_check_list_matches_record_without_check_key_by_whole_tree(self):
@@ -2240,6 +2472,18 @@ class ReviewScriptTest(ScriptTestCase):
         self.review("check", "record", "pytest", "1 passed", cwd=folder)
         self.write("notes.md", "# Notes, longer\n", folder=folder)
         self.assertIn("pytest  ->  1 passed", self.review("check", "list", cwd=folder))
+
+    def test_saved_criteria_do_not_count_as_a_change_since_init(self):
+        folder = self.top / "plain folder"
+        self.write("a.py", "A = 1\n", folder=folder)
+        for name, cwd in (("git", None), ("folder", folder)):
+            with self.subTest(name):
+                self.init_review(cwd=cwd)
+                self.write(".claude/review-criteria/economy.md", "Field: economy\n", folder=cwd)
+
+                status = self.review("status", cwd=cwd)
+
+                self.assertIn("code since init: unchanged", status)
 
     def test_folder_review_keys_checks_by_content(self):
         folder = self.top / "plain folder"
@@ -2289,6 +2533,19 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertNotIn(".gitignore", entries)
         self.assertIn("  unreferenced src/until.py\n", output)
         self.assertIn("  referenced   src/app.py  <- tests/test_app.py (import+name)\n", output)
+
+    def test_test_map_reads_test_files_the_triage_moves_to_the_test_class(self):
+        self.write("src/cart.py", "TOTAL = 0\n")
+        self.write("checks/cart_check.py", "import cart\n")
+        work, _state = self.init_review("--whole")
+        moves = [{"glob": "checks/**", "class": "test", "reason": "the project's tests"}]
+        (work / "review.json").write_text(json.dumps({"groups": [{"name": "cart", "files": ["src/cart.py"]}],
+                                                      "classMoves": moves}))
+
+        self.review("test-map")
+
+        self.assertEqual(self.read_test_map(work)["src/cart.py"]["tests"],
+                         [{"path": "checks/cart_check.py", "signals": ["import"]}])
 
     def test_test_map_leaves_out_source_files_the_change_deletes(self):
         work, state = self.init_review()
@@ -2487,7 +2744,7 @@ class ReviewScriptTest(ScriptTestCase):
     def test_new_names_reports_data_and_large_files_it_did_not_search(self):
         self.commit_files({
             "data/app.yaml": "handler: data_only_name\n",
-            "art/scan.tif": "data_only_name\n",
+            "data/levels.csv": "name,count\ndata_only_name,1\n",
             "src/large.py": "# large_only_name\n" + "X = 1\n" * 360_000,
         })
         self.write("src/app.py", "def run():\n    return 2\n\n\ndata_only_name = 1\nlarge_only_name = 1\n")
@@ -3180,6 +3437,19 @@ class ReviewScriptTest(ScriptTestCase):
             "removed names: 1 of 1 declared on deleted lines",
             "  old_helper  function  src/tools.py:4  still in docs, config or data: README.md:3",
         ])
+
+    def test_removed_names_searches_a_vendor_folder_the_repository_declares_its_own(self):
+        self.commit_files({
+            "src/tools.py": "def old_helper():\n    return 1\n\n\ndef keep():\n    return 0\n",
+            "vendor/ours/use.py": "from tools import old_helper\n\nold_helper()\n",
+            ".gitattributes": "vendor/ours/** -linguist-vendored\n",
+        })
+        self.write("src/tools.py", "def keep():\n    return 0\n")
+        self.init_review("--base", "HEAD", "--path", "src/tools.py")
+
+        output = self.review("removed-names")
+
+        self.assertEqual(output.splitlines()[0], "removed names: 0 of 1 declared on deleted lines")
 
     def test_removed_names_in_merge_request_mode_reads_pushed_head_only(self):
         self.commit_renamed_function()
@@ -4404,6 +4674,170 @@ class OtherWorkInitTest(OtherWorkScriptTest):
         self.assertEqual(classes, {".gitattributes": "config", "docs/design.md": "prose",
                                    "data/level 1.json": "generated"})
 
+    def init_classes(self, files, *args):
+        for relative, content in files.items():
+            self.write(self.repo, relative, content)
+        _work, state = self.init_work("--whole", *args)
+        return {entry["path"]: entry["class"] for entry in state["files"]}
+
+    def test_unset_vendored_attribute_makes_a_vendor_folder_reviewed(self):
+        classes = self.init_classes({
+            ".gitattributes": "vendor/ours/** -linguist-vendored\n",
+            "vendor/ours/lib.py": "X = 1\n",
+            "vendor/theirs/lib.py": "Y = 1\n",
+        }, "--path", "vendor")
+
+        self.assertEqual(classes, {"vendor/ours/lib.py": "source", "vendor/theirs/lib.py": "generated"})
+
+    def test_documentation_attribute_makes_a_document_in_a_test_folder_prose(self):
+        classes = self.init_classes({
+            ".gitattributes": "tests/guide.txt linguist-documentation\n",
+            "tests/guide.txt": "How the tests run\n",
+            "tests/expected.txt": "Expected output\n",
+        }, "--path", "tests")
+
+        self.assertEqual(classes, {"tests/guide.txt": "prose", "tests/expected.txt": "test"})
+
+    def test_editorconfig_generated_code_declares_generated_and_not_generated_files(self):
+        classes = self.init_classes({
+            "src/.editorconfig": "[Gen/*.cs]\ngenerated_code = true\n\n[*.designer.cs]\ngenerated_code = false\n",
+            "src/Gen/Model.cs": "class Model {}\n",
+            "src/Form.designer.cs": "partial class Form {}\n",
+            "src/Main.cs": "class Main {}\n",
+        }, "--path", "src/Gen", "src/Form.designer.cs", "src/Main.cs")
+
+        self.assertEqual(classes, {"src/Gen/Model.cs": "generated", "src/Form.designer.cs": "source",
+                                   "src/Main.cs": "source"})
+
+    def test_editorconfig_lookup_stops_at_the_file_that_says_root(self):
+        classes = self.init_classes({
+            ".editorconfig": "[*.cs]\ngenerated_code = true\n",
+            "app/.editorconfig": "root = true\n",
+            "app/Main.cs": "class Main {}\n",
+            "lib/Model.cs": "class Model {}\n",
+        }, "--path", "app/Main.cs", "lib/Model.cs")
+
+        self.assertEqual(classes, {"app/Main.cs": "source", "lib/Model.cs": "generated"})
+
+    def test_sonar_test_settings_declare_the_test_files(self):
+        classes = self.init_classes({
+            "sonar-project.properties": "sonar.sources=app\nsonar.tests=checks\nsonar.test.inclusions=**/*_check.py\n",
+            "checks/order_check.py": "def check_order():\n    assert True\n",
+            "checks/helper.py": "VALUE = 1\n",
+            "app/main.py": "VALUE = 2\n",
+        }, "--path", "checks", "app")
+
+        self.assertEqual(classes, {"checks/order_check.py": "test", "checks/helper.py": "source",
+                                   "app/main.py": "source"})
+
+    def test_pytest_testpaths_make_every_file_under_them_a_test_file(self):
+        classes = self.init_classes({
+            "pyproject.toml": '[tool.pytest.ini_options]\ntestpaths = ["checks"]\n',
+            "checks/orders.py": "def test_order():\n    assert True\n",
+            "checks/helpers.py": "VALUE = 1\n",
+            "app/main.py": "VALUE = 2\n",
+        }, "--path", "checks", "app")
+
+        self.assertEqual(classes, {"checks/orders.py": "test", "checks/helpers.py": "test", "app/main.py": "source"})
+
+    def test_pytest_python_files_name_the_test_files_under_the_configuration_folder(self):
+        classes = self.init_classes({
+            "lib/pytest.ini": "[pytest]\npython_files = check_*.py\n",
+            "lib/check_orders.py": "def test_order():\n    assert True\n",
+            "lib/orders.py": "VALUE = 1\n",
+            "other/check_stock.py": "VALUE = 2\n",
+        }, "--path", "lib/check_orders.py", "lib/orders.py", "other")
+
+        self.assertEqual(classes, {"lib/check_orders.py": "test", "lib/orders.py": "source",
+                                   "other/check_stock.py": "source"})
+
+    def test_phpunit_test_suites_declare_directories_and_files(self):
+        classes = self.init_classes({
+            "phpunit.xml.dist": (
+                "<phpunit><testsuites><testsuite name=\"unit\"><directory>./behaviour/unit</directory>"
+                "<file>extra/SmokeCheck.php</file></testsuite></testsuites></phpunit>\n"
+            ),
+            "behaviour/unit/OrderCheck.php": "<?php\n",
+            "extra/SmokeCheck.php": "<?php\n",
+            "src/Order.php": "<?php\n",
+        }, "--path", "behaviour", "extra", "src")
+
+        self.assertEqual(classes, {"behaviour/unit/OrderCheck.php": "test", "extra/SmokeCheck.php": "test",
+                                   "src/Order.php": "source"})
+
+    def test_cargo_test_target_path_declares_a_test_file(self):
+        classes = self.init_classes({
+            "engine/Cargo.toml": '[package]\nname = "engine"\n\n[[test]]\nname = "smoke"\npath = "checks/smoke.rs"\n',
+            "engine/checks/smoke.rs": "fn main() {}\n",
+            "engine/src/lib.rs": "pub fn run() {}\n",
+        }, "--path", "engine/checks", "engine/src")
+
+        self.assertEqual(classes, {"engine/checks/smoke.rs": "test", "engine/src/lib.rs": "source"})
+
+    def test_dotnet_test_project_owns_its_folder_down_to_the_next_project(self):
+        test_project = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>' \
+                       '<PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup></Project>\n'
+        classes = self.init_classes({
+            "Verify/Orders.Verify/Orders.Verify.csproj": test_project,
+            "Verify/Orders.Verify/OrderRules.cs": "class OrderRules {}\n",
+            "Verify/Orders.Verify/Shared/Shared.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+            "Verify/Orders.Verify/Shared/Clock.cs": "class Clock {}\n",
+            "App/App.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+            "App/Program.cs": "class Program {}\n",
+        }, "--path", "Verify/Orders.Verify/OrderRules.cs", "Verify/Orders.Verify/Shared/Clock.cs", "App/Program.cs")
+
+        self.assertEqual(classes, {"Verify/Orders.Verify/OrderRules.cs": "test",
+                                   "Verify/Orders.Verify/Shared/Clock.cs": "source", "App/Program.cs": "source"})
+
+    def test_unity_test_assembly_owns_its_folder_and_the_folders_that_reference_it(self):
+        classes = self.init_classes({
+            "Assets/Game/Verify/Game.Verify.asmdef":
+                '{"name": "Game.Verify", "precompiledReferences": ["nunit.framework.dll"]}\n',
+            "Assets/Game/Verify/Game.Verify.asmdef.meta": "fileFormatVersion: 2\nguid: 0A1B2C\n",
+            "Assets/Game/Verify/OrderVerify.cs": "class OrderVerify {}\n",
+            "Assets/Game/Extra/Game.Extra.asmref": '{"reference": "GUID:0a1b2c"}\n',
+            "Assets/Game/Extra/More.cs": "class More {}\n",
+            "Assets/Game/Game.asmdef": '{"name": "Game"}\n',
+            "Assets/Game/Player.cs": "class Player {}\n",
+        }, "--path", "Assets/Game/Verify/OrderVerify.cs", "Assets/Game/Extra/More.cs", "Assets/Game/Player.cs")
+
+        self.assertEqual(classes, {"Assets/Game/Verify/OrderVerify.cs": "test", "Assets/Game/Extra/More.cs": "test",
+                                   "Assets/Game/Player.cs": "source"})
+
+    def test_project_files_beside_each_other_or_unparsable_declare_nothing(self):
+        test_project = '<Project><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" />' \
+                       '</ItemGroup></Project>\n'
+        classes = self.init_classes({
+            "Game.Verify.csproj": test_project,
+            "Game.csproj": "<Project />\n",
+            "src/Player.cs": "class Player {}\n",
+            "broken/Broken.csproj": "<Project",
+            "broken/Thing.cs": "class Thing {}\n",
+        }, "--path", "src/Player.cs", "broken/Thing.cs")
+
+        self.assertEqual(classes, {"src/Player.cs": "source", "broken/Thing.cs": "source"})
+
+    def test_tree_word_search_leaves_out_a_file_its_content_shows_generated_and_counts_it(self):
+        self.write(self.repo, "src/order.py", "ORDER = 1\n")
+        self.write(self.repo, "src/model.py", "# Code generated by schema-gen. DO NOT EDIT.\nORDER = 2\n")
+        self.git(self.repo, "add", "-A")
+        self.git(self.repo, "commit", "--quiet", "-m", "order")
+
+        places, left_out = review.find_words(
+            self.repo, "HEAD", ["ORDER"], review.Classing(self.repo, "git"), classes=review.CODE_CLASSES)
+
+        self.assertEqual(places, {"ORDER": [("src/order.py", None)]})
+        self.assertEqual(left_out, {"prose files": 1, "data files": 1, "generated files": 1})
+
+    def test_test_map_leaves_out_a_test_file_its_content_shows_generated(self):
+        self.write(self.repo, "tests/test_orders.py", "import pytest\n\n\ndef test_order():\n    assert True\n")
+        self.write(self.repo, "tests/test_schema.py", "# @generated\nSCHEMA = {}\n")
+        state = {"root": str(self.repo), "root_kind": "git", "mode": "diff", "head": None, "paths": []}
+
+        tests = review.read_test_files(state, review.Classing(self.repo, "git"))
+
+        self.assertEqual(sorted(tests), ["tests/test_orders.py"])
+
     def test_unity_yaml_file_marked_generated_is_data(self):
         self.write(self.repo, ".gitattributes", "*.asset linguist-generated\n")
         self.write(self.repo, "data/shop.asset",
@@ -4522,6 +4956,99 @@ class FileClassTest(OtherWorkScriptTest):
         self.assertEqual(
             [(entry["class"], entry.get("converter"), entry["tokens"]) for entry in state["files"]],
             [("data", "soffice", None)],
+        )
+
+    def test_markup_document_under_a_test_folder_is_prose_unless_in_a_fixture_folder(self):
+        files = {
+            "docs/specs/plan.md": "prose",
+            "spec/notes.rst": "prose",
+            "tests/README.md": "prose",
+            "tests/specs/expected.md": "prose",
+            "tests/fixtures/expected.md": "test",
+            "tests/expected.txt": "test",
+            "spec/fixtures/expected_output.txt": "test",
+            "spec/model_spec.rb": "test",
+            "specs/runner.js": "test",
+        }
+        for path in files:
+            self.write(self.repo, path, "x\n")
+
+        _work, state = self.init_work("--whole", "--path", "docs/specs", "spec", "tests", "specs")
+
+        self.assertEqual(self.read_classes(state), files)
+
+    def read_listed_details(self, output):
+        """Returns {path: details} of the file lines that init or list printed, details being the text in the
+        closing parentheses or None."""
+        line_pattern = re.compile(r"^  \S+ +\S+ +\+\d+ -\d+  ~\S+  (.+?)(?:  \((.*)\))?$")
+        details = {}
+        for line in output.splitlines():
+            match = line_pattern.match(line)
+            if match:
+                details[match.group(1)] = match.group(2)
+        return details
+
+    def test_init_names_the_evidence_and_marks_behind_each_class(self):
+        self.write(self.repo, ".gitattributes", "gen/** linguist-generated\n")
+        self.write(self.repo, "gen/out.py", "x = 1\n")
+        self.write(self.repo, "qa/test_orders.py", "def test_total():\n    pass\n")
+        self.write(self.repo, "config/balance.json", '{"gold": 5}\n')
+        self.write(self.repo, "tests/fixtures/expected.txt", "x\n")
+        self.write(self.repo, "package-lock.json", "{}\n")
+        self.write(self.repo, "tools/build.py", "print(1)\n")
+        paths = ["gen", "qa", "config", "tests", "package-lock.json", "tools", "docs"]
+
+        result = self.run_review("init", "--whole", "--path", *paths)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_listed_details(result.stdout), {
+            "gen/out.py": "by .gitattributes linguist-generated",
+            "qa/test_orders.py": "by pytest default test_*.py, *_test.py",
+            "config/balance.json": 'guess: folder name "config"',
+            "tests/fixtures/expected.txt": 'guess: folder name "tests"; fixture',
+            "package-lock.json": "guess: lock file name; lock",
+            "tools/build.py": None,
+            "docs/design.md": None,
+        })
+
+    def test_init_groups_guessed_files_by_class_evidence_and_rule(self):
+        self.write(self.repo, "config/balance.json", '{"gold": 5}\n')
+        self.write(self.repo, "config/units.json", '{"tank": 2}\n')
+        self.write(self.repo, "tests/helpers.rb", "def helper; end\n")
+        self.write(self.repo, "web/package-lock.json", "{}\n")
+
+        result = self.run_review("init", "--whole", "--path", "config", "tests", "web", "docs")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        heading = "class guesses (triage confirms or corrects each pattern):"
+        self.assertIn(heading, lines, result.stdout)
+        self.assertEqual(lines[lines.index(heading) + 1:], [
+            '  config    folder name "config"  config/**             2 files',
+            '  generated lock file name        **/package-lock.json  1 file',
+            '  test      folder name "tests"   tests/**              1 file',
+        ])
+
+    def test_init_without_guesses_prints_no_guess_block(self):
+        self.write(self.repo, "tools/build.py", "print(1)\n")
+
+        result = self.run_review("init", "--whole", "--path", "tools", "docs", "data")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("class guesses", result.stdout)
+        self.assertEqual(self.read_listed_details(result.stdout),
+                         {"tools/build.py": None, "docs/design.md": None, "data/level 1.json": None})
+
+    def test_init_keeps_the_class_evidence_in_the_state(self):
+        self.write(self.repo, "tests/fixtures/expected.txt", "x\n")
+
+        _work, state = self.init_work("--whole", "--path", "tests")
+
+        self.assertEqual(
+            [{key: entry.get(key) for key in ("class", "classStep", "classEvidence", "classRule", "marks")}
+             for entry in state["files"]],
+            [{"class": "test", "classStep": "guess", "classEvidence": 'folder name "tests"',
+              "classRule": "tests/**", "marks": ["fixture"]}],
         )
 
     def test_whole_text_file_size_is_its_bytes_in_tokens(self):
@@ -4656,17 +5183,17 @@ class OtherWorkTriageBase(OtherWorkScriptTest):
         review.update(changes)
         (self.work / "review.json").write_text(json.dumps(review))
 
-    def mark(self, step, candidates=0, proofs=0):
+    def mark(self, step, candidates=0, proofs=0, cwd=None):
         counts = ["--candidates", str(candidates), "--proofs", str(proofs)] if step.startswith("group-") else []
-        return self.run_review("mark", step, *counts)
+        return self.run_review("mark", step, *counts, cwd=cwd)
 
     def judged_group(self):
         files = ["docs/design.md", "data/level 1.json"]
         return {"name": "Level 1", "files": files, "judged": judge_by_all(files)}
 
-    def mark_in_order(self, *steps):
+    def mark_in_order(self, *steps, cwd=None):
         for step in steps:
-            result = self.mark(step)
+            result = self.mark(step, cwd=cwd)
             self.assertEqual(result.returncode, 0, f"mark {step}: {result.stderr}")
 
 
@@ -4682,6 +5209,66 @@ class OtherWorkTriageTest(OtherWorkTriageBase):
             "read 2 of 3 files: code 0 of 1, other work 2 of 2; excluded: 1",
             "steps done: triage",
         ])
+
+    def test_triage_saves_the_class_moves_marked_save_as_project_rules(self):
+        self.write(self.repo, "config/units.json", '{"tank": 2}\n')
+        self.work, self.state = self.init_work("--whole")
+        rules_path = self.repo / ".claude/review-criteria/classes.json"
+        kept = {"glob": "art/**", "class": "image", "reason": "concept art", "approved": "2026-01-05"}
+        replaced = {"glob": "config/**", "class": "config", "reason": "loader settings", "approved": "2026-01-05"}
+        self.write(self.repo, ".claude/review-criteria/classes.json", json.dumps({"rules": [replaced, kept]}))
+        move = {"glob": "config/**", "class": "data", "reason": "balance tables designers edit", "save": True}
+        self.write_review(groups=[{"name": "Level 1",
+                                   "files": ["docs/design.md", "data/level 1.json", "config/units.json"]}],
+                          classMoves=[move])
+
+        result = self.mark("triage")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "saved 1 class rule to .claude/review-criteria/classes.json")
+        self.assertEqual(json.loads(rules_path.read_text()), {"rules": [
+            kept,
+            {"glob": "config/**", "class": "data", "reason": "balance tables designers edit",
+             "approved": datetime.date.today().isoformat()},
+        ]})
+
+    def test_triage_without_moves_marked_save_writes_no_project_rules(self):
+        self.write(self.repo, "config/units.json", '{"tank": 2}\n')
+        self.work, self.state = self.init_work("--whole")
+        move = {"glob": "config/**", "class": "data", "reason": "balance tables designers edit"}
+        self.write_review(groups=[{"name": "Level 1",
+                                   "files": ["docs/design.md", "data/level 1.json", "config/units.json"]}],
+                          classMoves=[move])
+
+        result = self.mark("triage")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("saved", result.stdout)
+        self.assertFalse((self.repo / ".claude/review-criteria/classes.json").exists())
+
+    def test_saved_project_rule_classes_files_without_a_guess_in_the_next_init(self):
+        self.write(self.repo, "config/units.json", '{"tank": 2}\n')
+        rule = {"glob": "config/**", "class": "data", "reason": "balance tables", "approved": "2026-01-05"}
+        self.write(self.repo, ".claude/review-criteria/classes.json", json.dumps({"rules": [rule]}))
+
+        result = self.run_review("init", "--whole", "--path", "config")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"\n  data +work  \+1 -0  ~\S+  config/units\.json  "
+                                        r"\(by project rule config/\*\*\)\n")
+        self.assertNotIn("class guesses", result.stdout)
+
+    def test_invalid_saved_class_rule_stops_init_naming_the_file_and_rule(self):
+        rules_path = self.repo / ".claude/review-criteria/classes.json"
+        rules = [{"glob": "config/**", "class": "data", "reason": "balance tables"},
+                 {"glob": "art/**", "class": "pictures", "reason": "concept art"}]
+        self.write(self.repo, ".claude/review-criteria/classes.json", json.dumps({"rules": rules}))
+
+        result = self.run_review("init", "--whole", "--path", "docs")
+
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertEqual(result.stderr, f'error: {rules_path}: rules[1] needs a "glob", a "reason" and a "class" of '
+                                        "binary, config, data, generated, image, prose, source, test\n")
 
     def test_file_in_no_group_is_refused(self):
         self.write_review(groups=[{"name": "Design", "files": ["docs/design.md"]}])
@@ -4853,6 +5440,70 @@ class OtherWorkTriageTest(OtherWorkTriageBase):
         self.assertEqual((result.returncode, result.stdout, result.stderr), (2, "", expected))
 
 
+class OddLayoutInitTest(OtherWorkTriageBase):
+    """init on repositories whose folders carry no standard names, with the evidence each class came from."""
+
+    def read_class_evidence(self, state, paths):
+        """Returns {path: (class, step, evidence)} of the state's entries for paths."""
+        entries = {entry["path"]: entry for entry in state["files"]}
+        self.assertTrue(set(paths) <= set(entries), f"init listed {sorted(entries)}")
+        return {path: (entries[path]["class"], entries[path]["classStep"], entries[path].get("classEvidence"))
+                for path in paths}
+
+    def test_tests_outside_test_folders_are_found_by_their_content(self):
+        files = {
+            "Game/Scripts/Shop.cs": "public class Shop { public int Price = 40; }\n",
+            "Game/Checks/ShopChecks.cs": "using NUnit.Framework;\n\npublic class ShopChecks\n{\n    [Test]\n"
+                                         "    public void BuysTheTank() { }\n}\n",
+            "lib/orders.py": "TOTAL = 0\n",
+            "tools/verify/orders_check.py": "import unittest\n\n\nclass OrdersCheck(unittest.TestCase):\n"
+                                            "    def test_total_starts_at_zero(self):\n        pass\n",
+        }
+        for path, content in files.items():
+            self.write(self.repo, path, content)
+
+        _work, state = self.init_work("--whole", "--path", "Game", "lib", "tools/verify")
+
+        self.assertEqual(self.read_class_evidence(state, files), {
+            "Game/Scripts/Shop.cs": ("source", "default", None),
+            "Game/Checks/ShopChecks.cs": ("test", "content", "test definitions"),
+            "lib/orders.py": ("source", "default", None),
+            "tools/verify/orders_check.py": ("test", "content", "test definitions"),
+        })
+
+    def test_vendored_folder_the_repository_unsets_is_read_as_source(self):
+        self.write(self.repo, ".gitattributes", "server/vendor/** -linguist-vendored\n")
+        self.write(self.repo, "server/vendor/acme/Client.php", "<?php\nclass Client {}\n")
+        self.write(self.repo, "web/vendor/chart.js", "export const draw = () => 1;\n")
+
+        _work, state = self.init_work("--whole", "--path", "server", "web")
+
+        self.assertEqual(self.read_class_evidence(state, ["server/vendor/acme/Client.php", "web/vendor/chart.js"]), {
+            "server/vendor/acme/Client.php": ("source", "default", None),
+            "web/vendor/chart.js": ("generated", "guess", 'folder name "vendor"'),
+        })
+
+    def test_balance_data_under_config_corrected_and_saved_is_data_in_the_next_init(self):
+        self.write(self.repo, "config/balance/units.json", '{"tank": 40}\n')
+        self.write(self.repo, "config/balance/shop.json", '{"tank": 120}\n')
+        balance = ["config/balance/shop.json", "config/balance/units.json"]
+        first = self.run_review("init", "--whole")
+        self.assertIn('  config    folder name "config"  config/**  2 files', first.stdout.splitlines())
+        self.work = Path(first.stdout.splitlines()[0].removeprefix("work dir: "))
+        move = {"glob": "config/balance/**", "class": "data", "reason": "balance tables designers edit",
+                "save": True}
+        self.write_review(groups=[{"name": "Level 1", "files": ["docs/design.md", "data/level 1.json", *balance]}],
+                          classMoves=[move])
+        triage = self.mark("triage")
+        self.assertEqual(triage.returncode, 0, triage.stderr)
+
+        _work, state = self.init_work("--whole")
+
+        self.assertEqual(self.read_class_evidence(state, balance), {
+            path: ("data", "project", "project rule config/balance/**") for path in balance})
+        self.assertNotIn("guess", [entry["classStep"] for entry in state["files"]])
+
+
 class GroupRecordTest(OtherWorkTriageBase):
     """mark group-N records what the work model is fitted from (session, position, context growth, sizes)."""
 
@@ -4881,11 +5532,28 @@ class GroupRecordTest(OtherWorkTriageBase):
     def file_tokens(self, path):
         return next(entry["tokens"] for entry in self.state["files"] if entry["path"] == path)
 
+    def test_group_with_candidates_is_refused_until_candidates_file_exists(self):
+        self.mark_in_order("triage", "baseline")
+
+        result = self.mark("group-1", candidates=2, proofs=0)
+
+        self.assertEqual((result.returncode, result.stderr.strip()), (2, (
+            "error: mark group-1 counts 2 candidates, but candidates.md does not exist; write the group's "
+            "candidates there first, so a later session keeps them")))
+
+    def test_group_without_candidates_needs_no_candidates_file(self):
+        self.mark_in_order("triage", "baseline")
+
+        result = self.mark("group-1", candidates=0, proofs=0)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_groups_of_one_session_record_position_and_growth_from_the_previous_mark(self):
         self.enter_session("session-a", 40_000)
         self.run_review("status")
         self.enter_session("session-a", 50_000)
         self.mark_in_order("triage", "baseline")
+        (self.work / "candidates.md").write_text("- level 1 wave 3: unit cap\n")
         self.enter_session("session-a", 120_000)
         first = self.mark("group-1", candidates=3, proofs=2)
         self.enter_session("session-a", 170_000)
@@ -4943,10 +5611,10 @@ class GroupRecordTest(OtherWorkTriageBase):
     def test_mixed_group_records_code_and_other_work_tokens_by_lens_after_moves(self):
         files = ["docs/design.md", "tools/build.py"]
         design, tool = self.file_tokens("docs/design.md"), self.file_tokens("tools/build.py")
-        cases = [("lenses as read", {}, (tool, design)),
-                 ("tool moved to other work", {"tools/build.py": {"lens": "work", "reason": "a level script"}},
-                  (0, design + tool))]
-        for name, moves, (code_tokens, work_tokens) in cases:
+        cases = [("classes as read", [], (tool, design), "source"),
+                 ("tool moved to data", [{"glob": "tools/build.py", "class": "data", "reason": "a level script"}],
+                  (0, design + tool), "data")]
+        for name, moves, (code_tokens, work_tokens), tool_class in cases:
             with self.subTest(name):
                 self.work, self.state = self.init_work("--whole")
                 self.write_review(groups=[{"name": "Mixed", "files": files,
@@ -4954,7 +5622,7 @@ class GroupRecordTest(OtherWorkTriageBase):
                                           {"name": "Level 1", "files": ["data/level 1.json"],
                                            "judged": judge_by_all(["data/level 1.json"])}],
                                   areas=BOTH_LENS_AREAS, profile=CODE_PROFILE, sessions="manual", excluded={},
-                                  lensMoves=moves)
+                                  classMoves=moves)
                 self.mark_in_order("triage", "baseline")
 
                 self.mark_in_order("group-1")
@@ -4962,7 +5630,7 @@ class GroupRecordTest(OtherWorkTriageBase):
                 record = self.read_group_records()["group-1"]
                 self.assertEqual({key: record[key] for key in ("code_tokens", "work_tokens", "class_tokens")},
                                  {"code_tokens": code_tokens, "work_tokens": work_tokens,
-                                  "class_tokens": {"prose": design, "source": tool}})
+                                  "class_tokens": {"prose": design, tool_class: tool}})
 
     def test_field_criteria_size_is_recorded(self):
         self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA)
@@ -5026,6 +5694,408 @@ class ReadingUnitLookupTest(unittest.TestCase):
         for suffix, sections in cases:
             with self.subTest(suffix):
                 self.assertEqual(review.list_sections(lines, suffix), sections)
+
+
+class ClassMoveTest(unittest.TestCase):
+    FILES = [{"path": "config/balance.json", "class": "config"}, {"path": "config/units.json", "class": "config"},
+             {"path": "dist/app.js", "class": "source"}]
+
+    def test_later_move_wins_for_the_files_both_globs_match(self):
+        moves = [{"glob": "config/**", "class": "data", "reason": "balance tables designers edit"},
+                 {"glob": "config/units.json", "class": "config", "reason": "unit loader settings"}]
+
+        classes, problems = review.read_file_classes(self.FILES, {"classMoves": moves})
+
+        self.assertEqual((classes, problems), ({"config/balance.json": ("data", "work"),
+                                                "config/units.json": ("config", "code"),
+                                                "dist/app.js": ("source", "code")}, []))
+
+    def test_move_to_a_never_read_class_leaves_the_file_without_a_lens(self):
+        moves = [{"glob": "dist/**", "class": "generated", "reason": "bundler output"}]
+
+        lenses, problems = review.read_file_lenses(self.FILES, {"classMoves": moves})
+
+        self.assertEqual((lenses, problems), ({"config/balance.json": "code", "config/units.json": "code"}, []))
+
+
+class GlobTest(unittest.TestCase):
+    """compile_glob reads class correction and EditorConfig patterns the way git reads .gitattributes patterns."""
+
+    def test_pattern_matches_paths_as_git_wildmatch(self):
+        cases = [
+            ("config/balance/**", "config/balance/a.json", True),
+            ("config/balance/**", "config/balance/deep/a.json", True),
+            ("config/balance/**", "other/config/balance/a.json", False),
+            ("*.json", "a/b/c.json", True),
+            ("src/*.py", "src/a.py", True),
+            ("src/*.py", "src/sub/a.py", False),
+            ("**/Tests/**", "Assets/Game/Tests/A.cs", True),
+            ("**/Tests/**", "Assets/GameTests/A.cs", False),
+            ("/docs/*.md", "docs/a.md", True),
+            ("docs/", "docs/a/b.md", True),
+            ("docs/", "src/docs/b.md", False),
+            ("file?.txt", "file1.txt", True),
+            ("file?.txt", "file12.txt", False),
+            ("[!a]b.txt", "cb.txt", True),
+            ("[!a]b.txt", "ab.txt", False),
+            ("[^]b.txt", "^b.txt", True),
+            ("a+b(1).txt", "a+b(1).txt", True),
+            ("{a,b}.txt", "{a,b}.txt", True),
+        ]
+        for pattern, path, matches in cases:
+            with self.subTest(pattern=pattern, path=path):
+                self.assertEqual(bool(review.compile_glob(pattern).fullmatch(path)), matches)
+
+    def test_braces_match_one_of_their_parts(self):
+        cases = [
+            ("*.{cs,vb}", "src/a.vb", True),
+            ("*.{cs,vb}", "src/a.js", False),
+            ("{a,{b,c}}.x", "c.x", True),
+            ("{a,b}.txt", "{a,b}.txt", False),
+            ("{unclosed.txt", "{unclosed.txt", True),
+        ]
+        for pattern, path, matches in cases:
+            with self.subTest(pattern=pattern, path=path):
+                self.assertEqual(bool(review.compile_glob(pattern, braces=True).fullmatch(path)), matches)
+
+    def test_extended_glob_groups_match_as_jest_reads_them(self):
+        cases = [
+            ("**/?(*.)+(spec|test).[jt]s?(x)", "src/order.test.tsx", True),
+            ("**/?(*.)+(spec|test).[jt]s?(x)", "test.js", True),
+            ("**/?(*.)+(spec|test).[jt]s?(x)", "src/order.check.js", False),
+            ("@(src|lib)/*.js", "lib/a.js", True),
+            ("@(src|lib)/*.js", "app/a.js", False),
+            ("*(ab).js", "ababab.js", True),
+            ("!(draft)*.md", "final.md", True),
+            ("!(draft)*.md", "draft-1.md", False),
+            ("?(x).js", "?(x).js", False),
+        ]
+        for pattern, path, matches in cases:
+            with self.subTest(pattern=pattern, path=path):
+                compiled = review.compile_glob(pattern, braces=True, extglob=True)
+                self.assertEqual(bool(compiled.fullmatch(path)), matches)
+
+    def test_extended_glob_groups_are_plain_characters_without_extglob(self):
+        self.assertTrue(review.compile_glob("?(x).js").fullmatch("a(x).js"))
+
+
+class ClassingTest(unittest.TestCase):
+    """Classing names the kind of evidence behind each class, so init can show which classes are guesses."""
+
+    def make_classing(self, files, triage=None):
+        """Writes files into a new folder and returns a Classing of that folder, with the triage record if given."""
+        temp = tempfile.TemporaryDirectory(prefix="classing-")
+        self.addCleanup(temp.cleanup)
+        folder = Path(temp.name)
+        for relative, content in files.items():
+            (folder / relative).parent.mkdir(parents=True, exist_ok=True)
+            (folder / relative).write_text(content, encoding="utf-8")
+        return review.Classing(folder, "folder", triage)
+
+    def classify_in_folder(self, files, paths):
+        """Writes files into a new folder and returns {path: (class, step, evidence)} for paths."""
+        classing = self.make_classing(files)
+        return {path: tuple(classing.classify(path))[:3] for path in paths}
+
+    def classify_samples(self, samples, settings=None):
+        """Writes settings files into a new folder and returns {path: (class, step, evidence)} of each sample's
+        path, classed with the sample as the file's first bytes."""
+        classing = self.make_classing(settings or {})
+        return {path: tuple(classing.classify(path, sample=sample.encode()))[:3] for path, sample in samples.items()}
+
+    def test_triage_moves_outrank_saved_rules_and_the_later_saved_rule_wins(self):
+        rules = [{"glob": "config/**", "class": "data", "reason": "balance tables"},
+                 {"glob": "config/loader/**", "class": "config", "reason": "loader settings"},
+                 {"glob": "**/package-lock.json", "class": "generated", "reason": "npm lock"},
+                 {"glob": "tools/fixtures/**", "class": "test", "reason": "tool test inputs"}]
+        moves = [{"glob": "config/units.json", "class": "source", "reason": "a script, not a table"}]
+        classing = self.make_classing({".claude/review-criteria/classes.json": json.dumps({"rules": rules})},
+                                      {"classMoves": moves})
+        paths = ["config/balance.json", "config/loader/paths.json", "config/units.json", "web/package-lock.json",
+                 "tools/fixtures/input.txt"]
+
+        classes = {path: tuple(classing.classify(path)) for path in paths}
+
+        self.assertEqual(classes, {
+            "config/balance.json": ("data", "project", "project rule config/**", None, set()),
+            "config/loader/paths.json": ("config", "project", "project rule config/loader/**", None, set()),
+            "config/units.json": ("source", "review", "triage move config/units.json", None, set()),
+            "web/package-lock.json": ("generated", "project", "project rule **/package-lock.json", None, {"lock"}),
+            "tools/fixtures/input.txt": ("test", "project", "project rule tools/fixtures/**", None, {"fixture"}),
+        })
+
+    def test_guess_names_its_rule_and_marks(self):
+        classing = self.make_classing({})
+        paths = [
+            "package-lock.json", "web/app.min.js", "lib/vendor/x/y.js", "src/OrderTest.cs",
+            "game/Tests/Fixtures/order.json", "config/balance/units.json", "Shop.csproj", ".github/workflows/ci.yml",
+        ]
+
+        classes = {path: tuple(classing.classify(path)) for path in paths}
+
+        self.assertEqual(classes, {
+            "package-lock.json": ("generated", "guess", "lock file name", "**/package-lock.json", {"lock"}),
+            "web/app.min.js": ("generated", "guess", "generated file ending", "**/*.min.js", set()),
+            "lib/vendor/x/y.js": ("generated", "guess", 'folder name "vendor"', "lib/vendor/**", set()),
+            "src/OrderTest.cs": ("test", "guess", "test file name", "**/*Test.*", set()),
+            "game/Tests/Fixtures/order.json": ("test", "guess", 'folder name "Tests"', "game/Tests/**", {"fixture"}),
+            "config/balance/units.json": ("config", "guess", 'folder name "config"', "config/**", set()),
+            "Shop.csproj": ("config", "guess", "configuration file suffix", "**/*.csproj", set()),
+            ".github/workflows/ci.yml": ("config", "guess", 'folder name ".github"', ".github/**", set()),
+        })
+
+    def test_markup_document_under_a_declared_test_root_is_prose(self):
+        classes = self.classify_in_folder({"pytest.ini": "[pytest]\ntestpaths = checks\n"},
+                                          ["checks/README.md", "checks/expected.txt"])
+
+        self.assertEqual(classes, {
+            "checks/README.md": ("prose", "default", "document format"),
+            "checks/expected.txt": ("test", "declared", "pytest.ini testpaths"),
+        })
+
+    def test_go_testdata_inside_a_module_is_declared_test_data_with_the_fixture_mark(self):
+        classing = self.make_classing({"svc/go.mod": "module shop/svc\n"})
+
+        classes = {path: tuple(classing.classify(path)) for path in ["svc/parser/testdata/input.json",
+                                                                     "tools/testdata/input.json"]}
+
+        self.assertEqual(classes, {
+            "svc/parser/testdata/input.json": ("test", "declared", "go testdata", None, {"fixture"}),
+            "tools/testdata/input.json": ("data", "default", "data format", None, set()),
+        })
+
+    def test_check_neutral_files_are_task_files_and_documents_or_images_classed_prose_or_image(self):
+        classing = self.make_classing({})
+        cases = {
+            ".claude/tasks/x/PLAN.md": True,
+            "docs/guide.md": True,
+            "tests/README.md": True,
+            "assets/logo.png": True,
+            "tests/fixtures/expected.md": False,
+            "tests/snapshots/home.png": False,
+            "requirements.txt": False,
+            "src/main.py": False,
+        }
+
+        neutral = {path: classing.is_check_neutral(path) for path in cases}
+
+        self.assertEqual(neutral, cases)
+
+    def test_content_signals_class_a_file_that_its_path_leaves_open(self):
+        classes = self.classify_samples({
+            "api/order.pb.go": "// Code generated by protoc-gen-go. DO NOT EDIT.\npackage api\n",
+            "Models/Order.cs": "// <auto-generated>\n//   This code was generated by a tool.\n// </auto-generated>\n"
+                               "class Order {}\n",
+            "web/order.js": "/*\n * This file is automatically generated.\n */\nexport const order = 1;\n",
+            "app/orders.py": "import os\n# @generated\n",
+            "Assets/Player.cs.meta": "fileFormatVersion: 2\nguid: 0a1b\n",
+            "web/app.js": "var a=" + "1," * 200 + "2;\n",
+            "web/app.js.map": '{"version":3,"sources":["a.ts"],"mappings":"AAAA"}\n',
+            "checks/orders.py": "import pytest\n\n\ndef test_order():\n    assert True\n",
+            "app/helpers.py": "def test_value():\n    return 1\n",
+            "web/order.check.ts": "import { describe, it, expect } from 'vitest';\n"
+                                  "describe('order', () => { it('adds', () => expect(1).toBe(1)); });\n",
+            "web/math.ts": "export const add = (a, b) => a + b;\nif (import.meta.vitest) {\n"
+                           "  const { it, expect } = import.meta.vitest;\n  it('adds', () => expect(add(1, 2)).toBe(3));\n}\n",
+            "Game/OrderChecks.cs": "using NUnit.Framework;\n\n[TestFixture]\nclass OrderChecks\n{\n    [Test]\n"
+                                   "    public void Adds() {}\n}\n",
+            "app/OrderCheck.php": "<?php\nclass OrderCheck extends \\PHPUnit\\Framework\\TestCase {}\n",
+        })
+
+        generated_comment = ("generated", "content", "generated-code comment")
+        test_definitions = ("test", "content", "test definitions")
+        self.assertEqual(classes, {
+            "api/order.pb.go": generated_comment,
+            "Models/Order.cs": generated_comment,
+            "web/order.js": generated_comment,
+            "app/orders.py": ("source", "default", ""),
+            "Assets/Player.cs.meta": ("generated", "content", "Unity .meta file"),
+            "web/app.js": ("generated", "content", "minified"),
+            "web/app.js.map": ("generated", "content", "source map"),
+            "checks/orders.py": test_definitions,
+            "app/helpers.py": ("source", "default", ""),
+            "web/order.check.ts": test_definitions,
+            "web/math.ts": ("source", "default", ""),
+            "Game/OrderChecks.cs": test_definitions,
+            "app/OrderCheck.php": test_definitions,
+        })
+
+    def test_declarations_win_over_content_signals(self):
+        classes = self.classify_samples({
+            "Models/Order.cs": "// <auto-generated />\nclass Order {}\n",
+            "checks/values.py": "# @generated\nVALUES = [1]\n",
+        }, settings={
+            ".editorconfig": "[*.cs]\ngenerated_code = false\n",
+            "pytest.ini": "[pytest]\ntestpaths = checks\n",
+        })
+
+        self.assertEqual(classes, {
+            "Models/Order.cs": ("source", "default", ""),
+            "checks/values.py": ("test", "declared", "pytest.ini testpaths"),
+        })
+
+    def test_refine_corrects_a_path_class_only_where_content_ranks_higher(self):
+        classing = review.Classing(Path(tempfile.gettempdir()) / "no-such-classing-folder", "folder")
+        sample = b"import pytest\n\ndef test_order():\n    assert True\n"
+        cases = {
+            "guess": (review.FileClass("generated", "guess", "generated folder name"), ("test", "content")),
+            "default": (review.FileClass("source", "default", ""), ("test", "content")),
+            "declared": (review.FileClass("source", "declared", "x"), ("source", "declared")),
+            "fact": (review.FileClass("binary", "fact", "binary content"), ("binary", "fact")),
+        }
+        for step, (path_class, expected) in cases.items():
+            with self.subTest(step):
+                refined = classing.refine(path_class, "app/orders.py", sample)
+                self.assertEqual((refined.name, refined.step), expected)
+
+    def test_folder_scan_leaves_out_a_file_its_content_shows_generated_and_counts_it(self):
+        temp = tempfile.TemporaryDirectory(prefix="classing-")
+        self.addCleanup(temp.cleanup)
+        folder = Path(temp.name)
+        (folder / "src").mkdir()
+        (folder / "src/order.py").write_text("ORDER = 1\n")
+        (folder / "src/model.py").write_text("# Code generated by schema-gen. DO NOT EDIT.\nORDER = 2\n")
+        state = {"root": str(folder), "root_kind": "folder", "paths": []}
+
+        sources, left_out = review.list_head_sources(state, None, review.CODE_CLASSES, review.Classing(folder, "folder"))
+
+        self.assertEqual([path for path, _content in sources], ["src/order.py"])
+        self.assertEqual(left_out, {"generated files": 1})
+
+    def test_jest_test_match_in_package_json_declares_tests_and_replaces_the_default_names(self):
+        classes = self.classify_in_folder({
+            "package.json": '{"name": "shop", "jest": {"testMatch": ["**/checks/**/*.js"]}}\n',
+            "checks/order.js": "test('order', () => {});\n",
+            "src/order.test.js": "test('order', () => {});\n",
+        }, ["checks/order.js", "src/order.test.js"])
+
+        self.assertEqual(classes, {
+            "checks/order.js": ("test", "declared", "package.json testMatch"),
+            "src/order.test.js": ("test", "guess", "test file name"),
+        })
+
+    def test_jest_script_configuration_gives_literal_roots_and_extended_globs(self):
+        classes = self.classify_in_folder({
+            "jest.config.ts": (
+                "import type { Config } from 'jest';\n"
+                "// testMatch: ['**/*.js'] is the old setting\n"
+                "const config: Config = {\n"
+                "  roots: ['<rootDir>/web'],\n"
+                "  testMatch: ['<rootDir>/web/**/?(*.)+(check).[jt]s?(x)'],\n"
+                "};\n"
+                "export default config;\n"
+            ),
+            "web/cart/order.check.tsx": "it('orders', () => {});\n",
+            "lib/order.check.ts": "export const order = 1;\n",
+        }, ["web/cart/order.check.tsx", "lib/order.check.ts"])
+
+        self.assertEqual(classes, {
+            "web/cart/order.check.tsx": ("test", "declared", "jest.config.ts testMatch"),
+            "lib/order.check.ts": ("source", "default", ""),
+        })
+
+    def test_jest_test_match_that_is_not_literal_falls_back_to_the_default_names(self):
+        classes = self.classify_in_folder({
+            "jest.config.js": "const patterns = ['**/*.check.js'];\nmodule.exports = { testMatch: patterns };\n",
+            "src/order.check.js": "test('order', () => {});\n",
+            "src/order.test.js": "test('order', () => {});\n",
+        }, ["src/order.check.js", "src/order.test.js"])
+
+        self.assertEqual(classes, {
+            "src/order.check.js": ("source", "default", ""),
+            "src/order.test.js": ("test", "runner", "jest.config.js testMatch not literal: jest default test files"),
+        })
+
+    def test_jest_test_regex_matches_the_path_as_jest_matches_an_absolute_one(self):
+        classes = self.classify_in_folder({
+            "jest.config.json": '{"testRegex": "/__checks__/.*\\\\.js$"}\n',
+            "__checks__/order.js": "test('order', () => {});\n",
+            "src/order.js": "export const order = 1;\n",
+        }, ["__checks__/order.js", "src/order.js"])
+
+        self.assertEqual(classes, {
+            "__checks__/order.js": ("test", "declared", "jest.config.json testRegex"),
+            "src/order.js": ("source", "default", ""),
+        })
+
+    def test_vitest_include_of_the_test_section_declares_tests_and_coverage_include_does_not(self):
+        classes = self.classify_in_folder({
+            "vite.config.ts": (
+                "export default defineConfig({\n"
+                "  plugins: [react()],\n"
+                "  test: {\n"
+                "    include: ['checks/**/*.ts'],\n"
+                "    coverage: { include: ['src/**'] },\n"
+                "  },\n"
+                "});\n"
+            ),
+            "checks/order.ts": "it('orders', () => {});\n",
+            "src/order.ts": "export const order = 1;\n",
+        }, ["checks/order.ts", "src/order.ts"])
+
+        self.assertEqual(classes, {
+            "checks/order.ts": ("test", "declared", "vite.config.ts include"),
+            "src/order.ts": ("source", "default", ""),
+        })
+
+    def test_vite_configuration_without_test_section_leaves_the_default_names(self):
+        classes = self.classify_in_folder({
+            "vite.config.ts": "export default defineConfig({ plugins: [react()] });\n",
+            "src/order.test.ts": "it('orders', () => {});\n",
+        }, ["src/order.test.ts"])
+
+        self.assertEqual(classes, {"src/order.test.ts": ("test", "runner", "jest and vitest default test files")})
+
+    def test_runner_default_names_hold_only_for_their_own_language(self):
+        classes = self.classify_in_folder({
+            "svc/go.mod": "module shop/svc\n",
+            "svc/order_test.go": "package svc\n",
+            "tools/order_test.go": "package tools\n",
+            "app/test_orders.py": "def test_order():\n    assert True\n",
+            "app/conftest.py": "import pytest\n",
+            "web/__tests__/order.js": "test('order', () => {});\n",
+            "lib/test_orders.rb": "class TestOrders; end\n",
+        }, ["svc/order_test.go", "tools/order_test.go", "app/test_orders.py", "app/conftest.py",
+            "web/__tests__/order.js", "lib/test_orders.rb"])
+
+        self.assertEqual(classes, {
+            "svc/order_test.go": ("test", "runner", "go *_test.go"),
+            "tools/order_test.go": ("test", "guess", "test file name"),
+            "app/test_orders.py": ("test", "runner", "pytest default test_*.py, *_test.py"),
+            "app/conftest.py": ("test", "runner", "pytest conftest.py"),
+            "web/__tests__/order.js": ("test", "runner", "jest and vitest default test files"),
+            "lib/test_orders.rb": ("test", "guess", "test file name"),
+        })
+
+    def test_pytest_configuration_replaces_the_default_names_under_its_folder(self):
+        classes = self.classify_in_folder({
+            "lib/pytest.ini": "[pytest]\npython_files = check_*.py\n",
+            "lib/test_orders.py": "def test_order():\n    assert True\n",
+            "other/test_stock.py": "def test_stock():\n    assert True\n",
+        }, ["lib/test_orders.py", "other/test_stock.py"])
+
+        self.assertEqual(classes, {
+            "lib/test_orders.py": ("test", "guess", "test file name"),
+            "other/test_stock.py": ("test", "runner", "pytest default test_*.py, *_test.py"),
+        })
+
+    def test_class_comes_with_the_kind_of_evidence_that_decided_it(self):
+        cases = [
+            ("package-lock.json", False, None, ("generated", "guess")),
+            ("lib/vendor/x.js", False, None, ("generated", "guess")),
+            ("tests/helpers.py", False, None, ("test", "guess")),
+            ("tests/blob.bin", True, None, ("binary", "fact")),
+            ("config/app.json", False, None, ("config", "guess")),
+            ("docs/guide.md", False, None, ("prose", "default")),
+            ("data/levels.csv", False, None, ("data", "default")),
+            ("src/main.py", False, None, ("source", "default")),
+            ("deps/lib", False, "submodule", ("submodule", "fact")),
+        ]
+        classing = review.Classing(Path("."), "folder")
+        for path, binary, kind, expected in cases:
+            with self.subTest(path):
+                file_class = classing.classify(path, binary, kind)
+                self.assertEqual((file_class.name, file_class.step), expected)
 
 
 class GroupModelTest(unittest.TestCase):
@@ -5124,11 +6194,41 @@ class FieldCriteriaTriageTest(OtherWorkTriageBase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-1], "steps done: triage")
 
+    def test_field_area_in_a_linked_worktree_uses_the_main_worktree_criteria(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA)
+        linked = self.top / "linked worktree"
+        self.git(self.repo, "worktree", "add", "--quiet", "--detach", str(linked))
+        self.work, self.state = self.init_work("--whole", cwd=linked)
+        self.write_field_review()
+
+        result = self.run_review("mark", "triage", cwd=linked)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], "steps done: triage")
+
+    def test_group_in_a_linked_worktree_records_the_main_worktree_criteria_size(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA)
+        linked = self.top / "linked worktree"
+        self.git(self.repo, "worktree", "add", "--quiet", "--detach", str(linked))
+        self.work, self.state = self.init_work("--whole", cwd=linked)
+        files = ["docs/design.md", "data/level 1.json"]
+        group = {"name": "Level 1", "files": files, "judged": judge_by_all(files, [*WORK_AREAS, "field-level-design"])}
+        self.write_field_review(groups=[group])
+        self.mark_in_order("triage", "baseline", cwd=linked)
+
+        self.mark_in_order("group-1", cwd=linked)
+
+        records = json.loads((self.work / "state.json").read_text())["groups"]
+        self.assertEqual(records["group-1"]["criteria_tokens"],
+                         -(-len(LEVEL_DESIGN_CRITERIA.encode()) // BYTES_PER_TOKEN))
+
     def test_field_area_without_approved_criteria_is_refused(self):
         cases = [
             ("no file named", {"criteriaFiles": {}}, None,
-             f"\"criteriaFiles\": \"level design\": must be {LEVEL_DESIGN_PATH}, the approved criteria the area "
-             "applies"),
+             f"\"criteriaFiles\": must hold {{\"level design\": \"{LEVEL_DESIGN_PATH}\"}}, the approved criteria "
+             "the area applies"),
+            ("list in place of an object", {"criteriaFiles": [LEVEL_DESIGN_PATH]}, None,
+             "\"criteriaFiles\": must be an object of {\"<field>\": \"<saved criteria path>\"}"),
             ("file not saved", {}, None,
              f"\"criteriaFiles\": \"level design\": {LEVEL_DESIGN_PATH} does not exist; save the approved criteria "
              "there first"),
@@ -5175,6 +6275,20 @@ class CriteriaCommandTest(OtherWorkScriptTest):
         self.assertEqual((result.returncode, result.stdout), (0, f"{LEVEL_DESIGN_PATH}: level design, not approved, "
                                                                  f"1 criterion; 1 problem, shown by: criteria "
                                                                  f"{LEVEL_DESIGN_PATH}\n"))
+
+    def test_list_in_a_linked_worktree_reads_the_main_worktree_criteria(self):
+        self.write(self.repo, LEVEL_DESIGN_PATH, LEVEL_DESIGN_CRITERIA)
+        linked = self.top / "linked worktree"
+        self.git(self.repo, "worktree", "add", "--quiet", "--detach", str(linked))
+
+        result = self.run_review("criteria", cwd=linked)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        main = self.repo.resolve()
+        self.assertEqual(result.stdout.splitlines(), [
+            f"saved criteria live in the main worktree: {main}",
+            f"{main / LEVEL_DESIGN_PATH}: level design, approved 2026-12-20, 1 criterion",
+        ])
 
     def test_list_without_saved_files_says_so(self):
         result = self.run_review("criteria")

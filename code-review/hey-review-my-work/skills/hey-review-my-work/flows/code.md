@@ -15,8 +15,8 @@ file's § Per profile; a missing axis line means no change.
   restructuring included), `dependency` (adds, removes or updates a third-party package or its lock file),
   `configuration` (configuration values, feature flags, build or CI files). Source order, first match wins: the
   request's words; the task file or ticket type; the branch prefix and commit types (`bugfix/`, `feature/`, `fix:`,
-  `feat:`, `refactor:`); the diff's file classes (only manifests and lock files: `dependency`; only configuration
-  files: `configuration`).
+  `feat:`, `refactor:`); the diff's file classes (only package manifests and files `init` marks `lock`:
+  `dependency`; only files of class `config`: `configuration`).
 - **Stage**: `released` when anything outside the repository depends on the code (a published version at or above
   1.0.0, a live service or shipped app, stored user data, other repositories calling it) [SemVer 4-5; Hyrum];
   otherwise `unreleased`. Signals: release tags and version, deploy configuration, changelog, the repository's agent
@@ -73,13 +73,15 @@ Knobs shared by every code area:
 
 ## Baseline
 
-Run `check list`: results recorded for the same code are reused, not rerun. The match leaves out docs (`.md`,
-`.rst`, `.adoc`) and images outside test folders and `.claude/tasks/`; a check that reads those files (a link check,
+Run `check list`: results recorded for the same code are reused, not rerun. Documents and images outside the tests,
+and task folders (`.claude/tasks/`), never change a check's key; a check that reads those files (a link check,
 a docs test) runs again after they change. A check the repository's own tooling logged on this code is reused with
 `check record "<command>" "<result>" --log <file>`, which refuses a log older than any file under review except
 those left out. A check that `taskview.py check list` of a hey-lets-work task shows as unchanged in its scope is
 reused with `check record "<command>" "<result of that run>"`. Run the rest once, as the Checks answer says; follow
-the repository's docs for slow or heavy builds. Record each with `check record "<command>" "<result>"`. A failure
+the repository's docs for slow or heavy builds. Record each with `check record "<command>" "<result>"`; a check that
+cannot run here (a missing tool, a service it needs is down) with `check record "<command>" "not run: <reason>"`, so
+the review keeps why it has no result. A failure
 already present on the base is pre-existing, not a finding of this change.
 
 The analysers, type checkers, SAST and secret scanners, and the architecture checker noted in triage run on both
@@ -105,9 +107,9 @@ lines, which are leads (`common.md` § Leads), and a warning present on the base
 ## Reading
 
 - In a diff, `git diff --function-context <base> -- <files>` (`<base> <head>` for a merge request) and new untracked
-  files in full, then only the line ranges of callers and siblings that you need. A data file in a test folder
-  (a fixture): its `-U0` diff and the line ranges `init` prints for it (`lines ...`), since its function-context
-  diff can span the whole file.
+  files in full, then only the line ranges of callers and siblings that you need. Test data (a data file the tests
+  use, such as a fixture): its `-U0` diff and the line ranges `init` prints for it (`lines ...`), since its
+  function-context diff can span the whole file.
 - In a whole review, outline each file, then read it in full once.
 - Find the callers and siblings of every new or changed symbol (`ast-grep`, else `grep`), reading their matches
   rather than their files.

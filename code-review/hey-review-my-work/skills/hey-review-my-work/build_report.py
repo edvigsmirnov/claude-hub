@@ -17,7 +17,7 @@ from pathlib import Path
 from review import (
     AREAS, FIELD_AREA_PREFIX, LENS_NAMES, SECOND_PASS, ReviewError, get_area_coverage, get_coverage,
     get_field_area_id, get_field_letters, has_legacy_ids, list_group_files, list_problem_paths, list_read_lenses,
-    load_state,
+    load_state, read_file_lenses,
 )
 
 SEVERITIES = {"blocker": "Blocker", "should-fix": "Should fix", "nit": "Minor"}
@@ -218,7 +218,7 @@ def is_field_section(section):
 
 def list_review_lenses(data, state):
     """Returns the lenses the review reads, in LENS_NAMES order. With a work folder: the lenses of the grouped files
-    after the triage's lens moves, or of every file with a lens while no group is recorded; an excluded file adds
+    after the triage's class moves, or of every file with a lens while no group is recorded; an excluded file adds
     no lens. Without a work folder, from the data: other work when it names fields, code when it records a profile
     or names no fields."""
     if "files" in state:
@@ -391,23 +391,37 @@ def check_skip(problems, finding, where, context):
     require_text(problems, skip.get("reason"), f"{where}.reason")
 
 
-def check_finding_locations(problems, finding, where, section):
-    """A code area's finding points at path:line; a work area's names any place: a scene object, a record, a
+def is_work_location(location, section, context):
+    """Returns whether a location of an area that judges both lenses points at other work: it starts with the path
+    of a work-lens file, or, without the review's files, the review reads other work."""
+    if "work" not in section["lenses"] or not has_text(location):
+        return False
+    file_lenses = context["fileLenses"]
+    if file_lenses is None:
+        return "work" in context["lenses"]
+    return any(lens == "work" and (location == path or location.startswith((f"{path}:", f"{path} ")))
+               for path, lens in file_lenses.items())
+
+
+def check_one_location(problems, location, where, section, context):
+    if section["group"] is None or is_work_location(location, section, context):
+        require_text(problems, location, where)
+    else:
+        check_location(problems, location, where)
+
+
+def check_finding_locations(problems, finding, where, section, context):
+    """A finding on code points at path:line; a finding on other work names any place: a scene object, a record, a
     capture."""
+    check_one_location(problems, finding.get("location"), f"{where}.location", section, context)
     also = finding.get("also")
-    if section["group"] is None:
-        require_text(problems, finding.get("location"), f"{where}.location")
-        if also is not None and (not isinstance(also, list) or not all(has_text(location) for location in also)):
-            problems.append(f"{where}.also: must be a list of locations")
-        return
-    check_location(problems, finding.get("location"), f"{where}.location")
     if also is None:
         return
     if not isinstance(also, list):
         problems.append(f"{where}.also: must be a list of locations")
         return
     for index, location in enumerate(also):
-        check_location(problems, location, f"{where}.also[{index}]")
+        check_one_location(problems, location, f"{where}.also[{index}]", section, context)
 
 
 def check_finding(problems, finding, where, section, seen_ids, base_folder, context):
@@ -435,7 +449,7 @@ def check_finding(problems, finding, where, section, seen_ids, base_folder, cont
     if finding.get("severity") not in SEVERITIES:
         problems.append(f"{where}.severity: must be one of {', '.join(SEVERITIES)}")
     check_severity_cap(problems, finding, f"{where}.severity", section)
-    check_finding_locations(problems, finding, where, section)
+    check_finding_locations(problems, finding, where, section, context)
     origin = finding.get("origin", "change")
     if origin not in ORIGINS:
         problems.append(f"{where}.origin: must be one of {', '.join(sorted(ORIGINS))}")
@@ -584,10 +598,11 @@ def check_profile(problems, data, lenses):
     if field not in PROFILE_FIELDS:
         problems.append(f"profile.field: must be {' or '.join(PROFILE_FIELDS)}")
     paths = profile.get("greenfieldPaths")
-    if paths is None:
+    # An empty list says the same as no list: the repository has no greenfield module.
+    if paths is None or paths == []:
         return
-    if not isinstance(paths, list) or not paths or not all(has_text(path) for path in paths):
-        problems.append("profile.greenfieldPaths: must be a non-empty list of paths")
+    if not isinstance(paths, list) or not all(has_text(path) for path in paths):
+        problems.append("profile.greenfieldPaths: must be a list of paths")
     elif field != "brownfield":
         problems.append("profile.greenfieldPaths: only with field brownfield")
 
@@ -869,6 +884,9 @@ def check_tests_section(problems, data, state):
     else:
         check_group_mutations(problems, groups, valid)
 
+    has_run = any(mutation.get("result") in MUTATION_RESULTS for mutation in valid)
+    if valid and not has_run and isinstance(count, int) and count > 0:
+        problems.append(f"{where}.testCount: no mutation ran, so no test ran against one; give 0")
     survived = sum(mutation.get("result") == "survived" for mutation in valid)
     proven = any(isinstance(finding.get("proof"), dict) and finding["proof"].get("method") == "mutation"
                  for finding in findings)
@@ -917,7 +935,8 @@ def validate(data, base_folder=None):
             check_sentences(problems, question, f"questions[{index}]")
     check_judgement(problems, data, lenses)
     sections = get_sections(data, lenses, problems)
-    context = {"upgraded": upgraded is True, "mode": state.get("mode"), "lenses": lenses,
+    file_lenses = read_file_lenses(state["files"], data)[0] if "files" in state else None
+    context = {"upgraded": upgraded is True, "mode": state.get("mode"), "lenses": lenses, "fileLenses": file_lenses,
                "optional": describe_optional_areas(sections, lenses)}
     known = [section["id"] for section in sections]
     check_areas(problems, data, sections, context)

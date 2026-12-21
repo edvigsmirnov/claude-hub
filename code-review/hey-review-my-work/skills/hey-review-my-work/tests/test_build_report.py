@@ -179,6 +179,9 @@ INVALID_CASES = [
      "labels.page.show: placeholders must be none"),
     ("empty areas", lambda data: data.update(areas=[]), "areas: must be a non-empty list"),
     ("no test count", lambda data: data["sections"]["tests"].pop("testCount"), "sections.tests.testCount: give"),
+    ("test count with no mutation run",
+     lambda data: data["sections"]["tests"]["mutations"][0].update(result="Not run: no PHP on the machine."),
+     "sections.tests.testCount: no mutation ran, so no test ran against one; give 0"),
     ("no mutations", lambda data: data["sections"]["tests"].pop("mutations"),
      "sections.tests.mutations: list the mutation runs"),
     ("group without mutation", lambda data: data["groups"].append({"name": "Login", "files": ["src/login.py"]}),
@@ -274,7 +277,7 @@ INVALID_CASES = [
                                                                          greenfieldPaths=["src/new/"]),
      "profile.greenfieldPaths: only with field brownfield"),
     ("greenfield paths not a list", lambda data: data["profile"].update(greenfieldPaths="src/new/"),
-     "profile.greenfieldPaths: must be a non-empty list of paths"),
+     "profile.greenfieldPaths: must be a list of paths"),
     ("no depth", lambda data: data["sections"]["design"].pop("depth"),
      "sections.design.depth: record what ran in run and what was only read in read"),
     ("depth without run", lambda data: data["sections"]["design"].update(depth={"read": "Only read."}),
@@ -442,8 +445,10 @@ class ValidateTest(unittest.TestCase):
         data = make_valid_review()
         mutation = data["sections"]["tests"]["mutations"][0]
         mutation["result"] = "Not run: needs the device build."
+        data["sections"]["tests"]["testCount"] = 0
         self.assertEqual(build_report.validate(data, self.folder), [])
         mutation["result"] = "survived"
+        data["sections"]["tests"]["testCount"] = 12
         finding = make_finding("Q1", "nit", proof={"method": "mutation", "command": "make test", "output": "12 passed"})
         data["sections"]["tests"]["findings"] = [finding]
         self.assertEqual(build_report.validate(data, self.folder), [])
@@ -514,6 +519,19 @@ class ValidateTest(unittest.TestCase):
                 data["verdict"] = "fix-first"
                 proof = {"method": "code", "command": "rg x", "output": "a:1", "exception": exception}
                 data["sections"][section_id]["findings"] = [make_finding(finding_id, severity, proof=proof)]
+                self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_test_pass_with_no_mutation_run_passes_with_test_count_zero(self):
+        data = make_valid_review()
+        data["sections"]["tests"]["mutations"][0]["result"] = "Not run: no PHP on the machine."
+        data["sections"]["tests"]["testCount"] = 0
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_empty_greenfield_paths_pass_in_any_field(self):
+        for field in ("brownfield", "greenfield"):
+            with self.subTest(field):
+                data = make_valid_review()
+                data["profile"].update(field=field, greenfieldPaths=[])
                 self.assertEqual(build_report.validate(data, self.folder), [])
 
     def test_optional_profile_and_group_fields_pass(self):
@@ -1103,6 +1121,22 @@ class MixedReviewTest(unittest.TestCase):
             criterion={"name": "Goal: automatic refresh", "source": "task text"})]
         self.assertEqual(build_report.validate(data, self.folder), [])
 
+    def test_task_finding_on_a_work_file_may_point_at_a_place_without_a_line(self):
+        data = make_mixed_review()
+        data["sections"]["task"]["findings"] = [make_finding(
+            "T1", "nit", location="README.md intro", also=["README.md"],
+            proof={"method": "quote", "command": "README.md:3", "output": "Refresh is manual."},
+            criterion={"name": "Goal: automatic refresh", "source": "task text"})]
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_task_finding_on_a_code_file_still_needs_path_and_line(self):
+        data = make_mixed_review()
+        data["sections"]["task"]["findings"] = [make_finding(
+            "T1", "nit", location="src/app.py", proof={"method": "run", "command": "pytest", "output": "1 failed"})]
+        problems = build_report.validate(data, self.folder)
+        self.assertEqual(problems, ["sections.task.findings[0].location: 'src/app.py' must be path:line or "
+                                    "path:line-line"])
+
     def test_code_area_refuses_a_work_proof(self):
         data = make_mixed_review()
         data["sections"]["correctness"]["findings"][0]["proof"] = {
@@ -1175,6 +1209,14 @@ class LensContractTest(unittest.TestCase):
         self.assertEqual([section["id"] for section in sections],
                          ["task", "correctness", "security", "performance", "compatibility", "ux", "design",
                           "simplicity", "conventions", "clarity", "tests", "comments", "naming"])
+
+    def test_task_finding_without_work_folder_may_point_at_a_place_without_a_line(self):
+        data = make_valid_work_review()
+        data["sections"]["task"]["findings"] = [make_finding(
+            "T1", "nit", location="data/level 1.json wave 3",
+            proof={"method": "quote", "command": "data/level 1.json:3", "output": "\"units\": 46"},
+            criterion={"name": "Goal: unit cap", "source": "task text"})]
+        self.assertEqual(build_report.validate(data), [])
 
 
 FIELD = "Level design"
