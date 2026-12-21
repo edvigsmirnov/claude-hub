@@ -6,8 +6,9 @@ follow the flows below.
 ## Paths
 
 - Item: `<category>/<item>/`; its parts are the folders `skills/<name>/` and `plugins/<name>/` and the files
-  `rules/<name>.md`. Skill and plugin folders install to `<claude dir>/skills/<name>/`, rule files to
-  `<claude dir>/rules/<name>.md`.
+  `rules/<name>.md` and `output-styles/<name>.md`. Skill and plugin folders install to
+  `<claude dir>/skills/<name>/`, rule files to `<claude dir>/rules/<name>.md`, output style files to
+  `<claude dir>/output-styles/<name>.md`.
 - `<claude dir>`: `$CLAUDE_CONFIG_DIR` when set, else `~/.claude`, for `scope: user` (the default);
   `<project>/.claude` for `scope: project`.
 - An installed item is a plain copy of the hub files; nothing records the install.
@@ -21,8 +22,10 @@ follow the flows below.
    list the differing files and ask before overwriting.
 3. Copy each part from the hub working tree to its install path.
 4. Check each plugin with `claude plugin validate <claude dir>/skills/<name>`. Skills reload in running sessions;
-   plugins, mods and rules load at the next session start, so ask the user to restart Claude Code; plugins show
-   as `<name>@skills-dir` in `/plugin`, rules without `paths` under Memory files in `/context all`.
+   plugins, mods, rules and output styles load at the next session start, so ask the user to restart Claude Code;
+   plugins show as `<name>@skills-dir` in `/plugin`, rules without `paths` under Memory files in `/context all`,
+   output styles in `/output-style`. Installing a style does not select it: name the `outputStyle` value from the
+   item README and set it only when the user asks.
 5. Name the item's commands and settings from its README.
 
 ## Update `<item path>`
@@ -35,9 +38,10 @@ follow the flows below.
 
 ## Remove `<item path>`
 
-Delete the item's parts, named by its hub folder, from `<claude dir>/skills/` and `<claude dir>/rules/`, and any
-fallback hook folder and `settings.json` hook entries that point into `<claude dir>/hooks/<name>/`. Ask the user
-to restart when a plugin or rule was removed.
+Delete the item's parts, named by its hub folder, from `<claude dir>/skills/`, `<claude dir>/rules/` and
+`<claude dir>/output-styles/`, and any fallback hook folder and `settings.json` hook entries that point into
+`<claude dir>/hooks/<name>/`. When `outputStyle` names a removed style, ask before resetting it. Ask the user to
+restart when a plugin, rule or output style was removed.
 
 ## Fallback when skills-directory plugins are blocked
 

@@ -15,13 +15,14 @@ CATEGORIES = (
     "code-review",
     "context-efficiency",
     "toolset-improvement",
+    "writing",
     "projects",
 )
 PROJECTS_CATEGORY = "projects"
 TOP_LEVEL_FILES = {"README.md", "CLAUDE.md", ".gitlab-ci.yml", ".gitignore"}
 TOP_LEVEL_FOLDERS = {"tools", *CATEGORIES}
 SKIPPED_NAMES = {".git", ".claude", ".idea", ".vscode", "__pycache__", ".pytest_cache"}
-ITEM_ENTRIES = {"README.md", "skills", "plugins", "rules"}
+ITEM_ENTRIES = {"README.md", "skills", "plugins", "rules", "output-styles"}
 REQUIRED_HEADINGS = ("## What it does", "## How to use")
 SCOPES = {"user", "project"}
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -50,6 +51,8 @@ class Checker:
         self.items = []
         self.part_owners = {}
         self.rule_owners = {}
+        self.style_owners = {}
+        self.style_name_owners = {}
         self.file_owners = {}
 
     def report(self, path, rule, message):
@@ -99,7 +102,7 @@ class Checker:
         self.check_name(folder)
         for entry in list_entries(folder):
             if entry.name not in ITEM_ENTRIES:
-                self.report(entry, 5, "item folder holds only README.md, skills/, plugins/ and rules/")
+                self.report(entry, 5, "item folder holds only README.md, skills/, plugins/, rules/ and output-styles/")
         skills = self.list_parts(folder / "skills")
         plugins = self.list_parts(folder / "plugins")
         self.check_item_readme(folder)
@@ -114,23 +117,43 @@ class Checker:
         for part in skills + plugins:
             self.check_python_imports(part, required_modules)
             self.check_python_tests(part)
-        self.check_rules(folder / "rules")
+        for rule in self.list_file_parts(folder / "rules", self.rule_owners):
+            self.check_rule_paths(rule)
+        for style in self.list_file_parts(folder / "output-styles", self.style_owners):
+            self.check_style_name(style)
         self.check_files(folder)
 
-    def check_rules(self, folder):
+    def list_file_parts(self, folder, owners):
+        """Checks a folder of single-file parts, such as rules/ or output-styles/, and returns its Markdown files.
+        owners maps each file name of that part kind to the first file seen with it, across all items."""
         if not folder.is_dir():
-            return
+            return []
+        parts = []
         for entry in list_entries(folder):
             if entry.is_dir() or entry.suffix != ".md":
-                self.report(entry, 5, "rules/ holds only .md files")
+                self.report(entry, 5, f"{folder.name}/ holds only .md files")
                 continue
             self.check_name(entry, entry.stem)
-            owner = self.rule_owners.setdefault(entry.name, entry)
+            owner = owners.setdefault(entry.name, entry)
             if owner != entry:
-                self.report(entry, 8, f"rule name also used by {owner.relative_to(self.root).as_posix()}")
-            header = parse_frontmatter(entry.read_text(encoding="utf-8"))
-            if "paths" in header and not list_rule_paths(header["paths"]):
-                self.report(entry, 14, "paths must be a non-empty list or comma-separated string of patterns")
+                owner_path = owner.relative_to(self.root).as_posix()
+                self.report(entry, 8, f"{folder.name}/ file name also used by {owner_path}")
+            parts.append(entry)
+        return parts
+
+    def check_style_name(self, style):
+        """Reports a style whose name, the value users pick with outputStyle, an earlier style already has: Claude
+        Code lists one of them and the other cannot be picked. The name is the frontmatter name, else the file name."""
+        name = parse_frontmatter(style.read_text(encoding="utf-8")).get("name") or style.stem
+        owner = self.style_name_owners.setdefault(name, style)
+        if owner != style:
+            owner_path = owner.relative_to(self.root).as_posix()
+            self.report(style, 8, f"output style name {name!r} also used by {owner_path}")
+
+    def check_rule_paths(self, rule):
+        header = parse_frontmatter(rule.read_text(encoding="utf-8"))
+        if "paths" in header and not list_rule_paths(header["paths"]):
+            self.report(rule, 14, "paths must be a non-empty list or comma-separated string of patterns")
 
     def list_parts(self, folder):
         if not folder.is_dir():

@@ -43,6 +43,13 @@ def import_shared_skill_script(root):
     replace(root, f"{SKILL}/run.py", "import helper\n", "import helper\nimport shared_tool\n")
 
 
+def add_style_named_like_a_file(root):
+    """Gives sample-item a style without a name, so its file name plain is its name, and the shared item a style
+    whose frontmatter name is plain."""
+    write(root, f"{ITEM}/output-styles/plain.md", "Answer plainly.\n")
+    write(root, f"{SHARED_ITEM}/output-styles/other.md", "---\nname: plain\n---\n")
+
+
 def rename_item(root, new_name):
     (root / ITEM).rename(root / "code-review" / new_name)
     replace(root, f"code-review/{new_name}/README.md", "name: sample-item", f"name: {new_name}")
@@ -58,6 +65,18 @@ BREAK_CASES = {
     "rule subfolder": (5, lambda root: write(root, f"{ITEM}/rules/python/style.md", "x")),
     "rule name format": (3, lambda root: write(root, f"{ITEM}/rules/Test_Rules.md", "x")),
     "duplicate rule name": (8, lambda root: write(root, f"{SHARED_ITEM}/rules/sample-rule.md", "# Other\n")),
+    "style file type": (5, lambda root: write(root, f"{ITEM}/output-styles/notes.txt", "x")),
+    "style subfolder": (5, lambda root: write(root, f"{ITEM}/output-styles/dark/plain.md", "x")),
+    "style name format": (3, lambda root: write(root, f"{ITEM}/output-styles/Plain_Style.md", "x")),
+    "duplicate style name": (
+        8,
+        lambda root: write(root, f"{SHARED_ITEM}/output-styles/sample-style.md", "---\nname: Other\n---\n"),
+    ),
+    "duplicate style frontmatter name": (
+        8,
+        lambda root: write(root, f"{SHARED_ITEM}/output-styles/other-style.md", "---\nname: Sample style\n---\n"),
+    ),
+    "style name equal to another style's file name": (8, add_style_named_like_a_file),
     "empty rule paths": (14, lambda root: replace(root, RULE, RULE_PATHS, "paths:\n")),
     "empty rule pattern": (14, lambda root: replace(root, RULE, RULE_PATHS, 'paths:\n  - "src/**"\n  - ""\n')),
     "trailing comma in rule paths": (14, lambda root: replace(root, RULE, RULE_PATHS, 'paths: "src/**, "\n')),
@@ -109,6 +128,10 @@ class CheckStructureTest(unittest.TestCase):
                 shutil.copytree(VALID, self.root)
                 replace(self.root, RULE, RULE_PATHS, form)
                 self.assertEqual(check_structure.check(self.root), [])
+
+    def test_style_with_the_name_of_a_rule_passes(self):
+        write(self.root, f"{ITEM}/output-styles/sample-rule.md", "---\nname: Sample rule style\n---\n")
+        self.assertEqual(check_structure.check(self.root), [])
 
     def test_import_from_an_item_named_in_requires_passes(self):
         import_shared_skill_script(self.root)
