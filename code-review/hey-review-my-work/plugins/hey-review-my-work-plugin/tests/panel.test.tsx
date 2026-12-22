@@ -125,11 +125,31 @@ for (const surface of ['terminal', 'desktop']) {
       'begun',
       '▶',
       '3 Prices',
+      'this session',
       'proving, 12 min',
       '4 Invoices',
       'next session',
       'Report',
     ])
+  })
+}
+
+for (const [name, change, expected] of [
+  ['without a recorded activity shows only its session', { sessionsAhead: 0 }, ['this session']],
+  ['forecast for the next session shows that', { sessionsAhead: 1 }, ['next session']],
+  [
+    'in work belongs to this session whatever the forecast',
+    { sessionsAhead: 1, activity: 'reading', since: START_SECONDS - 60 },
+    ['this session', 'first reading, 1 min'],
+  ],
+] as const) {
+  test(`a current part ${name}`, async ($, on) => {
+    const step = { id: 'group-1', number: 1, name: 'Orders', state: 'now', ...change }
+    const { clock } = fakeMachine(on, { ...PLAN, steps: [step] })
+    await startSession($, clock)
+    const texts = await readTexts($, PANE)
+
+    expect(texts.slice(texts.indexOf('1 Orders') + 1)).toEqual([...expected])
   })
 }
 

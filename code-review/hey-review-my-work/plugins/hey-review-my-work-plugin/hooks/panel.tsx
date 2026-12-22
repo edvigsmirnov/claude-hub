@@ -98,16 +98,18 @@ export function registerPanel(on: On) {
         <Box width={MARK_WIDTH} flexShrink={0}>
           <Text color={step.state === 'done' ? 'success' : undefined}>{MARKS[step.state]}</Text>
         </Box>
-        {/* The current step has the longest detail, so its detail stands below the name instead of cutting it off. */}
-        <Box flexGrow={1} flexShrink={1} flexDirection={step.state === 'now' ? 'column' : 'row'} gap={step.state === 'now' ? 0 : 1}>
-          <Box flexGrow={1} flexShrink={1}>
-            <Text wrap="truncate-end" bold={step.state === 'now'} dimColor={step.state === 'done'}>
-              {getStepName(step)}
-            </Text>
+        <Box flexGrow={1} flexShrink={1} flexDirection="column">
+          <Box gap={1}>
+            <Box flexGrow={1} flexShrink={1}>
+              <Text wrap="truncate-end" bold={step.state === 'now'} dimColor={step.state === 'done'}>
+                {getStepName(step)}
+              </Text>
+            </Box>
+            <Box flexShrink={0}>
+              <Text dimColor>{describeStep(step)}</Text>
+            </Box>
           </Box>
-          <Box flexShrink={0}>
-            <Text dimColor={step.state !== 'now'}>{describeStep(step)}</Text>
-          </Box>
+          {step.state === 'now' && step.since !== undefined && <Text>{describeActivity(step, step.since)}</Text>}
         </Box>
       </Box>
     )
@@ -240,14 +242,19 @@ function describeStep(step: Step): string {
   if (step.state === 'begun') {
     return 'begun'
   }
-  if (step.state === 'now' && step.since !== undefined) {
-    const time = formatDuration(nowSeconds - step.since)
-    return step.activity ? `${ACTIVITY_NAMES[step.activity]}, ${time}` : time
-  }
   if (step.sessionsAhead === undefined) {
     return ''
   }
-  return step.sessionsAhead <= 0 ? 'this session' : step.sessionsAhead === 1 ? 'next session' : `in ${step.sessionsAhead} sessions`
+  // The forecast can place a part in a later session although work on it has begun.
+  if (step.sessionsAhead <= 0 || step.since !== undefined) {
+    return 'this session'
+  }
+  return step.sessionsAhead === 1 ? 'next session' : `in ${step.sessionsAhead} sessions`
+}
+
+function describeActivity(step: Step, since: number): string {
+  const time = formatDuration(nowSeconds - since)
+  return step.activity ? `${ACTIVITY_NAMES[step.activity]}, ${time}` : time
 }
 
 function describeTotals(review: Progress): string {
