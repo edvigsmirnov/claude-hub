@@ -35,7 +35,13 @@ desktop app, Claude names the session after its task when it continues the task,
 
 The plugin `hey-lets-work-plugin` adds the session's task `STATUS.md` to the context at every session start, clear
 and compaction, names the terminal tab after the task once the session takes it unless you named the session,
-marks whether the session runs a turn, and adds the command `/hey-lets-work-fresh-session`.
+marks whether the session runs a turn, and adds the commands `/hey-lets-work-fresh-session` and
+`/hey-lets-work-plan`.
+
+While a session works on a task with two or more phases, a side panel shows the plan: the phases, the steps of the
+current phase, where the work stands and what comes next. It opens by itself once the session has taken the task and
+closes when all phases are done. A terminal under 144 columns shows one line above the prompt instead. Once you close
+the panel, it stays closed for that task until `/hey-lets-work-plan`, which opens it at any width.
 
 During a long run the plugin shows its progress above the prompt, in the terminal and in the desktop app: finished and
 planned count, running time, the current item and its step, failures, the last results and what comes next. A run of 20
@@ -56,6 +62,7 @@ Once per repository, add `.claude/tasks/` to its `.gitignore` or `.git/info/excl
 | `/hey-lets-work continue` | Run the next step of the task. |
 | `/hey-lets-work-save` | Save where the task stands. |
 | `/hey-lets-work-fresh-session` | Save, clear the context, continue the task. |
+| `/hey-lets-work-plan` | Show the plan of the task. |
 | `/hey-lets-work-pickup [task]` | Continue the task after Claude Code starts. |
 | `/hey-lets-work switch [task]` | Work on another task in this session. |
 | `/hey-lets-work-finish` | Check the task is done and archive it. |
@@ -82,7 +89,7 @@ fixes: auto` in the plan header (or the start question's answer), it applies the
 `/hey-lets-work-fresh-session` is a mod command and needs a Claude Code version with mods; without them, or when
 managed settings block skills-directory plugins, use `/hey-lets-work-save`, `/clear` and `/hey-lets-work-pickup`.
 Automatic sessions need the plugin's mod too; without it a handoff marker is never taken and the session waits as
-with `Sessions: manual`. The progress display is part of the same mod.
+with `Sessions: manual`. The plan panel and the progress display are parts of the same mod.
 
 Install `code-review/hey-review-my-work` too: review gates run it on code and other work alike, and
 `taskview.py gate` sizes the change since the last gate, code, documents, data and images together, with its

@@ -1,5 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
+import { registerPlan, startPlan } from './plan'
 import { registerProgress, startProgress } from './progress'
 
 const COMMAND_NAME = 'hey-lets-work-fresh-session'
@@ -12,6 +13,8 @@ type TaskState = { state: string; isStale: boolean }
 export const register: Register = on => {
   let isWaitingForSave = false
 
+  // First, so that its line above the prompt adds to the display of long runs, which passes nothing on.
+  registerPlan(on)
   registerProgress(on)
 
   on('session.start', async ($, e, next) => {
@@ -19,6 +22,7 @@ export const register: Register = on => {
       name: COMMAND_NAME,
       description: 'Save, clear the context, continue the task.',
     })
+    await startPlan($)
     await startProgress($)
     return next(e)
   })

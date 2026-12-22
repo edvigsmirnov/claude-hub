@@ -1,5 +1,7 @@
 import type { EngineInterface, On } from 'claude-code'
 
+import { isPlanShown } from './plan'
+
 const PERIOD_MS = 2000
 const TASK_PERIOD_MS = 30_000
 const PROCESS_CHECK_AFTER_SECONDS = 10
@@ -199,7 +201,7 @@ export function registerProgress(on: On) {
             </Box>
           )
         })}
-        {!isShort && taskLine !== '' && drawLine('task', taskLine)}
+        {!isShort && taskLine !== '' && !isPlanShown() && drawLine('task', taskLine)}
       </Box>
     )
   })
