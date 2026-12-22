@@ -61,6 +61,8 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
 - The root README describes the shared repository for everyone who uses or adds to it; it names no particular item
   and no personal tools.
 - Audience and style guidance for the model goes in an item's skill or action files, never in its README.
+- A step that changes an item ends, after its checks pass, with the Update flow for the user's installed copy, and its
+  report says so: the user works with the installed copy.
 - Help: an item with commands has `HELP.md` in its main skill folder, which the skill's `help` action outputs
   verbatim: a first line `<skill name>: <one sentence>`, then `## Commands` (one code block), `## Words`,
   `## Examples`, optional `## Settings` and `## More`. At most 29 lines and 76 columns, so it fits one 80x40
