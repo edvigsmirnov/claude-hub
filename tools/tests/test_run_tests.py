@@ -25,8 +25,8 @@ class RunTestsTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def run_hub(self):
-        return subprocess.run([sys.executable, str(self.root / "tools" / "run-tests.py")],
+    def run_hub(self, *options):
+        return subprocess.run([sys.executable, str(self.root / "tools" / "run-tests.py"), *options],
                               capture_output=True, text=True)
 
     def get_suites(self, result):
@@ -42,9 +42,23 @@ class RunTestsTest(unittest.TestCase):
         self.assertEqual(self.get_suites(result),
                          ["== tools/tests", "== alpha/item/plugins/sample/tests", "== zeta/item/skills/sample/tests"])
 
+    def test_verbose_option_prints_a_line_per_test(self):
+        self.assertIn("test_passes (test_sample.PassingTest.test_passes) ... ok", self.run_hub("-v").stderr)
+        self.assertNotIn("test_passes", self.run_hub().stderr)
+
     def test_skips_hidden_editor_and_tools_subfolders(self):
         for folder in (".claude/tasks/feature-x/tests", ".idea/tests", ".vscode/tests", "tools/helpers/tests"):
             self.write_suite(folder, FAILING)
+
+        result = self.run_hub()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.get_suites(result), ["== tools/tests"])
+
+    def test_skips_tests_folder_without_python_tests(self):
+        folder = self.root / "alpha/item/plugins/sample/tests"
+        folder.mkdir(parents=True)
+        (folder / "row.test.tsx").write_text("test('row', () => {})\n", encoding="utf-8")
 
         result = self.run_hub()
 

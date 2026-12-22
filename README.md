@@ -51,7 +51,8 @@ An output style applies only in sessions where the user picks it, with `/output-
 3. Add tests for every script and hook you add or change, in a `tests/` folder inside that skill or plugin folder.
    `tools/run-tests.py` finds the folder on its own.
 4. Run `python3 tools/check-structure.py` (layout, names, READMEs, tests present) and `python3 tools/run-tests.py`
-   (all test suites). GitLab CI runs both.
+   (all test suites). GitLab CI runs both. For a plugin with a mod, also run `claude plugin test <plugin folder>`,
+   which CI cannot run because it has no Claude Code.
 5. Open a merge request.
 
 ## Rules
