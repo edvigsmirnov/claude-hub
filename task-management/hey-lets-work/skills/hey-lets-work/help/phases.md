@@ -5,7 +5,8 @@ hey-lets-work phases: what each kind of phase does, and how steps run.
   the depth on its plan line; writes the approach with its sources.
   Never edits source.
 - design: the structure of the change: files, types, interfaces, data
-  flow. You approve it; the next phase planning turns it into steps.
+  flow. You approve it from a real example of the result and the list
+  of decisions that are expensive to reverse, each with its basis.
 - build: changes code or other work in steps, each with its own check,
   and names the pattern it follows or the research behind it. Ends
   with a review gate.
@@ -20,8 +21,9 @@ hey-lets-work phases: what each kind of phase does, and how steps run.
   accept it as it is, cut the rest, or plan the rest as new steps.
 - Phases are numbered 1, 2, 3, steps 2.1, 2.2. An inserted step
   renumbers the open ones after it; a dropped one stays, marked [-].
-- Each check states its expected time; one over 10 minutes is announced
-  with its expected end.
+- A phase that adds work is asked first, with the first estimate, the
+  time spent and the new total: go on, cut other work, or do without.
+- A check over 10 minutes is announced with its expected end.
 - A second fix for the same symptom in one area stops the work and
   becomes a research step on that area. A fault still open after it and
   two more tries comes to you with its evidence.

@@ -1712,6 +1712,35 @@ class MinutesTest(TaskFolderTest):
         self.assertEqual(out, "? min (no transcript found for this session)\n")
 
 
+class GrowthTest(TaskFolderTest):
+    def run_growth(self, log, plan=PLAN):
+        folder = write_task(self.tasks, "sample", plan)
+        (folder / "LOG.md").write_text(log, encoding="utf-8")
+        return run_main("growth", "--dir", str(self.root), "--task", "sample")
+
+    def test_prints_estimate_line_logged_minutes_and_open_and_dropped_phases(self):
+        plan = PLAN.replace("Ticket: none\n", "Ticket: none\nFirst estimate: ~60 min in 4 phases (2026-12-01)\n")
+        log = ("# Log\n\n<!-- date | step | <minutes> min | what -->\n"
+               "2026-12-01 | 1.1 | 12 min | read the code | done | uncommitted\n"
+               "2026-12-02 | 3.1 | 30 min | took 99 min of builds | pass | uncommitted\n")
+        code, out, _ = self.run_growth(log, plan)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "first estimate: ~60 min in 4 phases (2026-12-01)\n"
+                              "spent: 42 min in 2 log entries\n"
+                              "phases: 4, 3 open (1 dropped)\n")
+
+    def test_entries_without_minutes_are_counted_apart(self):
+        log = ("2026-12-01 | setup | ? min | task set up | approved | no code\n"
+               "2026-12-02 | 1.1 | 5 min | read the code | done | uncommitted\n"
+               "2026-12-03 | note without a time\n")
+        _, out, _ = self.run_growth(log)
+        self.assertEqual(out.splitlines()[1], "spent: 5 min in 3 log entries, 2 without a time")
+
+    def test_plan_without_estimate_line_says_so(self):
+        _, out, _ = self.run_growth("")
+        self.assertEqual(out.splitlines()[:2], ["first estimate: none in PLAN.md", "spent: 0 min in 0 log entries"])
+
+
 CHECK_TIME = datetime.datetime(2026, 12, 10, 9, 7, tzinfo=datetime.timezone.utc)
 
 

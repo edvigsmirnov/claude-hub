@@ -5,6 +5,7 @@ Approach: <standard | per-phase | per-step | custom: <kinds in order>>, optional
 Autonomy: <per phase kind, e.g. "research, design: run-to-done; build: halt-per-step">
 Commit: <at step end | on request>; Push: <yes | no>
 Sync: <at step end | on request>
+First estimate: ~<minutes> min in <n> phases (<YYYY-MM-DD>), Claude's working time; written at setup, never changed
 Sessions: <manual | auto>, optionally "auto, max <n>" (automatic sessions in a row, default 20)
 Worktree: <absolute path> on `<branch>`; only when the task has its own worktree
 Readers: <who reads the texts the task writes, e.g. "developers, later readers">; only when the `writing-standards` rule is installed

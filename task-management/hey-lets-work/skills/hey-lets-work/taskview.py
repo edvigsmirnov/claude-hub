@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Print the parts of a task folder that a step needs.
 
-Commands: resume, section, status, state, list, switch, split, minutes, check, handoff, hook. Tasks live in the main
-worktree's .claude/tasks, which every worktree of the repository shares. The task folder is the first that exists of:
-the --task slug, the slug this Claude Code process was pinned to by `switch` or `resume`, the folder named after
-the branch, then the slug named in .claude/tasks/ACTIVE.
+Commands: resume, section, status, state, list, switch, split, minutes, growth, check, phase, gate, handoff, hook.
+Tasks live in the main worktree's .claude/tasks, which every worktree of the repository shares. The task folder is
+the first that exists of: the --task slug, the slug this Claude Code process was pinned to by `switch` or `resume`,
+the folder named after the branch, then the slug named in .claude/tasks/ACTIVE.
 """
 import argparse
 import contextlib
@@ -40,6 +40,9 @@ NUMBERING_IDS_SHOWN = 8
 # The step cap of SKILL.md § Phases, Numbering: a default without a measured source.
 PHASE_STEP_CAP = 12
 UPDATED = re.compile(r"^Updated:\s*(\d{4}-\d{2}-\d{2})")
+FIRST_ESTIMATE = re.compile(r"^First estimate:\s*(.*\S)")
+# The time field of a LOG.md line: "date | phase.step | <minutes> min | ...".
+LOG_MINUTES = re.compile(r"^[^|]*\|[^|]*\|\s*(\d+) min\s*\|")
 STATE_LINE = re.compile(r"^State:\s*([a-z-]+)")
 SPLIT_TARGET = re.compile(r"^(NOTES\.md|notes/[^/]+\.md|drop)$")
 PLAN_SECTIONS_SHOWN = ("Verify", "Decide by", "Decisions")
@@ -1168,6 +1171,25 @@ def build_minutes(transcript, since):
     return [f"{minutes} min (Claude working time since {since:%Y-%m-%d %H:%M} UTC)"]
 
 
+def build_growth(folder):
+    """Return the plan's first estimate, the minutes logged so far and the phase count."""
+    header, _ = split_plan(read_lines(folder / "PLAN.md"))
+    estimates = [match.group(1) for match in map(FIRST_ESTIMATE.match, header) if match]
+    entries = read_log_entries(folder)
+    times = [int(match.group(1)) for match in map(LOG_MINUTES.match, entries) if match]
+    untimed = len(entries) - len(times)
+    spent = f"spent: {sum(times)} min in {len(entries)} log entries"
+    marks = [mark for _, mark, _ in read_phases(folder)]
+    dropped = marks.count("-")
+    open_count = sum(not is_closed(mark) for mark in marks)
+    phases = f"phases: {len(marks) - dropped}, {open_count} open"
+    return [
+        f"first estimate: {estimates[0] if estimates else 'none in PLAN.md'}",
+        f"{spent}, {untimed} without a time" if untimed else spent,
+        f"{phases} ({dropped} dropped)" if dropped else phases,
+    ]
+
+
 def get_utc_now():
     return datetime.datetime.now(datetime.timezone.utc)
 
@@ -1897,6 +1919,7 @@ def main(argv=None):
     minutes = commands.add_parser("minutes", parents=[common], help="Claude time of this session since the last LOG.md write")
     minutes.add_argument("--transcript", type=Path, help="session transcript; default from CLAUDE_CODE_SESSION_ID")
     minutes.add_argument("--since", type=parse_time, help="ISO time to count from; default LOG.md change time")
+    commands.add_parser("growth", parents=[common], help="first estimate, minutes logged and phase count of the task")
     check = commands.add_parser("check", help="record slow check runs and show whether their scope changed since")
     check_commands = check.add_subparsers(dest="check_command", required=True)
     check_record = check_commands.add_parser("record", parents=[common], help=f"append a run to {CHECKS_FILE}")
@@ -1964,6 +1987,8 @@ def main(argv=None):
         since = args.since or read_log_time(resolve_or_exit(directory, args.task).folder)
         transcript = args.transcript or find_transcript(os.environ.get("CLAUDE_CODE_SESSION_ID"), get_claude_dir())
         out = build_minutes(transcript, since)
+    elif args.command == "growth":
+        out = build_growth(resolve_or_exit(directory, args.task).folder)
     elif args.command == "check":
         folder = resolve_or_exit(directory, args.task).folder
         root = find_root(directory).resolve()

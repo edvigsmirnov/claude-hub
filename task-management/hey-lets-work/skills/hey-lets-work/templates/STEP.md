@@ -18,6 +18,8 @@ Not verified: <sources named but not opened, topics without an outside reference
 - Types and interfaces: <...>
 - Data flow: <...>
 - Existing code it attaches to: <file or symbol>: <how the step uses it>
+- Example: <the result as its user meets it, with real content>
+- Expensive to reverse: <decision> — <basis: goal line, measurement, opened source, or assumption with its trial>
 
 ## Built
 

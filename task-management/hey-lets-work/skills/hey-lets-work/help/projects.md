@@ -14,6 +14,10 @@ are the defaults of its phase tasks.
 A phase that needs more than one session becomes its own task and
 finishes on its own.
 
+## Several results in one request
+When a request holds results that are useful without each other, setup
+asks whether each becomes its own task and which comes first.
+
 ## Requests outside the current task
 "The menu is wrong everywhere, plan a rework" adds one phase line to
 the index plan, not to the current task's inbox. The reply quotes it:
