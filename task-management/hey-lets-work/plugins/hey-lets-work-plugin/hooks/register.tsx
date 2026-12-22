@@ -1,5 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
+import { registerProgress, startProgress } from './progress'
+
 const COMMAND_NAME = 'hey-lets-work-fresh-session'
 const RETRY_DELAY_MS = 300
 const RETRY_COUNT = 20
@@ -10,11 +12,14 @@ type TaskState = { state: string; isStale: boolean }
 export const register: Register = on => {
   let isWaitingForSave = false
 
+  registerProgress(on)
+
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: COMMAND_NAME,
       description: 'Save, clear the context, continue the task.',
     })
+    await startProgress($)
     return next(e)
   })
 

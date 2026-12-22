@@ -36,6 +36,12 @@ The plugin `hey-lets-work-plugin` adds the session's task `STATUS.md` to the con
 and compaction, names the terminal tab after the task once the session takes it unless you named the session,
 marks whether the session runs a turn, and adds the command `/hey-lets-work-fresh-session`.
 
+During a long run the plugin shows its progress above the prompt, in the terminal and in the desktop app: finished and
+planned count, time left, the current item and its step, failures, the last results and what comes next. "Less" leaves
+one line per run; the display goes away when the run ends. Within a task, Claude starts runs over two minutes through
+`progress.py`, which keeps a small file per run in `~/.cache/hey-lets-work/progress/`. Any other script can write such a
+file too; the head of `progress.py` lists its fields.
+
 ## How to use
 
 Once per repository, add `.claude/tasks/` to its `.gitignore` or `.git/info/exclude`.
@@ -70,7 +76,7 @@ live in `~/.cache/hey-lets-work/handoff/`.
 `/hey-lets-work-fresh-session` is a mod command and needs a Claude Code version with mods; without them, or when
 managed settings block skills-directory plugins, use `/hey-lets-work-save`, `/clear` and `/hey-lets-work-pickup`.
 Automatic sessions need the plugin's mod too; without it a handoff marker is never taken and the session waits as
-with `Sessions: manual`.
+with `Sessions: manual`. The progress display is part of the same mod.
 
 Install `code-review/hey-review-my-work` too: review gates run it on code and other work alike, and
 `taskview.py gate` sizes the change since the last gate, code, documents, data and images together, with its
