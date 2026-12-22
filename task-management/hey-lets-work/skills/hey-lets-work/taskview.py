@@ -85,6 +85,11 @@ EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash", "Agent", "Task")
 DESKTOP_ENTRYPOINT = "claude-desktop"
 SESSIONS_LINE = re.compile(r"^Sessions:\s*(auto|manual)\b(?:.*\bmax\s+(\d+))?")
 AUTO_SESSIONS_MAX = 20
+REVIEW_FIXES_LINE = re.compile(r"^Review fixes:\s*(ask|auto)\b")
+REVIEW_FIXES_RULES = {
+    "ask": "review fixes: ask (apply none before the user names the findings to fix)",
+    "auto": "review fixes: auto (apply the saved patches; only an open question waits for the user)",
+}
 SESSIONS_FILE = "sessions.json"
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
 TITLE_RECORD_DAYS = 30
@@ -1608,6 +1613,14 @@ def read_automatic_sessions_max(folder):
     return None
 
 
+def read_review_fixes(folder):
+    """Return the `Review fixes:` value of the PLAN.md header: `auto` when the task's reviews apply their fixes without
+    a question, else `ask`, also when the line is missing."""
+    header, _ = split_plan(read_lines(folder / "PLAN.md"))
+    matches = [match for match in map(REVIEW_FIXES_LINE.match, header) if match]
+    return matches[0].group(1) if matches else "ask"
+
+
 def read_session_row(folder):
     """Return the automatic sessions in a row and the LOG.md entry count when the last one started."""
     try:
@@ -2044,6 +2057,7 @@ def main(argv=None):
             out = build_gate(folder, root, args.phase)
             if out[0].startswith("gate: due"):
                 out.append(f"read {ACTIONS / RULE_FILES['review']} before the review")
+                out.append(REVIEW_FIXES_RULES[read_review_fixes(folder)])
         elif not args.verdict or not args.paths:
             parser.error("gate record needs a verdict and at least one scope path")
         else:

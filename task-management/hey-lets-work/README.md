@@ -74,6 +74,9 @@ for, an interrupted or failed turn, a session that added no `LOG.md` line, and a
 (`Sessions: auto, max <n>`). It waits for the session's background runs to end before it clears. Handoff markers
 live in `~/.cache/hey-lets-work/handoff/`.
 
+A review inside a task that finds problems stops and asks which ones to fix, also in automatic sessions. With `Review
+fixes: auto` in the plan header (or the start question's answer), it applies the fixes and goes on.
+
 ## Install notes
 
 `/hey-lets-work-fresh-session` is a mod command and needs a Claude Code version with mods; without them, or when

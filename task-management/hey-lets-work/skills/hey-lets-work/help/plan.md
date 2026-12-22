@@ -8,6 +8,7 @@ Commit: at step end; Push: yes
 Sync: at step end
 First estimate: ~60 min in 4 phases (2026-01-15)
 Sessions: auto
+Review fixes: ask
 Readers: developers, later readers
 ```
 
@@ -20,10 +21,9 @@ Readers: developers, later readers
 - First estimate: written at setup; an added phase is compared with it.
 - Sessions: `auto` starts the next session by itself when one fills its
   context; `manual` (default) waits for you. `auto, max 5` caps a row.
-- Readers: who reads the documents, comments and commits the task writes;
-  asked at setup when the `writing-standards` rule is installed.
-
-## Decide by
-The plan's Decide by section lists criteria Claude applies instead of
-asking you, such as "no duplication". Its first line, "Good enough
-when", sets the bar at which a result is done.
+- Review fixes: `ask` (default) stops after a review with findings, so you
+  pick what to fix; `auto` fixes them and goes on.
+- Readers: who reads the texts the task writes; asked at setup when the
+  `writing-standards` rule is installed.
+- Decide by (a section): criteria Claude applies instead of asking you. Its
+  first line, "Good enough when", sets the bar at which a result is done.

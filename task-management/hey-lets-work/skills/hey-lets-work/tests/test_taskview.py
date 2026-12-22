@@ -80,7 +80,8 @@ Detail text.
 """
 
 
-READ_REVIEW = f"read {SCRIPT.parent / 'actions' / 'review.md'} before the review\n"
+READ_REVIEW = f"read {SCRIPT.parent / 'actions' / 'review.md'} before the review\n" \
+              "review fixes: ask (apply none before the user names the findings to fix)\n"
 
 
 def write_task(tasks, slug, plan=PLAN, status="# Status\n\nUpdated: 2026-12-04 10:00\nPhase: 3 of 5\n"):
@@ -2388,6 +2389,21 @@ class GateTest(TaskFolderTest):
 
         self.assertEqual(self.run_view("gate"), (0, "gate: due at phase end (no start or gate recorded for phase 3; "
                                                     "run taskview.py phase start 3)\n" + READ_REVIEW, ""))
+
+    def test_due_gate_names_who_decides_on_the_fixes(self):
+        self.start_phase()
+        self.write_file("src/app.py", "print(2)\n")
+        self.close_open_steps()
+        plan = self.folder / "PLAN.md"
+        text = plan.read_text()
+        cases = {
+            "Review fixes: auto\n": "review fixes: auto (apply the saved patches; only an open question waits for the user)",
+            "Review fixes: ask\n": "review fixes: ask (apply none before the user names the findings to fix)",
+        }
+        for line, expected in cases.items():
+            with self.subTest(line):
+                plan.write_text(text.replace("Push: no\n", "Push: no\n" + line))
+                self.assertEqual(self.run_view("gate")[1].splitlines()[-1], expected)
 
     def test_open_phase_without_steps_is_not_due(self):
         plan = self.folder / "PLAN.md"

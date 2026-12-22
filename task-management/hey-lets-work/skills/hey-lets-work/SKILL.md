@@ -50,7 +50,7 @@ line and run `taskview.py resume --status` before editing.
 
 `actions/files.md` holds the rules for pins, slugs, index tasks and splitting a notes file; read it when one of them comes up.
 
-Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `Worktree:`, `State:`, `First estimate:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`, `Sessions:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
+Templates: `templates/`, with `STEP.md` for a step notes file. Template headings, header lines (`Updated:`, `Worktree:`, `State:`, `First estimate:`, `Approach:`, `Autonomy:`, `Commit:`, `Sync:`, `Sessions:`, `Review fixes:`) and step marks (`[ ]`, `[x]`, `[-]`) stay in English, since `taskview.py` reads them; write their content in the user's language.
 
 **Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repository (or with `--dir`); it resolves the task folder like the hook (§ Slug of `actions/files.md`), or takes it from `--task <slug>`.
 
@@ -111,6 +111,7 @@ A plan changed after the user's comments is shown again the same way, with the c
 - `Commit:` `at step end` (after the check passes, in the repository's format) or `on request`. `Push:` `yes` or `no`.
 - `Sync:` `at step end` (default) or `on request`; sync means § Save.
 - `Sessions:` `manual` (default, also when the line is missing) or `auto`, optionally `auto, max <n>` (automatic sessions in a row, default 20). With `auto`, a session that stops for its context while the autonomy goes on starts the next one by itself (§ New session).
+- `Review fixes:` `ask` (default, also when the line is missing) or `auto`: whether the task's reviews apply their fixes without the user (§ Fixes of `actions/review.md`). Automatic sessions and `run-to-done` never imply `auto`, since a user who lets the work go on has not agreed to every fix a review proposes. When the user turns on `Sessions: auto` and the header has no `Review fixes:` line, ask which of the two they want and write the line.
 - `Readers:` who reads the texts the task writes: documents, code comments, commit messages and text shown to users. Set at task setup and only where the `writing-standards` rule is installed. Write those texts for these readers; replies and reports are for the person in the conversation.
 
 ## Decide by
@@ -136,7 +137,7 @@ A request for a new phase, or for work in an area outside the current task's sco
 
 ## Step end
 
-After a step's check passes: tick the step, triage the inbox (§ Inbox); in a build phase, run `taskview.py gate` and run the gate it asks for (`actions/review.md`); commit when `Commit: at step end` (push when `Push: yes`), so the gate's fixes go into the step's commit; at the last step of a phase, after its gate, run `taskview.py phase close <n>`; save when `Sync: at step end`, then halt or continue by the autonomy. The report names the position, what changed, the check result and the next step, and the commit only when one was made or its message is due. A report or decision that adds, splits or drops steps also states the new `Remaining:` total and the old one, so the user sees an estimate grow when it grows. This report, and every other report, save message and question of this skill, meets the `writing-standards` rule where it is installed, written for the person in the conversation; help pages stay as § Help says.
+After a step's check passes: tick the step, triage the inbox (§ Inbox); in a build phase, run `taskview.py gate` and run the gate it asks for (`actions/review.md`); commit when `Commit: at step end` (push when `Push: yes`), so the gate's applied fixes go into the step's commit; at the last step of a phase, after its gate, run `taskview.py phase close <n>`; save when `Sync: at step end`, then halt or continue by the autonomy. The report names the position, what changed, the check result and the next step, and the commit only when one was made or its message is due. A report or decision that adds, splits or drops steps also states the new `Remaining:` total and the old one, so the user sees an estimate grow when it grows. This report, and every other report, save message and question of this skill, meets the `writing-standards` rule where it is installed, written for the person in the conversation; help pages stay as § Help says.
 
 Every step report and save names the position: "phase <n> of <total>: <name>, step <id>, <step name> (<k> of <count>)", for example "phase 2 of 6: research, step 2.5, text kinds (5 of 8)". A step id in a report always comes with the step's name, since the reader may not remember the plan.
 
