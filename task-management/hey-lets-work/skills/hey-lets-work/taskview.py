@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 TASKS = Path(".claude") / "tasks"
+ACTIONS = Path(__file__).resolve().parent / "actions"
 HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 PHASE = re.compile(r"^(\d[0-9A-Za-z]*)\.\s+\[(.)\]")
@@ -34,10 +35,16 @@ STEP_KIND = r"(?:research|design|build|review)"
 STEP_TAG = re.compile(rf"^(?:\[[^\]]*\]|\([^)]*\)|(?:research|follows):[^—]*—|{STEP_KIND}(?:\s*\([^)]*\))?\s+—|{STEP_KIND}:)\s*")
 STEP_NAME_END = re.compile(r" — |:(?:\s|$)")
 STEP_NAME_WIDTH = 40
+# The kind a step line names right after its id, such as "- 2.1 [ ] research (depth: code) — ...".
+LEADING_STEP_KIND = re.compile(
+    rf"{STEP.pattern}\s*(?P<kind>{STEP_KIND})(?:\s*\([^)]*\))?(?:\s+—|:)"
+)
+PER_STEP = re.compile(r"^Approach:\s*per-step\b")
+RULE_FILES = {"research": "research.md", "design": "research.md", "review": "review.md"}
 PHASE_ID = re.compile(r"\d+")
 STEP_ID = re.compile(r"\d+\.\d+")
 NUMBERING_IDS_SHOWN = 8
-# The step cap of SKILL.md § Phases, Numbering: a default without a measured source.
+# The step cap of actions/plan.md § Numbering: a default without a measured source.
 PHASE_STEP_CAP = 12
 UPDATED = re.compile(r"^Updated:\s*(\d{4}-\d{2}-\d{2})")
 FIRST_ESTIMATE = re.compile(r"^First estimate:\s*(.*\S)")
@@ -484,7 +491,7 @@ def find_size_problems(phases):
     """Return a warning per open phase whose step entries, closed and dropped ones included, pass the step cap."""
     return [
         f"! Phase: phase {phase_id} has {len(parse_steps(body))} steps, over the cap of {PHASE_STEP_CAP}; move a group"
-        " of steps with its own goal into a new phase (SKILL.md § Phases, Numbering)."
+        " of steps with its own goal into a new phase (actions/plan.md § Numbering)."
         for phase_id, mark, body in phases
         if not is_closed(mark) and len(parse_steps(body)) > PHASE_STEP_CAP
     ]
@@ -521,7 +528,7 @@ def find_build_problems(phases):
     shown = ", ".join(untagged[:NUMBERING_IDS_SHOWN])
     more = f" and {len(untagged) - NUMBERING_IDS_SHOWN} more" if len(untagged) > NUMBERING_IDS_SHOWN else ""
     return [f"! Build: {shown}{more} name neither follows: nor research:; add the pattern or a research step first"
-            " (SKILL.md § Phases, Pattern or research)."]
+            " (actions/plan.md § Pattern or research)."]
 
 
 def find_gate_problems(folder, phases):
@@ -538,6 +545,24 @@ def find_gate_problems(folder, phases):
     ]
 
 
+def find_rule_files(folder, body):
+    """Return the names of the rule files in actions/ that the current phase or its next step needs."""
+    _, steps = split_step_texts(body)
+    texts = [text for _, mark, text in steps if not is_closed(mark)]
+    step_kind = LEADING_STEP_KIND.match(texts[0]) if texts else None
+    kinds = {read_phase_kind(body), step_kind.group("kind") if step_kind else ""}
+    names = {RULE_FILES[kind] for kind in kinds if kind in RULE_FILES}
+    if "build" in kinds and any(PER_STEP.match(line) for line in read_lines(folder / "PLAN.md")):
+        names.add(RULE_FILES["research"])
+    return sorted(names)
+
+
+def describe_rule_files(folder, body):
+    """Return a line naming the rule files to read before the next step, or nothing for a plain build step."""
+    paths = [str(ACTIONS / name) for name in find_rule_files(folder, body)]
+    return [f"! Rules: read {' and '.join(paths)} before the next step."] if paths else []
+
+
 def describe_due_gate(folder, root, phase_id, body):
     """Return a warning when the current build phase's change since its last gate makes a gate due."""
     if read_phase_kind(body) != "build" or find_gate_base(folder, phase_id) is None:
@@ -545,7 +570,8 @@ def describe_due_gate(folder, root, phase_id, body):
     verdict = build_gate(folder, root, phase_id)[0]
     if not verdict.startswith("gate: due"):
         return []
-    return [f"! Gate: phase {phase_id} {verdict.removeprefix('gate: ')}; run the review gate at this step end."]
+    return [f"! Gate: phase {phase_id} {verdict.removeprefix('gate: ')}; run the review gate at this step end, by"
+            f" {ACTIONS / RULE_FILES['review']}."]
 
 
 def describe_position(phases, current):
@@ -687,6 +713,7 @@ def build_resume(folder, holders, directory, with_status, session_name_line=None
                 out.append(f"... {later} more phases")
             out.append(describe_position(phases, current))
             out += describe_phase_start(folder, phase_id, phases[current][2])
+            out += describe_rule_files(folder, phases[current][2])
         out += find_numbering_problems(phases)
         out += find_size_problems(phases)
         out += find_build_problems(phases)
@@ -1437,7 +1464,9 @@ def record_phase(folder, root, phase_id, event, at=None, step_count=None):
 
 
 def describe_phase_start(folder, phase_id, body):
-    """Return the `Phase start:` line, or for a build phase with no start record a warning to record one."""
+    """Return the `Phase start:` line, or a warning for a phase without steps or a build phase without a start record."""
+    if not parse_steps(body):
+        return [f"! Plan: phase {phase_id} has no steps; read {ACTIONS / 'plan.md'} and apply its planning gate."]
     start = find_phase_record(folder, phase_id, "start")
     if start is None:
         if read_phase_kind(body) != "build":
@@ -2006,6 +2035,8 @@ def main(argv=None):
         root = find_root(directory).resolve()
         if args.action == "show":
             out = build_gate(folder, root, args.phase)
+            if out[0].startswith("gate: due"):
+                out.append(f"read {ACTIONS / RULE_FILES['review']} before the review")
         elif not args.verdict or not args.paths:
             parser.error("gate record needs a verdict and at least one scope path")
         else:

@@ -80,6 +80,9 @@ Detail text.
 """
 
 
+READ_REVIEW = f"read {SCRIPT.parent / 'actions' / 'review.md'} before the review\n"
+
+
 def write_task(tasks, slug, plan=PLAN, status="# Status\n\nUpdated: 2026-12-04 10:00\nPhase: 3 of 5\n"):
     folder = tasks / slug
     folder.mkdir(parents=True)
@@ -1091,7 +1094,7 @@ class PhaseSizeTest(unittest.TestCase):
         phases = taskview.parse_phases(make_phase_lines(" ", 13))
         self.assertEqual(taskview.find_size_problems(phases), [
             "! Phase: phase 1 has 13 steps, over the cap of 12; move a group of steps with its own goal into a new"
-            " phase (SKILL.md § Phases, Numbering).",
+            " phase (actions/plan.md § Numbering).",
         ])
 
     def test_closed_phase_over_the_cap_has_no_warning(self):
@@ -1902,6 +1905,51 @@ class PhaseRecordTest(TaskFolderTest):
 
         self.assertIn(f"\nPhase start: {head[:7]} (tree {tree[:7]}) at 2026-12-10T09:07 UTC\n", out)
 
+    def test_resume_names_the_planning_file_for_a_current_phase_without_steps(self):
+        self.init_repository()
+        plan = (self.folder / "PLAN.md").read_text(encoding="utf-8")
+        (self.folder / "PLAN.md").write_text(plan.replace("3. [ ] build", "3. [x] build"), encoding="utf-8")
+
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+
+        self.assertIn(f"\n! Plan: phase 4 has no steps; read {SCRIPT.parent / 'actions' / 'plan.md'} and apply its"
+                      " planning gate.\n", out)
+
+    def test_resume_names_no_planning_file_for_a_current_phase_with_steps(self):
+        self.init_repository()
+
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+
+        self.assertNotIn("! Plan:", out)
+
+    def test_resume_names_the_rule_file_the_next_step_needs(self):
+        research = SCRIPT.parent / "actions" / "research.md"
+        review = SCRIPT.parent / "actions" / "review.md"
+        per_step = ("Ticket: none\n", "Ticket: none\nApproach: per-step\n")
+        cases = [
+            ("research phase", [("3. [ ] build", "3. [ ] research")], research),
+            ("design phase", [("3. [ ] build", "3. [ ] design")], research),
+            ("review phase", [("3. [ ] build", "3. [ ] review")], review),
+            ("research step in a build phase", [("3.2 open step", "3.2 research (depth: code) — open step")], research),
+            ("build step under per-step", [per_step], research),
+        ]
+        for name, replacements, rule_file in cases:
+            with self.subTest(name):
+                plan = PLAN
+                for old, new in replacements:
+                    plan = plan.replace(old, new)
+                (self.folder / "PLAN.md").write_text(plan, encoding="utf-8")
+
+                _, out, _ = run_main("resume", "--dir", str(self.root))
+
+                self.assertIn(f"\n! Rules: read {rule_file} before the next step.\n", out)
+
+    def test_resume_names_no_rule_file_for_a_plain_build_step(self):
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+
+        self.assertIn("next step 3.2", out)
+        self.assertNotIn("! Rules:", out)
+
     def test_resume_asks_to_record_start_of_current_build_phase_without_one(self):
         self.init_repository()
 
@@ -2059,7 +2107,7 @@ class BuildWarningTest(TaskFolderTest):
 
     def test_state_names_untagged_open_build_phase_and_steps_only(self):
         self.assertIn("! Build: 3, 3.2 name neither follows: nor research:; add the pattern or a research step first"
-                      " (SKILL.md § Phases, Pattern or research).", self.state(WARNING_PLAN))
+                      " (actions/plan.md § Pattern or research).", self.state(WARNING_PLAN))
 
     def test_state_has_no_build_warning_when_every_open_entry_is_tagged(self):
         lines = self.state(PLAN)
@@ -2072,7 +2120,7 @@ OVER_CAP_PLAN = PLAN.replace("""   - 3.1 [x] done step
      with a second line
 """, "".join(f"   - 3.{n} [ ] step {n} — follows: src/app.py:1\n" for n in range(1, 14)))
 OVER_CAP_WARNING = ("! Phase: phase 3 has 13 steps, over the cap of 12; move a group of steps with its own goal into a"
-                    " new phase (SKILL.md § Phases, Numbering).")
+                    " new phase (actions/plan.md § Numbering).")
 
 
 class PhaseSizeWarningTest(TaskFolderTest):
@@ -2203,7 +2251,7 @@ class GateTest(TaskFolderTest):
         after_last_step = self.run_view("gate")[1]
 
         self.assertEqual(while_open, "gate: not due (open steps: 3.3; the review runs after the last step)\n")
-        self.assertEqual(after_last_step, f"gate: due at phase end (1 review session since {gate_tree[:7]})\n")
+        self.assertEqual(after_last_step, f"gate: due at phase end (1 review session since {gate_tree[:7]})\n" + READ_REVIEW)
 
     def test_change_over_one_review_session_names_the_sessions_at_phase_end(self):
         base = self.start_phase()
@@ -2211,15 +2259,16 @@ class GateTest(TaskFolderTest):
         self.close_open_steps()
 
         self.assertEqual(self.run_view("gate"),
-                         (0, f"gate: due at phase end (2 review sessions since {base[:7]}: code ~101.3k tokens)\n", ""))
+                         (0, f"gate: due at phase end (2 review sessions since {base[:7]}: code ~101.3k tokens)\n"
+                          + READ_REVIEW, ""))
 
     def test_one_estimate_packs_code_and_documents_into_the_same_sessions(self):
         cases = [
             ("small document", {"README.md": 400},
-             "due at phase end (1 review session since {base}: other work ~0.4k tokens)"),
+             "due at phase end (1 review session since {base}: other work ~0.4k tokens)\n" + READ_REVIEW),
             ("code and document", {"src/app.py": 70_000, "README.md": 400},
-             "due at phase end (1 review session since {base}: code ~78.8k, other work ~0.4k tokens)"),
-            ("nothing changed", {}, "not due (no code or other work since {base})"),
+             "due at phase end (1 review session since {base}: code ~78.8k, other work ~0.4k tokens)\n" + READ_REVIEW),
+            ("nothing changed", {}, "not due (no code or other work since {base})\n"),
         ]
         base = self.start_phase()
         self.close_open_steps()
@@ -2230,7 +2279,7 @@ class GateTest(TaskFolderTest):
                 for path, tokens in files.items():
                     self.write_code_tokens(path, tokens)
 
-                self.assertEqual(self.run_view("gate"), (0, f"gate: {verdict.format(base=base[:7])}\n", ""))
+                self.assertEqual(self.run_view("gate"), (0, f"gate: {verdict.format(base=base[:7])}", ""))
 
     def test_line_changed_in_a_large_document_counts_the_whole_document(self):
         self.write_code_tokens("docs/large.md", 90_000)
@@ -2241,8 +2290,8 @@ class GateTest(TaskFolderTest):
         self.close_open_steps()
 
         self.assertEqual(self.run_view("gate"),
-                         (0, f"gate: due at phase end (2 review sessions since {base[:7]}: other work ~90.0k tokens)\n",
-                          ""))
+                         (0, f"gate: due at phase end (2 review sessions since {base[:7]}: other work ~90.0k tokens)\n"
+                          + READ_REVIEW, ""))
 
     def test_failed_estimate_keeps_the_gate_due_and_names_the_skill(self):
         script = self.claude_dir / "skills" / "hey-review-my-work" / "review.py"
@@ -2252,14 +2301,15 @@ class GateTest(TaskFolderTest):
         self.close_open_steps()
 
         self.assertEqual(self.run_view("gate"), (0, "gate: due at phase end (hey-review-my-work estimate failed: "
-                                                    "error: unknown command estimate)\n", ""))
+                                                    "error: unknown command estimate)\n" + READ_REVIEW, ""))
 
     def test_closed_steps_make_gate_due_at_phase_end(self):
         base = self.start_phase()
         self.write_file("src/app.py", "print(2)\n")
         self.close_open_steps()
 
-        self.assertEqual(self.run_view("gate"), (0, f"gate: due at phase end (1 review session since {base[:7]})\n", ""))
+        self.assertEqual(self.run_view("gate"), (0, f"gate: due at phase end (1 review session since {base[:7]})\n"
+                                                 + READ_REVIEW, ""))
 
     def test_phase_end_with_nothing_changed_since_the_recorded_gate_is_not_due(self):
         self.start_phase()
@@ -2284,7 +2334,7 @@ class GateTest(TaskFolderTest):
                                           f"gate tree {gate_tree[:7]}, kept as refs/hey-lets-work/sample/gate-3-1\n"))
         self.assertEqual(git(self.root, "rev-parse", "refs/hey-lets-work/sample/gate-3-1"), gate_tree)
         self.assertEqual(self.run_view("gate")[1],
-                         f"gate: due at phase end (1 review session since {gate_tree[:7]})\n")
+                         f"gate: due at phase end (1 review session since {gate_tree[:7]})\n" + READ_REVIEW)
 
     def test_second_record_gets_the_next_ref_number(self):
         self.start_phase()
@@ -2301,13 +2351,13 @@ class GateTest(TaskFolderTest):
         self.close_open_steps()
 
         self.assertEqual(self.run_view("gate"),
-                         (0, "gate: due at phase end (hey-review-my-work is not installed)\n", ""))
+                         (0, "gate: due at phase end (hey-review-my-work is not installed)\n" + READ_REVIEW, ""))
 
     def test_phase_end_without_start_record_is_due_and_asks_for_the_start(self):
         self.close_open_steps()
 
         self.assertEqual(self.run_view("gate"), (0, "gate: due at phase end (no start or gate recorded for phase 3; "
-                                                    "run taskview.py phase start 3)\n", ""))
+                                                    "run taskview.py phase start 3)\n" + READ_REVIEW, ""))
 
     def test_non_build_phase_has_no_gate(self):
         self.assertEqual(self.run_view("gate", "--phase", "4"),
@@ -2327,7 +2377,7 @@ class GateTest(TaskFolderTest):
         _, out, _ = run_main("resume", "--dir", str(self.root))
 
         self.assertIn(f"\n! Gate: phase 3 due at phase end (1 review session since {base[:7]}); run the review gate at"
-                      " this step end.\n", out)
+                      f" this step end, by {SCRIPT.parent / 'actions' / 'review.md'}.\n", out)
 
     def test_resume_stays_quiet_about_a_large_change_while_a_step_is_open(self):
         self.start_phase()
