@@ -5,6 +5,8 @@ const TASK_PERIOD_MS = 30_000
 const PROCESS_CHECK_AFTER_SECONDS = 10
 const STALL_MIN_SECONDS = 300
 const STALL_ITEM_COUNT = 3
+// In a shorter run each item is a large, uneven part of the whole, so a bar and a time left would mislead.
+const BAR_MIN_ITEMS = 20
 const TIME_LEFT_AFTER_SECONDS = 15
 const TIME_LEFT_AFTER_SHARE = 0.05
 const TIME_LEFT_AFTER_ITEMS = 3
@@ -30,6 +32,7 @@ type RunFields = {
   startedAt: number
   updatedAt: number
   done?: number
+  doneAt?: number
   total?: number | null
   failed?: string[]
   items?: Item[]
@@ -122,24 +125,25 @@ export function registerProgress(on: On) {
 
     const drawHead = (run: Run, view: RunView) => {
       const failedText = view.failed.length > 0 ? `, ${view.failed.length} failed` : ''
-      if (!isTerminal) {
+      if (view.bar !== undefined && !isTerminal) {
         return (
           <Box flexGrow={1} flexDirection="column">
             <Progress
               label={run.title}
-              value={view.total === undefined ? undefined : view.done}
-              max={view.total}
+              value={view.bar.done}
+              max={view.bar.total}
               valueText={`${view.count}${failedText}, ${view.time}`}
             />
           </Box>
         )
       }
-      const filledCells = view.total ? Math.floor((view.done / view.total) * barCells) : 0
+      const filledCells = view.bar === undefined ? 0 : Math.floor((view.bar.done / view.bar.total) * barCells)
       return (
         <Text wrap="truncate-end">
-          {view.total === undefined ? '' : '━'.repeat(filledCells)}
-          <Text dimColor>{view.total === undefined ? '' : `${'─'.repeat(barCells - filledCells)} `}</Text>
-          <Text bold>{run.title}</Text> {view.count}
+          {'━'.repeat(filledCells)}
+          <Text dimColor>{view.bar === undefined ? '' : `${'─'.repeat(barCells - filledCells)} `}</Text>
+          <Text bold>{run.title}</Text>
+          {view.count === '' ? '' : `, ${view.count}`}
           <Text color="error">{failedText}</Text>, <Text color={view.isQuiet ? 'warning' : undefined}>{view.time}</Text>
         </Text>
       )
@@ -204,8 +208,7 @@ export function registerProgress(on: On) {
 type RunView = {
   count: string
   time: string
-  done: number
-  total: number | undefined
+  bar: { done: number; total: number } | undefined
   failed: string[]
   recent: Item[]
   ahead: Item[]
@@ -215,10 +218,12 @@ type RunView = {
 function describeRun(run: Run): RunView {
   const items = run.items ?? []
   const finished = items.filter(item => item.result !== undefined)
-  const done = run.done ?? finished.length
-  const planned = run.done === undefined ? items.length : (run.total ?? undefined)
+  const isCountedByItems = run.done === undefined && items.length > 0
+  const done = isCountedByItems ? finished.length : run.done
+  const planned = isCountedByItems ? items.length : (run.total ?? undefined)
   // A planned count below the finished one is out of date: no bar and no time left from it.
-  const total = planned !== undefined && planned >= done ? planned : undefined
+  const total = planned !== undefined && planned >= (done ?? 0) ? planned : undefined
+  const bar = done !== undefined && total !== undefined && total >= BAR_MIN_ITEMS ? { done, total } : undefined
   const elapsedSeconds = nowSeconds - run.startedAt
   const quietSeconds = nowSeconds - run.updatedAt
   const itemTimes = finished.flatMap(item => (item.seconds === undefined ? [] : [item.seconds]))
@@ -226,28 +231,26 @@ function describeRun(run: Run): RunView {
   const isQuiet = run.isStopped || quietSeconds > Math.max(STALL_MIN_SECONDS, STALL_ITEM_COUNT * secondsPerItem)
 
   let secondsLeft: number | undefined
-  if (total !== undefined && elapsedSeconds > TIME_LEFT_AFTER_SECONDS && done / total >= TIME_LEFT_AFTER_SHARE) {
+  if (bar !== undefined && elapsedSeconds > TIME_LEFT_AFTER_SECONDS && bar.done / bar.total >= TIME_LEFT_AFTER_SHARE) {
     secondsLeft =
-      run.done === undefined && itemTimes.length > 0
-        ? estimateFromItems(itemTimes.length, secondsPerItem, total - done, getItemSeconds(run) ?? 0)
-        : (elapsedSeconds / done) * (total - done)
+      isCountedByItems && itemTimes.length > 0
+        ? estimateFromItems(itemTimes.length, secondsPerItem, bar.total - bar.done, getItemSeconds(run) ?? 0)
+        : estimateFromCount(run, bar.done, bar.total - bar.done)
   }
 
   let time = `running for ${formatRunningTime(elapsedSeconds)}`
   if (run.isStopped) {
     time = 'stopped before its end'
   } else if (isQuiet) {
-    time = `no news for ${formatDuration(quietSeconds)}`
+    time += `, no news for ${formatDuration(quietSeconds)}`
   } else if (secondsLeft !== undefined) {
-    time = secondsLeft < 60 ? 'under 1 min left' : `about ${formatDuration(secondsLeft)} left`
+    time += secondsLeft < 60 ? ', under 1 min left' : `, about ${formatDuration(secondsLeft)} left`
   }
 
-  const unit = run.unit ?? 'items'
   return {
-    count: total === undefined ? `${done} ${unit}` : `${done} of ${total} ${unit}`,
+    count: formatCount(done, total, run.unit ?? 'items'),
     time,
-    done,
-    total,
+    bar,
     failed: run.failed ?? finished.filter(item => item.result === 'failed').map(item => item.name),
     recent: finished.slice(-RECENT_COUNT).reverse(),
     ahead: items.filter(item => item.result === undefined && item.name !== run.now),
@@ -267,6 +270,20 @@ function estimateFromItems(
     return undefined
   }
   return averageSeconds * openCount - Math.min(currentSeconds, averageSeconds)
+}
+
+// The time left from the average up to the last finished item. Measured up to the present instead, it would rise while an
+// item runs.
+function estimateFromCount(run: Run, done: number, openCount: number): number {
+  const doneAt = run.doneAt ?? run.updatedAt
+  const averageSeconds = (doneAt - run.startedAt) / done
+  return averageSeconds * openCount - Math.min(nowSeconds - doneAt, averageSeconds)
+}
+
+// '' for a run that counts nothing.
+function formatCount(done: number | undefined, total: number | undefined, unit: string): string {
+  const figures = [done, total].filter(figure => figure !== undefined)
+  return figures.length === 0 ? '' : `${figures.join(' of ')} ${unit}`
 }
 
 function getItemSeconds(run: Run): number | undefined {

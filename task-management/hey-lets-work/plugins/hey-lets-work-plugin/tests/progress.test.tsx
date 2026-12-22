@@ -52,6 +52,12 @@ const PLAY_RUN = {
   step: 'playing',
 }
 
+// 20 missions, the fewest that get a bar and a time left; the first `finished.length` are done.
+function makeLongPlay(finished: { result: string; seconds: number }[]) {
+  const items = Array.from({ length: 20 }, (_, index) => ({ name: `m${index}`, ...finished[index] }))
+  return { ...PLAY_RUN, items, now: `m${finished.length}` }
+}
+
 // Stands for the machine: progress files, the process list and the task's status. Tests change its fields.
 function fakeMachine(on: any, files: Record<string, unknown>, storedShort?: boolean) {
   const machine = { files, livePids: ['20'], step: 'step 2.1, the row (1 of 2)' }
@@ -103,11 +109,51 @@ async function readBorders(ui: any): Promise<string[]> {
   return (await ui.findAll({ type: 'Box' })).flatMap((box: any) => box.props?.borderStyle ?? [])
 }
 
-test('a counted run shows bar, count and time left', async ($, on) => {
+test('a counted run shows bar, count, running time and time left', async ($, on) => {
   const { clock } = fakeMachine(on, { 'run-20.json': TESTS_RUN })
   const texts = await readTexts(await mountRow($, clock))
 
-  expect(texts).toContain('━━━━──────────── suite 50 of 200 tests, about 5 min left')
+  expect(texts).toContain('━━━━──────────── suite, 50 of 200 tests, running for 1 min 42 s, about 5 min left')
+})
+
+for (const [total, line] of [
+  [19, 'suite, 10 of 19 tests, running for 1 min 42 s'],
+  [20, '━━━━━━━━──────── suite, 10 of 20 tests, running for 1 min 42 s, about 2 min left'],
+] as const) {
+  test(`a run of ${total} items ${total < 20 ? 'has no bar and no time left' : 'has both'}`, async ($, on) => {
+    const { clock } = fakeMachine(on, { 'run-20.json': { ...TESTS_RUN, done: 10, total } })
+    const lines = (await readTexts(await mountRow($, clock))).split('\n')
+
+    expect(lines).toContain(line)
+  })
+}
+
+for (const surface of ['terminal', 'desktop']) {
+  test(`a run whose finished items cannot be counted shows only how many it has, ${surface}`, async ($, on) => {
+    const run = { ...TESTS_RUN, title: 'lint', unit: 'files', done: undefined, total: 25 }
+    const { clock } = fakeMachine(on, { 'run-20.json': run })
+    const lines = (await readTexts(await mountRow($, clock, surface))).split('\n')
+
+    expect(lines).toContain('lint, 25 files, running for 1 min 42 s')
+  })
+}
+
+test('a run that counts nothing shows its running time', async ($, on) => {
+  const { clock } = fakeMachine(on, { 'run-20.json': { ...TESTS_RUN, title: 'build', done: undefined, total: null } })
+  const lines = (await readTexts(await mountRow($, clock))).split('\n')
+
+  expect(lines).toContain('build, running for 1 min 42 s')
+})
+
+test('the time left does not rise while an item runs', async ($, on) => {
+  const run = { ...TESTS_RUN, startedAt: START_SECONDS - 600, doneAt: START_SECONDS, done: 10, total: 20 }
+  const { machine, clock } = fakeMachine(on, { 'run-20.json': run })
+  const ui = await mountRow($, clock)
+  expect(await readTexts(ui)).toContain('running for 10 min 02 s, about 10 min left')
+
+  machine.files = { 'run-20.json': { ...run, updatedAt: START_SECONDS + 180 } }
+  await clock.advance(180_000)
+  expect(await readTexts(ui)).toContain('running for 13 min 02 s, about 9 min left')
 })
 
 test('a narrow terminal gets the short bar', async ($, on) => {
@@ -121,7 +167,7 @@ test('a run of items shows the current one, results and what is ahead', async ($
   const { clock } = fakeMachine(on, { 'play.json': PLAY_RUN })
   const texts = await readTexts(await mountRow($, clock))
 
-  expect(texts).toContain('play 3 of 8 missions, 1 failed, about 10 min left')
+  expect(texts.split('\n')).toContain('play, 3 of 8 missions, 1 failed, running for 2 h 30 min')
   expect(texts).toContain('m3  starting > playing')
   expect(texts).toContain('m2 failed  |  m1 ok, 2 problems')
   expect(texts).toContain('m4, m5, m6 and 1 more')
@@ -133,21 +179,18 @@ test('the desktop app gets a filled bar under the same figures', async ($, on) =
   const ui = await mountRow($, clock, 'desktop')
   const boxes = await ui.findAll({ type: 'Box' })
 
-  expect(await readTexts(ui)).toContain('suite 50 of 200 tests, 1 failed, about 5 min left')
+  expect(await readTexts(ui)).toContain('suite 50 of 200 tests, 1 failed, running for 1 min 42 s, about 5 min left')
   expect(boxes.map((box: any) => box.props?.width)).toContain('25%')
 })
 
 test('a long item shows its running time, which moves on, and no time left from the short ones', async ($, on) => {
+  const play = makeLongPlay(Array(3).fill({ result: 'ok', seconds: 1 }))
   const { clock } = fakeMachine(on, {
-    'run-20.json': {
-      ...PLAY_RUN,
-      startedAt: START_SECONDS - 121,
-      items: ['m0', 'm1', 'm2'].map(name => ({ name, result: 'ok', seconds: 1 })).concat([{ name: 'm3' }, { name: 'm4' }] as any),
-      itemStartedAt: START_SECONDS - 118,
-    },
+    'run-20.json': { ...play, startedAt: START_SECONDS - 121, itemStartedAt: START_SECONDS - 118 },
   })
   const ui = await mountRow($, clock)
-  expect(await readTexts(ui)).toContain('play 3 of 5 missions, running for 2 min 03 s')
+  expect(await readTexts(ui)).toContain('play, 3 of 20 missions, running for 2 min 03 s')
+  expect(await readTexts(ui)).not.toContain('left')
   expect(await readTexts(ui)).toContain('2 min 00 s')
 
   await clock.advance(TICK_MS)
@@ -155,17 +198,19 @@ test('a long item shows its running time, which moves on, and no time left from 
 })
 
 test('one finished item gives no time left', async ($, on) => {
-  const items = [{ name: 'm2', result: 'ok', seconds: 90 }, { name: 'm3' }, { name: 'm4' }]
-  const { clock } = fakeMachine(on, { 'play.json': { ...PLAY_RUN, startedAt: START_SECONDS - 98, items } })
+  const play = makeLongPlay([{ result: 'ok', seconds: 90 }])
+  const { clock } = fakeMachine(on, { 'play.json': { ...play, startedAt: START_SECONDS - 98 } })
+  const texts = await readTexts(await mountRow($, clock))
 
-  expect(await readTexts(await mountRow($, clock))).toContain('play 1 of 3 missions, running for 1 min 40 s')
+  expect(texts).toContain('play, 1 of 20 missions, running for 1 min 40 s')
+  expect(texts).not.toContain('left')
 })
 
 test('a run that counts inside its items takes figures from the count and lists the items', async ($, on) => {
   const { clock } = fakeMachine(on, { 'play.json': { ...PLAY_RUN, ...TESTS_RUN, failed: ['test_a'] } })
   const texts = await readTexts(await mountRow($, clock))
 
-  expect(texts).toContain('suite 50 of 200 tests, 1 failed, about 5 min left')
+  expect(texts).toContain('suite, 50 of 200 tests, 1 failed, running for 1 min 42 s, about 5 min left')
   expect(texts).toContain('test_a')
   expect(texts).toContain('m4, m5, m6 and 1 more')
 })
@@ -174,7 +219,7 @@ test('a planned count below the finished one drops bar and time left', async ($,
   const { clock } = fakeMachine(on, { 'run-20.json': { ...TESTS_RUN, done: 208, total: 128 } })
   const texts = await readTexts(await mountRow($, clock))
 
-  expect(texts).toContain('suite 208 tests, running for 1 min 42 s')
+  expect(texts).toContain('suite, 208 tests, running for 1 min 42 s')
   expect(texts).not.toContain('━')
 })
 
@@ -189,7 +234,7 @@ test('a file that is no progress file is left out', async ($, on) => {
   const { clock } = fakeMachine(on, { 'a.json': '{"title": "half', 'b.json': { claudePid: '10' }, 'run-20.json': TESTS_RUN })
   const texts = await readTexts(await mountRow($, clock))
 
-  expect(texts).toContain('suite 50 of 200 tests')
+  expect(texts).toContain('suite, 50 of 200 tests')
 })
 
 test('the row goes away when the file is deleted', async ($, on) => {
@@ -208,14 +253,14 @@ test('a long item is not called quiet before three times the average item time',
 
   machine.files = { 'play.json': { ...PLAY_RUN, updatedAt: START_SECONDS - 600 } }
   await clock.advance(TICK_MS)
-  expect(await readTexts(ui)).toContain('no news for 10 min')
+  expect(await readTexts(ui)).toContain('running for 2 h 30 min, no news for 10 min')
 })
 
 test('a run whose process is gone shows as stopped until the next prompt of the user', async ($, on) => {
   const { machine, clock } = fakeMachine(on, { 'run-20.json': { ...TESTS_RUN, updatedAt: START_SECONDS - 60 } })
   machine.livePids = []
   const ui = await mountRow($, clock)
-  expect(await readTexts(ui)).toContain('suite 50 of 200 tests, stopped before its end')
+  expect(await readTexts(ui)).toContain('suite, 50 of 200 tests, stopped before its end')
 
   await $.prompt.submit({ text: 'done', origin: { kind: 'task-notification' } } as any)
   await clock.advance(TICK_MS)
@@ -235,7 +280,7 @@ test('a later run in the file of a dismissed one is shown', async ($, on) => {
 
   machine.files = { 'sweep.json': { ...TESTS_RUN, title: 'later', startedAt: START_SECONDS, updatedAt: START_SECONDS } }
   await clock.advance(TICK_MS)
-  expect(await readTexts(ui)).toContain('later 50 of 200 tests')
+  expect(await readTexts(ui)).toContain('later, 50 of 200 tests')
 })
 
 test('Less leaves one line per run and More brings the details back', async ($, on) => {
@@ -243,7 +288,7 @@ test('Less leaves one line per run and More brings the details back', async ($, 
   const ui = await mountRow($, clock)
   await ui.press({ key: 'length' })
   const short = await readTexts(ui)
-  expect(short).toContain('play 3 of 8 missions')
+  expect(short).toContain('play, 3 of 8 missions')
   expect(short).not.toContain('m4')
 
   await ui.press({ key: 'length' })
@@ -305,8 +350,9 @@ test('a run is not called stopped while its last sign of progress is recent', as
 })
 
 test('the time the current item has run is taken off the time left', async ($, on) => {
-  const { clock } = fakeMachine(on, { 'play.json': { ...PLAY_RUN, itemStartedAt: START_SECONDS - 118 } })
-  expect(await readTexts(await mountRow($, clock))).toContain('about 8 min left')
+  const play = makeLongPlay(Array(3).fill({ result: 'ok', seconds: 120 }))
+  const { clock } = fakeMachine(on, { 'play.json': { ...play, itemStartedAt: START_SECONDS - 118 } })
+  expect(await readTexts(await mountRow($, clock))).toContain('about 32 min left')
 })
 
 test('the task line follows the task', async ($, on) => {
