@@ -247,8 +247,9 @@ from memory of writing it, and recheck each assumption the work relies on.
 Once per review, before the first group:
 - Write the task's requirement list (`areas/task.md`) into `<work>/candidates.md` from the task, ticket and
   description triage collected, and the readers the setup named.
-- When the review covers commits, read their messages (`git log --format=%B <base>..<head>`), and with `--mr` the
-  description; Clarity judges them with the first group.
+- When the review covers commits and its base is a commit (`git cat-file -t <base>` prints `commit`), read their
+  messages (`git log --format=%B <base>..<head>`), and with `--mr` the description; Clarity judges them with the
+  first group. The base of a review gate is a tree, from which `git log` would list the whole history.
 - With `"earlier": "recheck"`, run `earlier` and keep its findings in `candidates.md` as leads (`common.md`
   § Leads) of the group that holds their file; an earlier proof never stands for a new one.
 - When the code lens has files, run `flows/code.md` § Before the first group.

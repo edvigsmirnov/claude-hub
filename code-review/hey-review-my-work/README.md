@@ -28,6 +28,10 @@ field's own sources and from the project's docs. You approve them before the rev
 project's `.claude/review-criteria/<field>.md`, and the next review of the field reuses them and only adds to them. A
 point only you can judge, such as feel or tone, goes to a "needs your judgement" list, never to the findings.
 
+When a file's name or folder is the only sign of its kind (source, test, settings, document, data), the setup asks
+whether the guess is right. The answer can be saved in the project's `.claude/review-criteria/classes.json`, and later
+reviews of the project start from it.
+
 Every review starts with a short setup: what will be reviewed, the goal it is checked against, the fields, and how
 the review goes, with a few questions in the question dialog, each with a recommended answer. It ends with a report
 page and a chat summary whose sections are numbered, so "7.1 fix" or "fix B1" applies one finding. A suspected

@@ -74,10 +74,10 @@ Knobs shared by every code area:
 ## Baseline
 
 Run `check list`: results recorded for the same code are reused, not rerun. Documents and images outside the tests,
-and task folders (`.claude/tasks/`), never change a check's key; a check that reads those files (a link check,
-a docs test) runs again after they change. A check the repository's own tooling logged on this code is reused with
-`check record "<command>" "<result>" --log <file>`, which refuses a log older than any file under review except
-those left out. A check that `taskview.py check list` of a hey-lets-work task shows as unchanged in its scope is
+and task folders (`.claude/tasks/`), never change a check's key, except `.txt` files, since builds read requirements
+files; a check that reads those files (a link check, a docs test) runs again after they change. A check the
+repository's own tooling logged on this code is reused with `check record "<command>" "<result>" --log <file>`,
+which refuses a log older than any file under review except those left out. A check that `taskview.py check list` of a hey-lets-work task shows as unchanged in its scope is
 reused with `check record "<command>" "<result of that run>"`. Run the rest once, as the Checks answer says; follow
 the repository's docs for slow or heavy builds. Record each with `check record "<command>" "<result>"`; a check that
 cannot run here (a missing tool, a service it needs is down) with `check record "<command>" "not run: <reason>"`, so

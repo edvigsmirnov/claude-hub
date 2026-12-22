@@ -2311,6 +2311,18 @@ class ReviewScriptTest(ScriptTestCase):
                 self.assertFalse((work / "fixes" / "B2.patch").exists())
                 self.assertEqual((worktree / "src/calc.py").read_text().splitlines()[index], "VALUE = 500")
 
+    def test_patch_save_takes_separate_fixes_of_a_file_with_a_form_feed(self):
+        self.write("src/page.py", "ONE = 1\n\f\nTHREE = 3\nFOUR = 4\nFIVE = 5\nSIX = 6\n")
+        work, _state = self.init_review()
+        worktree = self.create_worktree()
+        self.write("src/page.py", "ONE = 1\n\f\nTHREE = 30\nFOUR = 4\nFIVE = 5\nSIX = 6\n", folder=worktree)
+        self.review("patch", "save", "B1")
+        self.write("src/page.py", "ONE = 1\n\f\nTHREE = 3\nFOUR = 4\nFIVE = 50\nSIX = 6\n", folder=worktree)
+
+        self.review("patch", "save", "B2")
+
+        self.assertEqual(sorted(path.name for path in (work / "fixes").iterdir()), ["B1.patch", "B2.patch"])
+
     def test_mark_fixes_refuses_patches_saved_by_hand_that_change_the_same_line(self):
         work = self.write_marked_review({"areas": ["correctness"]}, ["triage", "baseline", "group-1", "group-2",
                                                                      "seams"])
@@ -2325,6 +2337,20 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertIn("saved patches conflict when applied one after the other: fixes/B2.patch and fixes/B1.patch "
                       "both change src/calc.py (line 5 of the baseline)", error)
         self.assertNotIn("fixes", load_steps(work))
+
+    def test_patch_save_refuses_a_second_change_of_a_binary_file(self):
+        (self.repo / "src/icon.bin").write_bytes(b"\0first")
+        work, _state = self.init_review()
+        worktree = self.create_worktree()
+        (worktree / "src/icon.bin").write_bytes(b"\0second")
+        self.review("patch", "save", "B1")
+        (worktree / "src/icon.bin").write_bytes(b"\0third")
+
+        error = self.read_review_error("patch", "save", "B2")
+
+        self.assertIn("fixes/B2.patch and fixes/B1.patch both change src/icon.bin (the whole file of the baseline)",
+                      error)
+        self.assertFalse((work / "fixes" / "B2.patch").exists())
 
     def test_apply_takes_a_finding_whose_solution_names_another_findings_patch(self):
         work, _state = self.init_review()
@@ -4389,6 +4415,16 @@ class ReviewScriptTest(ScriptTestCase):
         return name
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux keeps file name bytes that are not UTF-8")
+    def test_sparse_worktree_checks_out_file_whose_name_is_not_utf8(self):
+        name = self.write_undecodable_name(self.repo)
+        self.init_review("--base", "HEAD", "--path", name)
+
+        output = self.review("worktree", "create", "--sparse")
+
+        worktree = Path(output.splitlines()[0].removeprefix("worktree: "))
+        self.assertEqual(self.list_worktree_files(worktree), [name])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux keeps file name bytes that are not UTF-8")
     def test_name_listing_reads_file_whose_name_is_not_utf8(self):
         name = self.write_undecodable_name(self.repo)
         self.init_review("--base", "HEAD", "--path", name)
@@ -4730,15 +4766,26 @@ class OtherWorkInitTest(OtherWorkScriptTest):
         self.assertEqual(classes, {"checks/order_check.py": "test", "checks/helper.py": "source",
                                    "app/main.py": "source"})
 
-    def test_pytest_testpaths_make_every_file_under_them_a_test_file(self):
+    def test_pytest_testpaths_declare_whole_test_folders_and_only_the_test_files_of_other_folders(self):
         classes = self.init_classes({
-            "pyproject.toml": '[tool.pytest.ini_options]\ntestpaths = ["checks"]\n',
-            "checks/orders.py": "def test_order():\n    assert True\n",
-            "checks/helpers.py": "VALUE = 1\n",
-            "app/main.py": "VALUE = 2\n",
-        }, "--path", "checks", "app")
+            "pyproject.toml": '[tool.pytest.ini_options]\ntestpaths = ["qa/tests", "shop"]\n',
+            "qa/tests/helpers.py": "VALUE = 1\n",
+            "shop/checks/test_orders.py": "def test_order():\n    assert True\n",
+            "shop/orders.py": "VALUE = 2\n",
+            "app/main.py": "VALUE = 3\n",
+        }, "--path", "qa", "shop", "app")
 
-        self.assertEqual(classes, {"checks/orders.py": "test", "checks/helpers.py": "test", "app/main.py": "source"})
+        self.assertEqual(classes, {"qa/tests/helpers.py": "test", "shop/checks/test_orders.py": "test",
+                                   "shop/orders.py": "source", "app/main.py": "source"})
+
+    def test_pytest_testpaths_of_the_repository_root_keep_source_and_settings_out_of_the_tests(self):
+        classes = self.init_classes({
+            "setup.cfg": "[tool:pytest]\ntestpaths = .\npython_files = check_*.py\n",
+            "shop/check_orders.py": "def test_order():\n    assert True\n",
+            "shop/orders.py": "VALUE = 2\n",
+        }, "--path", "setup.cfg", "shop")
+
+        self.assertEqual(classes, {"setup.cfg": "config", "shop/check_orders.py": "test", "shop/orders.py": "source"})
 
     def test_pytest_python_files_name_the_test_files_under_the_configuration_folder(self):
         classes = self.init_classes({
@@ -4754,16 +4801,18 @@ class OtherWorkInitTest(OtherWorkScriptTest):
     def test_phpunit_test_suites_declare_directories_and_files(self):
         classes = self.init_classes({
             "phpunit.xml.dist": (
-                "<phpunit><testsuites><testsuite name=\"unit\"><directory>./behaviour/unit</directory>"
+                "<phpunit><testsuites><testsuite name=\"unit\"><directory>./qa/tests</directory>"
+                "<directory suffix=\"Check.php\">src</directory>"
                 "<file>extra/SmokeCheck.php</file></testsuite></testsuites></phpunit>\n"
             ),
-            "behaviour/unit/OrderCheck.php": "<?php\n",
+            "qa/tests/Clock.php": "<?php\n",
             "extra/SmokeCheck.php": "<?php\n",
+            "src/OrderCheck.php": "<?php\n",
             "src/Order.php": "<?php\n",
-        }, "--path", "behaviour", "extra", "src")
+        }, "--path", "qa", "extra", "src")
 
-        self.assertEqual(classes, {"behaviour/unit/OrderCheck.php": "test", "extra/SmokeCheck.php": "test",
-                                   "src/Order.php": "source"})
+        self.assertEqual(classes, {"qa/tests/Clock.php": "test", "extra/SmokeCheck.php": "test",
+                                   "src/OrderCheck.php": "test", "src/Order.php": "source"})
 
     def test_cargo_test_target_path_declares_a_test_file(self):
         classes = self.init_classes({
@@ -5029,6 +5078,20 @@ class FileClassTest(OtherWorkScriptTest):
             '  test      folder name "tests"   tests/**              1 file',
         ])
 
+    def test_init_without_a_toml_reader_names_the_test_settings_it_left_out(self):
+        self.write(self.repo, "pyproject.toml", '[tool.pytest.ini_options]\ntestpaths = ["qa"]\n')
+        self.write(self.repo, "lib/pyproject.toml", '[project]\nname = "lib"\n')
+        self.write(self.repo, "engine/Cargo.toml", '[package]\nname = "engine"\n')
+        script = self.top / "review_without_toml.py"
+        script.write_text(f"import runpy, sys\nsys.modules['tomllib'] = None\nrunpy.run_path({str(SCRIPT)!r}, "
+                          "run_name='__main__')\n")
+
+        result = self.run_review("init", "--whole", script=script)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("test settings not read (TOML needs Python 3.11 or later): engine/Cargo.toml, pyproject.toml",
+                      result.stdout.splitlines())
+
     def test_init_without_guesses_prints_no_guess_block(self):
         self.write(self.repo, "tools/build.py", "print(1)\n")
 
@@ -5222,15 +5285,18 @@ class OtherWorkTriageTest(OtherWorkTriageBase):
                                    "files": ["docs/design.md", "data/level 1.json", "config/units.json"]}],
                           classMoves=[move])
 
+        # The date may change while the command runs, so the date before and the date after are both right.
+        approval_dates = [datetime.date.today().isoformat()]
         result = self.mark("triage")
+        approval_dates.append(datetime.date.today().isoformat())
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[0], "saved 1 class rule to .claude/review-criteria/classes.json")
-        self.assertEqual(json.loads(rules_path.read_text()), {"rules": [
-            kept,
-            {"glob": "config/**", "class": "data", "reason": "balance tables designers edit",
-             "approved": datetime.date.today().isoformat()},
-        ]})
+        rules = json.loads(rules_path.read_text())["rules"]
+        self.assertIn(rules[-1].pop("approved"), approval_dates)
+        self.assertEqual(rules, [
+            kept, {"glob": "config/**", "class": "data", "reason": "balance tables designers edit"},
+        ])
 
     def test_triage_without_moves_marked_save_writes_no_project_rules(self):
         self.write(self.repo, "config/units.json", '{"tank": 2}\n')
@@ -5737,7 +5803,17 @@ class GlobTest(unittest.TestCase):
             ("file?.txt", "file12.txt", False),
             ("[!a]b.txt", "cb.txt", True),
             ("[!a]b.txt", "ab.txt", False),
-            ("[^]b.txt", "^b.txt", True),
+            ("[^a]b.txt", "cb.txt", True),
+            ("[^a]b.txt", "ab.txt", False),
+            ("[a^]b.txt", "^b.txt", True),
+            ("[]a]b.txt", "]b.txt", True),
+            ("[!]a]b.txt", "]b.txt", False),
+            ("[a-c]b.txt", "bb.txt", True),
+            ("[user-id]b.txt", "db.txt", True),
+            ("[user-id]b.txt", "rb.txt", True),
+            ("[user-id]b.txt", "ib.txt", False),
+            ("a[!b]c.txt", "a/c.txt", False),
+            ("[[]slug]/a.txt", "[slug]/a.txt", True),
             ("a+b(1).txt", "a+b(1).txt", True),
             ("{a,b}.txt", "{a,b}.txt", True),
         ]
@@ -5823,6 +5899,20 @@ class ClassingTest(unittest.TestCase):
             "tools/fixtures/input.txt": ("test", "project", "project rule tools/fixtures/**", None, {"fixture"}),
         })
 
+    def test_guess_rule_matches_the_file_it_was_guessed_from(self):
+        cases = {
+            "Gui/Form1.Designer.cs": "**/*.Designer.cs",
+            "Assets/Test_Scene.json": "**/Test_*",
+            "web/Order.Spec.rb": "**/*.Spec.*",
+            "Tools/App.CSPROJ": "**/*.CSPROJ",
+            "app/[slug]/tests/a.json": "app/[[]slug]/tests/**",
+        }
+        classing = self.make_classing({})
+        for path, rule in cases.items():
+            with self.subTest(path):
+                self.assertEqual(classing.classify(path).rule, rule)
+                self.assertIsNotNone(review.compile_glob(rule).fullmatch(path))
+
     def test_guess_names_its_rule_and_marks(self):
         classing = self.make_classing({})
         paths = [
@@ -5844,12 +5934,12 @@ class ClassingTest(unittest.TestCase):
         })
 
     def test_markup_document_under_a_declared_test_root_is_prose(self):
-        classes = self.classify_in_folder({"pytest.ini": "[pytest]\ntestpaths = checks\n"},
-                                          ["checks/README.md", "checks/expected.txt"])
+        classes = self.classify_in_folder({"pytest.ini": "[pytest]\ntestpaths = tests\n"},
+                                          ["tests/README.md", "tests/expected.txt"])
 
         self.assertEqual(classes, {
-            "checks/README.md": ("prose", "default", "document format"),
-            "checks/expected.txt": ("test", "declared", "pytest.ini testpaths"),
+            "tests/README.md": ("prose", "default", "document format"),
+            "tests/expected.txt": ("test", "declared", "pytest.ini testpaths"),
         })
 
     def test_go_testdata_inside_a_module_is_declared_test_data_with_the_fixture_mark(self):
@@ -5861,6 +5951,22 @@ class ClassingTest(unittest.TestCase):
         self.assertEqual(classes, {
             "svc/parser/testdata/input.json": ("test", "declared", "go testdata", None, {"fixture"}),
             "tools/testdata/input.json": ("data", "default", "data format", None, set()),
+        })
+
+    def test_lock_and_meta_files_inside_a_test_project_are_generated(self):
+        classing = self.make_classing({
+            "Shop.Verify/Shop.Verify.csproj":
+                '<Project><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /></ItemGroup></Project>\n',
+        })
+        paths = ["Shop.Verify/packages.lock.json", "Shop.Verify/Order.cs.meta", "Shop.Verify/Order.cs"]
+
+        classes = {path: tuple(classing.classify(path)) for path in paths}
+
+        self.assertEqual(classes, {
+            "Shop.Verify/packages.lock.json":
+                ("generated", "guess", "lock file name", "**/packages.lock.json", {"lock"}),
+            "Shop.Verify/Order.cs.meta": ("generated", "guess", "generated file ending", "**/*.meta", set()),
+            "Shop.Verify/Order.cs": ("test", "declared", "Shop.Verify/Shop.Verify.csproj test project", None, set()),
         })
 
     def test_check_neutral_files_are_task_files_and_documents_or_images_classed_prose_or_image(self):
@@ -5919,18 +6025,38 @@ class ClassingTest(unittest.TestCase):
             "app/OrderCheck.php": test_definitions,
         })
 
+    def test_words_about_other_generated_files_leave_a_file_handwritten(self):
+        classes = self.classify_samples({
+            "docs/clients.md": "# Automatically generated clients\n\nWe write the retry layer by hand.\n",
+            "docs/api.md": "<!-- Automatically generated by docgen. -->\n# API\n",
+            "app/check.py": '"""\nSuch scripts are automatically generated and cannot contain markers.\n"""\n',
+            "app/tables.py": "# Automatically generated by scripts/make_tables.py.\nTABLES = {}\n",
+            "app/tokens.py": "# DO NOT MODIFY: automatically generated code\nTOKENS = []\n",
+            "app/nodes.py": '"""\nThis module was auto-generated from nodes.cfg.\n"""\n',
+        })
+
+        generated_comment = ("generated", "content", "generated-code comment")
+        self.assertEqual(classes, {
+            "docs/clients.md": ("prose", "default", "document format"),
+            "docs/api.md": generated_comment,
+            "app/check.py": ("source", "default", ""),
+            "app/tables.py": generated_comment,
+            "app/tokens.py": generated_comment,
+            "app/nodes.py": generated_comment,
+        })
+
     def test_declarations_win_over_content_signals(self):
         classes = self.classify_samples({
             "Models/Order.cs": "// <auto-generated />\nclass Order {}\n",
-            "checks/values.py": "# @generated\nVALUES = [1]\n",
+            "tests/values.py": "# @generated\nVALUES = [1]\n",
         }, settings={
             ".editorconfig": "[*.cs]\ngenerated_code = false\n",
-            "pytest.ini": "[pytest]\ntestpaths = checks\n",
+            "pytest.ini": "[pytest]\ntestpaths = tests\n",
         })
 
         self.assertEqual(classes, {
             "Models/Order.cs": ("source", "default", ""),
-            "checks/values.py": ("test", "declared", "pytest.ini testpaths"),
+            "tests/values.py": ("test", "declared", "pytest.ini testpaths"),
         })
 
     def test_refine_corrects_a_path_class_only_where_content_ranks_higher(self):
@@ -6078,6 +6204,75 @@ class ClassingTest(unittest.TestCase):
             "other/test_stock.py": ("test", "runner", "pytest default test_*.py, *_test.py"),
         })
 
+    def test_jest_settings_that_leave_files_out_keep_them_out_of_the_tests(self):
+        cases = {
+            "negated testMatch": '"testMatch": ["**/checks/**/*.js", "!**/checks/support/**"]',
+            "testPathIgnorePatterns":
+                '"testMatch": ["**/checks/**/*.js"], "testPathIgnorePatterns": ["<rootDir>/checks/support/"]',
+        }
+        for name, options in cases.items():
+            with self.subTest(name):
+                classes = self.classify_in_folder({
+                    "package.json": f'{{"jest": {{{options}}}}}\n',
+                    "checks/order.js": "test('order', () => {});\n",
+                    "checks/support/clock.js": "export const now = 1;\n",
+                }, ["checks/order.js", "checks/support/clock.js"])
+
+                self.assertEqual(classes, {
+                    "checks/order.js": ("test", "declared", "package.json testMatch"),
+                    "checks/support/clock.js": ("source", "default", ""),
+                })
+
+    def test_vitest_exclude_keeps_files_out_of_the_tests(self):
+        classes = self.classify_in_folder({
+            "vitest.config.ts": "export default defineConfig({\n"
+                                "  test: { include: ['checks/**/*.ts'], exclude: ['checks/support/**'] },\n});\n",
+        }, ["checks/order.ts", "checks/support/clock.ts"])
+
+        self.assertEqual(classes, {
+            "checks/order.ts": ("test", "declared", "vitest.config.ts include"),
+            "checks/support/clock.ts": ("source", "default", ""),
+        })
+
+    def test_declaration_wins_over_a_runner_default_of_another_settings_file(self):
+        classes = self.classify_in_folder({
+            "package.json": '{"jest": {}}\n',
+            "vitest.config.ts": "export default defineConfig({ test: { include: ['src/**/*.test.js'] } });\n",
+        }, ["src/order.test.js"])
+
+        self.assertEqual(classes, {"src/order.test.js": ("test", "declared", "vitest.config.ts include")})
+
+    def test_cargo_package_without_autotests_declares_no_tests_folder(self):
+        classes = self.classify_in_folder({
+            "engine/Cargo.toml": '[package]\nname = "engine"\nautotests = false\n',
+        }, ["engine/tests/smoke.rs"])
+
+        self.assertEqual(classes, {"engine/tests/smoke.rs": ("test", "guess", 'folder name "tests"')})
+
+    def test_sonar_tests_of_the_repository_root_without_inclusions_declare_nothing(self):
+        classes = self.classify_in_folder({"sonar-project.properties": "sonar.tests=.\n"}, ["app/main.py"])
+
+        self.assertEqual(classes, {"app/main.py": ("source", "default", "")})
+
+    def test_later_editorconfig_section_wins(self):
+        classes = self.classify_in_folder({
+            ".editorconfig": "[*.cs]\ngenerated_code = true\n\n[src/*.cs]\ngenerated_code = false\n",
+        }, ["src/Main.cs", "gen/Model.cs"])
+
+        self.assertEqual(classes, {
+            "src/Main.cs": ("source", "default", ""),
+            "gen/Model.cs": ("generated", "declared", ".editorconfig generated_code"),
+        })
+
+    def test_unity_folder_joins_the_test_assembly_it_references_by_name(self):
+        classes = self.classify_in_folder({
+            "Assets/Verify/Verify.asmdef": '{"name": "Game.Verify", "defineConstraints": ["UNITY_INCLUDE_TESTS"]}\n',
+            "Assets/More/More.asmref": '{"reference": "Game.Verify"}\n',
+        }, ["Assets/More/Clock.cs"])
+
+        self.assertEqual(classes, {"Assets/More/Clock.cs": (
+            "test", "declared", "Assets/More/More.asmref reference to test assembly Assets/Verify/Verify.asmdef")})
+
     def test_class_comes_with_the_kind_of_evidence_that_decided_it(self):
         cases = [
             ("package-lock.json", False, None, ("generated", "guess")),
@@ -6090,7 +6285,7 @@ class ClassingTest(unittest.TestCase):
             ("src/main.py", False, None, ("source", "default")),
             ("deps/lib", False, "submodule", ("submodule", "fact")),
         ]
-        classing = review.Classing(Path("."), "folder")
+        classing = self.make_classing({})
         for path, binary, kind, expected in cases:
             with self.subTest(path):
                 file_class = classing.classify(path, binary, kind)
