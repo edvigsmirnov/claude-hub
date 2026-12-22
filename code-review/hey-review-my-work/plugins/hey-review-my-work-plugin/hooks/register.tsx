@@ -1,16 +1,21 @@
 import type { EngineInterface, Register } from 'claude-code'
 
+import { registerPanel, startPanel } from './panel'
+
 const COMMAND_NAME = 'hey-review-my-work-fresh-session'
 const RETRY_DELAY_MS = 300
 const RETRY_COUNT = 20
 const FALLBACK_TEXT = `${COMMAND_NAME} failed; run /clear and /hey-review-my-work by hand.`
 
 export const register: Register = on => {
+  registerPanel(on)
+
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: COMMAND_NAME,
       description: 'Clear the context, continue the review.',
     })
+    await startPanel($)
     return next(e)
   })
 

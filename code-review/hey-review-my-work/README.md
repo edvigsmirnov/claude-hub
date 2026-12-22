@@ -54,6 +54,7 @@ description, text shown to users and instructions for models in code. Without th
 | `/hey-review-my-work continue` | Go on with the open review. |
 | `/hey-review-my-work-fix [IDs]` | Apply the fix patches of the last review. |
 | `/hey-review-my-work-fresh-session` | Clear the context, continue the review. |
+| `/hey-review-my-work-plan` | Show the plan of the open review. |
 | `/hey-review-my-work-finish` | Archive the review, remove its copies. |
 | `/hey-review-my-work auto on\|off` | Start each next session by itself. |
 | `/hey-review-my-work take` | Take over a review another session holds. |
@@ -79,6 +80,11 @@ Optional tools:
 | the repository's build, test and lint tools | baseline checks and proofs | findings that need them are not reported |
 
 The report names the fallback used for each missing tool.
+
+A review planned for two or more sessions shows its plan in a side panel: the finished parts, the one in work with
+what is being done there, and those ahead with the session they are expected in. A terminal under 144 columns shows
+one line above the prompt instead. The panel closes with the report; once you close it, it stays closed for that
+review until `/hey-review-my-work-plan`, which opens it at any width and for a review of one session too.
 
 Each review keeps its report and fix patches in a folder under `.git/hey-review-my-work/`
 (`~/.cache/hey-review-my-work/` outside git), and its worktrees under `~/.cache/hey-review-my-work/worktrees/`. Your
@@ -116,7 +122,7 @@ request description, text shown to users and instructions for models in code aga
 rule. Without it, Clarity checks only that terms are defined, that nothing misleads and that one term names one
 thing.
 
-`/hey-review-my-work-fresh-session` is a mod command and needs a Claude Code version with mods; without them, or
+`/hey-review-my-work-fresh-session` and the plan panel are parts of a mod and need a Claude Code version with mods; without them, or
 when managed settings block skills-directory plugins, use `/clear` and `/hey-review-my-work continue`.
 
 Automatic sessions are off by default. With `auto on` (or the setup's Sessions answer), a session that reaches its

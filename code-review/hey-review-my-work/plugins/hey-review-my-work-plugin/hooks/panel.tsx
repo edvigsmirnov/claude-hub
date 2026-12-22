@@ -1,0 +1,264 @@
+import type { EngineInterface, On } from 'claude-code'
+
+const COMMAND_NAME = 'hey-review-my-work-plan'
+const PANE = 'review-plan'
+const PANE_COLUMNS = 50
+const PERIOD_MS = 3000
+const MARK_WIDTH = 2
+const DISMISSED_KEY = 'dismissedReview'
+
+const STEP_NAMES: Record<string, string> = {
+  triage: 'Setup',
+  baseline: 'Starting checks',
+  seams: 'Check between parts',
+  tests: 'Test check',
+  fixes: 'Fixes',
+  report: 'Report',
+}
+const ACTIVITY_NAMES: Record<string, string> = {
+  reading: 'first reading',
+  'second-reading': 'second reading',
+  proving: 'proving',
+  fixing: 'fixing',
+}
+const MARKS = { done: '✓', begun: '◦', now: '▶', ahead: '' } as const
+
+type Step = {
+  id: string
+  state: keyof typeof MARKS
+  number?: number
+  name?: string
+  candidates?: number | null
+  sessionsAhead?: number
+  activity?: string | null
+  since?: number
+}
+
+// What `review.py progress` prints; describe_progress there documents the fields.
+type Progress = {
+  work: string
+  root: string
+  hasSeveralSessions: boolean
+  groupsDone: number
+  groups: number
+  findings: number
+  steps: Step[]
+}
+
+let progress: Progress | undefined
+// The review files' last change; the script runs again only after a new one.
+let readVersion = ''
+let nowSeconds = 0
+let isReading = false
+let isPlaced = false
+// The work folder of the review whose panel the user closed: it stays closed until the user opens it again.
+let dismissedWork: string | undefined
+// The user opened the panel with the command, so it also stays for a review of one session.
+let isAskedFor = false
+
+/** Registers the plan command and starts following this session's review. Call it once, from `session.start`. */
+export async function startPanel($: EngineInterface) {
+  await $.command.register({ name: COMMAND_NAME, description: 'Show the plan of the open review.' })
+  const stored = await $.store.get(DISMISSED_KEY).catch(() => undefined)
+  dismissedWork = typeof stored === 'string' ? stored : undefined
+  $.clock.every(PERIOD_MS, () => void refresh($).catch(() => undefined))
+}
+
+/** Hooks the side panel with the plan of a review, and the line that stands for it in a narrow terminal. */
+export function registerPanel(on: On) {
+  on('command.run', { command: COMMAND_NAME }, async $ => {
+    await readProgress($)
+    if (progress === undefined) {
+      return { text: 'This session has no open review with a plan.' }
+    }
+    isAskedFor = true
+    await setDismissed($, undefined)
+    await openPane($)
+    return { text: 'The review plan is open.' }
+  }).catch(() => ({ text: `${COMMAND_NAME} failed.` }))
+
+  on('ui.close', async ($, e, next) => {
+    const result = await next(e)
+    if (e.id === PANE && e.origin.kind === 'person') {
+      isAskedFor = false
+      isPlaced = false
+      await setDismissed($, progress?.work)
+    }
+    return result
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    if (progress === undefined) {
+      return <Text dimColor>No open review.</Text>
+    }
+
+    const drawStep = (step: Step) => (
+      <Box gap={1}>
+        <Box width={MARK_WIDTH} flexShrink={0}>
+          <Text color={step.state === 'done' ? 'success' : undefined}>{MARKS[step.state]}</Text>
+        </Box>
+        {/* The current step has the longest detail, so its detail stands below the name instead of cutting it off. */}
+        <Box flexGrow={1} flexShrink={1} flexDirection={step.state === 'now' ? 'column' : 'row'} gap={step.state === 'now' ? 0 : 1}>
+          <Box flexGrow={1} flexShrink={1}>
+            <Text wrap="truncate-end" bold={step.state === 'now'} dimColor={step.state === 'done'}>
+              {getStepName(step)}
+            </Text>
+          </Box>
+          <Box flexShrink={0}>
+            <Text dimColor={step.state !== 'now'}>{describeStep(step)}</Text>
+          </Box>
+        </Box>
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column">
+        <Text bold wrap="truncate-end">
+          Review of {progress.root}
+        </Text>
+        <Text>{describeTotals(progress)}</Text>
+        <Box flexDirection="column" marginTop={1}>
+          {progress.steps.map(drawStep)}
+        </Box>
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const below = await next(e)
+    const step = progress?.steps.find(one => one.state === 'now')
+    if (progress === undefined || step === undefined || isPlaced || !isWanted(progress) || e.props.hasSurvey) {
+      return below
+    }
+    const { Box, Text } = $.ui.resolve(e)
+    const position = step.number === undefined ? getStepName(step) : `part ${step.number} of ${progress.groups}, ${step.name}`
+    const activity = step.activity ? `, ${ACTIVITY_NAMES[step.activity]}` : ''
+    return (
+      <Box flexDirection="column">
+        {below}
+        <Text wrap="truncate-end">
+          <Text bold>Review</Text>: {position}
+          {activity}
+        </Text>
+      </Box>
+    )
+  })
+}
+
+function isWanted(review: Progress): boolean {
+  const isReported = review.steps.some(step => step.id === 'report' && step.state === 'done')
+  return !isReported && (isAskedFor || (review.hasSeveralSessions && dismissedWork !== review.work))
+}
+
+async function setDismissed($: EngineInterface, work: string | undefined) {
+  dismissedWork = work
+  await $.store.set(DISMISSED_KEY, work ?? null)
+}
+
+async function openPane($: EngineInterface) {
+  const opened = await $.ui.open({ id: PANE, title: 'Review plan', columns: PANE_COLUMNS })
+  isPlaced = opened.isPlaced
+}
+
+async function refresh($: EngineInterface) {
+  // A slow read must not overlap the next one and put an older plan over a newer one.
+  if (isReading) {
+    return
+  }
+  isReading = true
+  try {
+    const hadProgress = progress !== undefined
+    await readProgress($)
+    const pane = (await $.ui.panes()).find(one => one.id === PANE)
+    if (progress !== undefined && isWanted(progress)) {
+      if (pane === undefined) {
+        await openPane($)
+      } else {
+        isPlaced = pane.isPlaced
+      }
+    } else if (pane !== undefined) {
+      isAskedFor = false
+      isPlaced = false
+      await $.ui.close({ id: PANE })
+    }
+    if (hadProgress || progress !== undefined) {
+      $.ui.invalidate('ui.render')
+    }
+  } finally {
+    isReading = false
+  }
+}
+
+async function readProgress($: EngineInterface) {
+  nowSeconds = (await $.clock.now()) / 1000
+  const hookEnv = await $.process.hookEnv()
+  const version = await readReviewVersion($, hookEnv.CLAUDE_PID)
+  if (version === readVersion) {
+    return
+  }
+  if (version === '') {
+    progress = undefined
+    readVersion = version
+    return
+  }
+  const script = `${hookEnv.CLAUDE_PLUGIN_ROOT}/../hey-review-my-work/review.py`
+  const env = { ...hookEnv, CLAUDE_CODE_SESSION_ID: await $.session.id() }
+  const { exitCode, stdout } = await $.process.run(['python3', '-I', script, 'progress'], { env })
+  // A failed read, as during a write of the review, keeps the last plan and is tried again.
+  if (exitCode === 0) {
+    progress = (JSON.parse(stdout) as Progress | null) ?? undefined
+    readVersion = version
+  }
+}
+
+// Changes with every write of the review this process holds; '' without one. The pointer file is the one
+// review.py get_held_pointer_path names.
+async function readReviewVersion($: EngineInterface, claudePid: string | undefined): Promise<string> {
+  try {
+    const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
+    const pointer = await $.fs.read(`${home}/.cache/hey-review-my-work/held/${claudePid}.json`)
+    const { work } = JSON.parse(pointer) as { work: string }
+    const times = []
+    for (const file of ['state.json', 'review.json']) {
+      times.push(await $.fs.stat(`${work}/${file}`).then(stat => stat.mtimeMs, () => 0))
+    }
+    return times[0] === 0 ? '' : [pointer, ...times].join(' ')
+  } catch {
+    return ''
+  }
+}
+
+function getStepName(step: Step): string {
+  return step.number === undefined ? (STEP_NAMES[step.id] ?? step.id) : `${step.number} ${step.name}`
+}
+
+function describeStep(step: Step): string {
+  if (step.state === 'done') {
+    return step.candidates ? `${step.candidates} checked` : ''
+  }
+  if (step.state === 'begun') {
+    return 'begun'
+  }
+  if (step.state === 'now' && step.since !== undefined) {
+    const time = formatDuration(nowSeconds - step.since)
+    return step.activity ? `${ACTIVITY_NAMES[step.activity]}, ${time}` : time
+  }
+  if (step.sessionsAhead === undefined) {
+    return ''
+  }
+  return step.sessionsAhead <= 0 ? 'this session' : step.sessionsAhead === 1 ? 'next session' : `in ${step.sessionsAhead} sessions`
+}
+
+function describeTotals(review: Progress): string {
+  const findings = review.findings === 1 ? '1 finding' : `${review.findings} findings`
+  return `${review.groupsDone} of ${review.groups} parts done, ${findings}`
+}
+
+function formatDuration(seconds: number): string {
+  const minutes = Math.max(0, Math.floor(seconds / 60))
+  if (minutes < 60) {
+    return `${minutes} min`
+  }
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`
+}
