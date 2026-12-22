@@ -15,8 +15,8 @@ approach sets the phases: research, design, build and review by default, researc
 phase, before every build step, or your own list. Each research phase names its depth: code only, established
 practice from official docs and known implementations, or papers and primary sources. Each phase sets when Claude
 runs on and when it stops for your approval. Every build phase and step names the existing code or work it follows
-or the research behind it. Each build phase ends with a review gate over its changes, and a gate runs earlier when a
-change of code would outgrow one review session; the final review covers only what changed since the gates. Phase
+or the research behind it. Each build phase ends with one review gate over its changes, after its last step; the
+final review covers only what changed since the gates. Phase
 starts and closes, with planned and final step counts, are recorded in the task's `phases.jsonl`. Ideas and remarks
 that come up during the work go to the plan's inbox; Claude sorts them in at each step end without breaking off the
 current step. When the `writing-standards` rule from `writing/writing-standard` is installed, task setup also asks
@@ -76,6 +76,7 @@ Install `writing/writing-standard` too: task setup then asks who reads the texts
 the plan's `Readers:` line, and the task's documents, comments and commit messages are written for those readers.
 Without it, setup skips the readers question.
 
-Install `context-efficiency/context-guard` too. A session stops for its context on the guard's note, or before its
-context would pass `CONTEXT_GUARD_FIRST_WARNING` tokens (default `350000`); the skill cannot measure the context
-itself, so without the guard Claude estimates the size, and saves and automatic handoffs come late or not at all.
+Install `context-efficiency/context-guard` too. A session stops for its context only on the guard's note, which comes
+at `CONTEXT_GUARD_FIRST_WARNING` tokens (default `350000`); the skill does not measure the context itself. Without
+the guard no session stops for its context, so automatic sessions never start and Claude Code compacts the
+conversation when it is full.

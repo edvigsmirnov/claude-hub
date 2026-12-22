@@ -1374,9 +1374,19 @@ def resolve_snapshot(root, at):
     return run_git(root, "rev-parse", "--verify", "--quiet", f"{at}^{{commit}}"), tree
 
 
-def record_phase(folder, root, phase_id, event, at=None):
-    """Append a phase start or close to phases.jsonl; a start keeps its tree reachable by a ref."""
+def record_phase(folder, root, phase_id, event, at=None, step_count=None):
+    """Append a phase start or close to phases.jsonl; a start keeps its tree reachable by a ref.
+
+    `step_count` replaces the count of the phase's steps in PLAN.md. Exits when a close would record 0 steps for a
+    phase that planned some.
+    """
     body = find_plan_phase(folder, phase_id)
+    planned = find_phase_record(folder, phase_id, "start") if event == "close" else None
+    if step_count is None:
+        step_count = len(parse_steps(body))
+        if step_count == 0 and planned and planned["steps"]:
+            sys.exit(f"Phase {phase_id} has no steps in PLAN.md but {planned['steps']} were planned: close a phase before"
+                     " its steps move to the notes, or give their final count with --steps")
     commit, tree = resolve_snapshot(root, at)
     entry = {
         "event": event,
@@ -1385,9 +1395,8 @@ def record_phase(folder, root, phase_id, event, at=None):
         "time": f"{get_utc_now():%Y-%m-%dT%H:%M}",
         "commit": commit,
         "tree": tree,
-        "steps": len(parse_steps(body)),
+        "steps": step_count,
     }
-    planned = find_phase_record(folder, phase_id, "start") if event == "close" else None
     if event == "start" and tree:
         keep_tree(root, folder.name, f"phase-{phase_id}-start", tree)
     with (folder / PHASES_FILE).open("a", encoding="utf-8") as ledger:
@@ -1493,7 +1502,7 @@ def estimate_gate_sessions(root, base):
 
 
 def build_gate(folder, root, phase_id):
-    """Say whether a review gate is due at this step end: due, not due, due at phase end, unknown or none."""
+    """Say whether a review gate is due: not due while a step is open or nothing changed, due at phase end, or none."""
     phase_id, _, body = find_gate_phase(folder, phase_id)
     kind = read_phase_kind(body)
     if kind != "build":
@@ -1501,23 +1510,20 @@ def build_gate(folder, root, phase_id):
     placement = read_review_placement(folder)
     if placement:
         return [f"gate: none (Approach says review: {placement})"]
-    is_phase_end = all(is_closed(mark) for _, mark in parse_steps(body))
+    open_steps = [step_id for step_id, mark in parse_steps(body) if not is_closed(mark)]
+    if open_steps:
+        return [f"gate: not due (open steps: {', '.join(open_steps)}; the review runs after the last step)"]
     base = find_gate_base(folder, phase_id)
     if base is None:
-        sessions, sizes = None, None
-        reason = f"no start or gate recorded for phase {phase_id}; run taskview.py phase start {phase_id}"
-    else:
-        sessions, sizes, reason = estimate_gate_sessions(root, base)
-    size = reason if sessions is None else describe_sessions(sessions, sizes, base)
+        return [f"gate: due at phase end (no start or gate recorded for phase {phase_id};"
+                f" run taskview.py phase start {phase_id})"]
+    sessions, sizes, reason = estimate_gate_sessions(root, base)
+    if sessions is None:
+        return [f"gate: due at phase end ({reason})"]
+    size = describe_sessions(sessions, sizes, base)
     if sessions == 0:
         return [f"gate: not due ({size})"]
-    if is_phase_end:
-        return [f"gate: due at phase end ({size})"]
-    if sessions is None:
-        return [f"gate: unknown ({size})"]
-    if sessions > 1:
-        return [f"gate: due ({size})"]
-    return [f"gate: not due ({size})"]
+    return [f"gate: due at phase end ({size})"]
 
 
 def record_gate(folder, root, phase_id, verdict, scope):
@@ -1858,10 +1864,14 @@ def resolve_or_exit(directory, requested):
 
 
 def main(argv=None):
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--dir", type=Path, default=Path.cwd(), help="directory to resolve the task from")
-    common.add_argument("--task", help="task slug; default: this session's pin, the branch folder, then ACTIVE")
+    # --dir and --task are read before and after the command; SUPPRESS keeps a command's parser from resetting a value
+    # given before it.
+    common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for options in (common, parser):
+        options.add_argument("--dir", type=Path, help="directory to resolve the task from; default: the current one")
+        options.add_argument("--task", help="task slug; default: this session's pin, the branch folder, then ACTIVE")
+    parser.set_defaults(dir=Path.cwd())
     commands = parser.add_subparsers(dest="command", required=True)
     resume = commands.add_parser("resume", parents=[common], help="plan header, current phase, log tail, notes index")
     resume.add_argument("--status", action="store_true", help="print STATUS.md first")
@@ -1902,6 +1912,8 @@ def main(argv=None):
     phase_start.add_argument("--at", metavar="TREEISH", help="the phase started at this commit or tree, not now")
     phase_close = phase_commands.add_parser("close", parents=[common], help="record the close and final steps")
     phase_close.add_argument("phase", help="phase id from PLAN.md, e.g. 4")
+    phase_close.add_argument("--steps", type=int, help="final step count, when the steps already left PLAN.md")
+    phase_start.set_defaults(steps=None)
     phase_close.set_defaults(at=None)
     gate = commands.add_parser("gate", parents=[common], help="say whether a review gate is due, or record one")
     gate.add_argument("action", nargs="?", choices=("show", "record"), default="show")
@@ -1963,7 +1975,7 @@ def main(argv=None):
     elif args.command == "phase":
         folder = resolve_or_exit(directory, args.task).folder
         root = find_root(directory).resolve()
-        out = record_phase(folder, root, args.phase, args.phase_command, args.at)
+        out = record_phase(folder, root, args.phase, args.phase_command, args.at, args.steps)
     elif args.command == "gate":
         folder = resolve_or_exit(directory, args.task).folder
         root = find_root(directory).resolve()

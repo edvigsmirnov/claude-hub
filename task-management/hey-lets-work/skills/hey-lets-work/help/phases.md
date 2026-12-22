@@ -15,9 +15,9 @@ hey-lets-work phases: what each kind of phase does, and how steps run.
 
 ## Steps
 - A phase gets its steps when it starts, and you approve them first.
-- A step fits one session. A step still open after its second session
-  stops and offers: accept it as it is, cut the rest, or plan the rest
-  as new steps.
+- A step is planned for one session, and may begin in one and end in
+  the next. Still open after its second session, it stops and offers:
+  accept it as it is, cut the rest, or plan the rest as new steps.
 - Phases are numbered 1, 2, 3, steps 2.1, 2.2. An inserted step
   renumbers the open ones after it; a dropped one stays, marked [-].
 - Each check states its expected time; one over 10 minutes is announced

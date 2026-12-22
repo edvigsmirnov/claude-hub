@@ -1911,6 +1911,39 @@ class PhaseRecordTest(TaskFolderTest):
 
         self.assertIn("recorded phase 3 close: 2 steps, no start recorded, ", out)
 
+    def move_steps_out_of_plan(self):
+        plan = self.folder / "PLAN.md"
+        lines = plan.read_text().splitlines()
+        first = lines.index("3. [ ] build — current phase — follows: src/app.py:1 — check: tests") + 1
+        last = next(index for index in range(first, len(lines)) if lines[index].startswith("4. "))
+        plan.write_text("\n".join(lines[:first] + lines[last:]) + "\n")
+
+    def read_close_steps(self):
+        records = [json.loads(line) for line in (self.folder / taskview.PHASES_FILE).read_text().splitlines()]
+        return [record["steps"] for record in records if record["event"] == "close"]
+
+    def test_close_after_steps_left_the_plan_is_refused_and_records_nothing(self):
+        self.init_repository()
+        self.run_phase("start", "3")
+        self.move_steps_out_of_plan()
+
+        code, _, _ = self.run_phase("close", "3")
+
+        self.assertEqual(code, "Phase 3 has no steps in PLAN.md but 2 were planned: close a phase before its steps move"
+                               " to the notes, or give their final count with --steps")
+        self.assertEqual(self.read_close_steps(), [])
+
+    def test_close_with_steps_option_records_that_count(self):
+        self.init_repository()
+        self.run_phase("start", "3")
+        self.move_steps_out_of_plan()
+
+        code, out, _ = self.run_phase("close", "3", "--steps", "4")
+
+        self.assertEqual(code, 0)
+        self.assertIn("recorded phase 3 close: 4 steps, 2 planned, ", out)
+        self.assertEqual(self.read_close_steps(), [4])
+
     def test_start_at_earlier_commit_records_that_commit_and_its_tree(self):
         first = self.init_repository()
         (self.root / "src" / "app.py").write_text("print(2)\n", encoding="utf-8")
@@ -1943,6 +1976,23 @@ class PhaseRecordTest(TaskFolderTest):
 
         self.assertEqual(result, ("Unknown commit or tree: nope", "", ""))
         self.assertFalse((self.folder / taskview.PHASES_FILE).exists())
+
+    def test_dir_and_task_work_before_and_after_the_command(self):
+        write_task(self.tasks, "other", plan=PLAN.replace("   - [ ] 3.2 open step", "   - [x] 3.2 open step"))
+        cases = [
+            ("before", ("--dir", str(self.root), "--task", "other", "phase", "start", "3")),
+            ("after", ("phase", "start", "3", "--dir", str(self.root), "--task", "other")),
+            ("split", ("--dir", str(self.root), "phase", "start", "3", "--task", "other")),
+        ]
+        for name, arguments in cases:
+            with self.subTest(name):
+                ledger = self.tasks / "other" / taskview.PHASES_FILE
+                ledger.unlink(missing_ok=True)
+
+                code, _, err = run_main(*arguments)
+
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(len(ledger.read_text().splitlines()), 1)
 
     def test_unknown_phase_fails_with_plan_phases(self):
         result = self.run_phase("start", "9")
@@ -2099,27 +2149,51 @@ class GateTest(TaskFolderTest):
         """Writes a new source file of 8-byte lines, 2 tokens a line, so its diff reads about this many tokens."""
         self.write_file(name, "AB = 12\n" * (tokens // 2))
 
-    def test_small_change_mid_phase_is_not_due(self):
-        base = self.start_phase()
+    def test_open_step_keeps_the_gate_not_due_whatever_the_change_size(self):
+        cases = [("small change", 400), ("change over one review session", 90_000)]
+        self.start_phase()
+        for name, tokens in cases:
+            with self.subTest(name):
+                self.write_code_tokens("src/large.py", tokens)
+
+                self.assertEqual(self.run_view("gate"),
+                                 (0, "gate: not due (open steps: 3.2; the review runs after the last step)\n", ""))
+
+    def test_step_added_after_the_gate_moves_the_next_gate_behind_it(self):
+        self.start_phase()
         self.write_file("src/app.py", "print(2)\n")
+        self.close_open_steps()
+        self.run_view("gate", "record", "clean", "src")
+        gate_tree = taskview.write_working_tree(self.root)
+        plan = self.folder / "PLAN.md"
+        plan.write_text(plan.read_text().replace("   - [x] 3.2 open step", "   - [ ] 3.3 added step\n   - [x] 3.2 open step"))
+        self.write_file("src/app.py", "print(3)\n")
 
-        self.assertEqual(self.run_view("gate"), (0, f"gate: not due (1 review session since {base[:7]})\n", ""))
+        while_open = self.run_view("gate")[1]
+        plan.write_text(plan.read_text().replace("- [ ] 3.3", "- [x] 3.3"))
+        after_last_step = self.run_view("gate")[1]
 
-    def test_change_over_one_review_session_is_due(self):
+        self.assertEqual(while_open, "gate: not due (open steps: 3.3; the review runs after the last step)\n")
+        self.assertEqual(after_last_step, f"gate: due at phase end (1 review session since {gate_tree[:7]})\n")
+
+    def test_change_over_one_review_session_names_the_sessions_at_phase_end(self):
         base = self.start_phase()
         self.write_code_tokens("src/large.py", 90_000)
+        self.close_open_steps()
 
         self.assertEqual(self.run_view("gate"),
-                         (0, f"gate: due (2 review sessions since {base[:7]}: code ~101.3k tokens)\n", ""))
+                         (0, f"gate: due at phase end (2 review sessions since {base[:7]}: code ~101.3k tokens)\n", ""))
 
     def test_one_estimate_packs_code_and_documents_into_the_same_sessions(self):
         cases = [
-            ("small document", {"README.md": 400}, "not due (1 review session since {base}: other work ~0.4k tokens)"),
+            ("small document", {"README.md": 400},
+             "due at phase end (1 review session since {base}: other work ~0.4k tokens)"),
             ("code and document", {"src/app.py": 70_000, "README.md": 400},
-             "not due (1 review session since {base}: code ~78.8k, other work ~0.4k tokens)"),
+             "due at phase end (1 review session since {base}: code ~78.8k, other work ~0.4k tokens)"),
             ("nothing changed", {}, "not due (no code or other work since {base})"),
         ]
         base = self.start_phase()
+        self.close_open_steps()
         for name, files, verdict in cases:
             with self.subTest(name):
                 git(self.root, "reset", "-q", "--hard")
@@ -2129,24 +2203,27 @@ class GateTest(TaskFolderTest):
 
                 self.assertEqual(self.run_view("gate"), (0, f"gate: {verdict.format(base=base[:7])}\n", ""))
 
-    def test_line_changed_in_a_document_over_one_session_is_due(self):
+    def test_line_changed_in_a_large_document_counts_the_whole_document(self):
         self.write_code_tokens("docs/large.md", 90_000)
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "large document")
         base = self.start_phase()
         self.write_file("docs/large.md", "CD = 34\n" + "AB = 12\n" * 44_999)
+        self.close_open_steps()
 
         self.assertEqual(self.run_view("gate"),
-                         (0, f"gate: due (2 review sessions since {base[:7]}: other work ~90.0k tokens)\n", ""))
+                         (0, f"gate: due at phase end (2 review sessions since {base[:7]}: other work ~90.0k tokens)\n",
+                          ""))
 
-    def test_failed_estimate_makes_the_size_unknown_and_names_the_skill(self):
+    def test_failed_estimate_keeps_the_gate_due_and_names_the_skill(self):
         script = self.claude_dir / "skills" / "hey-review-my-work" / "review.py"
         script.write_text("import sys\nsys.exit('error: unknown command estimate')\n")
         self.start_phase()
         self.write_code_tokens("src/app.py", 200_000)
+        self.close_open_steps()
 
-        self.assertEqual(self.run_view("gate"), (0, "gate: unknown (hey-review-my-work estimate failed: error: unknown "
-                                                    "command estimate)\n", ""))
+        self.assertEqual(self.run_view("gate"), (0, "gate: due at phase end (hey-review-my-work estimate failed: "
+                                                    "error: unknown command estimate)\n", ""))
 
     def test_closed_steps_make_gate_due_at_phase_end(self):
         base = self.start_phase()
@@ -2172,11 +2249,13 @@ class GateTest(TaskFolderTest):
 
         code, out, _ = self.run_view("gate", "record", "2 findings fixed", "src")
         self.write_file("src/app.py", "print(2)\n")
+        self.close_open_steps()
 
         self.assertEqual((code, out), (0, "recorded review gate 3: 2 findings fixed; 2 files under src\n"
                                           f"gate tree {gate_tree[:7]}, kept as refs/hey-lets-work/sample/gate-3-1\n"))
         self.assertEqual(git(self.root, "rev-parse", "refs/hey-lets-work/sample/gate-3-1"), gate_tree)
-        self.assertEqual(self.run_view("gate")[1], f"gate: not due (1 review session since {gate_tree[:7]})\n")
+        self.assertEqual(self.run_view("gate")[1],
+                         f"gate: due at phase end (1 review session since {gate_tree[:7]})\n")
 
     def test_second_record_gets_the_next_ref_number(self):
         self.start_phase()
@@ -2187,19 +2266,18 @@ class GateTest(TaskFolderTest):
 
         self.assertIn("kept as refs/hey-lets-work/sample/gate-3-2\n", out)
 
-    def test_missing_review_script_is_unknown_mid_phase_and_due_at_phase_end(self):
+    def test_missing_review_script_keeps_the_gate_due_at_phase_end(self):
         self.start_phase()
         shutil.rmtree(self.claude_dir)
-        mid_phase = self.run_view("gate")
         self.close_open_steps()
 
-        at_phase_end = self.run_view("gate")
+        self.assertEqual(self.run_view("gate"),
+                         (0, "gate: due at phase end (hey-review-my-work is not installed)\n", ""))
 
-        self.assertEqual(mid_phase, (0, "gate: unknown (hey-review-my-work is not installed)\n", ""))
-        self.assertEqual(at_phase_end, (0, "gate: due at phase end (hey-review-my-work is not installed)\n", ""))
+    def test_phase_end_without_start_record_is_due_and_asks_for_the_start(self):
+        self.close_open_steps()
 
-    def test_phase_without_start_is_unknown(self):
-        self.assertEqual(self.run_view("gate"), (0, "gate: unknown (no start or gate recorded for phase 3; "
+        self.assertEqual(self.run_view("gate"), (0, "gate: due at phase end (no start or gate recorded for phase 3; "
                                                     "run taskview.py phase start 3)\n", ""))
 
     def test_non_build_phase_has_no_gate(self):
@@ -2212,15 +2290,6 @@ class GateTest(TaskFolderTest):
 
         self.assertEqual(self.run_view("gate"), (0, "gate: none (Approach says review: none (spike))\n", ""))
 
-    def test_resume_warns_when_gate_is_due(self):
-        base = self.start_phase()
-        self.write_code_tokens("src/large.py", 90_000)
-
-        _, out, _ = run_main("resume", "--dir", str(self.root))
-
-        self.assertIn(f"\n! Gate: phase 3 due (2 review sessions since {base[:7]}: code ~101.3k tokens); run the "
-                      "review gate at this step end.\n", out)
-
     def test_resume_warns_at_phase_end_whatever_the_change_size(self):
         base = self.start_phase()
         self.write_file("src/app.py", "print(2)\n")
@@ -2231,9 +2300,9 @@ class GateTest(TaskFolderTest):
         self.assertIn(f"\n! Gate: phase 3 due at phase end (1 review session since {base[:7]}); run the review gate at"
                       " this step end.\n", out)
 
-    def test_resume_stays_quiet_when_gate_is_not_due(self):
+    def test_resume_stays_quiet_about_a_large_change_while_a_step_is_open(self):
         self.start_phase()
-        self.write_file("src/app.py", "print(2)\n")
+        self.write_code_tokens("src/large.py", 90_000)
 
         _, out, _ = run_main("resume", "--dir", str(self.root))
 
