@@ -15,7 +15,7 @@ hey-lets-work phases: what each kind of phase does, and how steps run.
   elsewhere. Reruns a passed check only when a file in its scope changed.
 
 ## Steps
-- A phase gets its steps when it starts, and you approve them first.
+- A phase's steps are shown in full when it starts, and you approve them.
 - A step is planned for one session, and may begin in one and end in
   the next. Still open after its second session, it stops and offers:
   accept it as it is, cut the rest, or plan the rest as new steps.

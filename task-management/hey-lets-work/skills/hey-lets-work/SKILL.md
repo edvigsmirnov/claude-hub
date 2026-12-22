@@ -93,6 +93,15 @@ Every phase in `PLAN.md` names its kind. Read `actions/plan.md` before a phase o
 
 **Cause over symptom:** a second fix for the same symptom in the same area stops the work. The next step becomes a research step on that area's design, compared with established practice, ending in a rework plan. One rework research per area and phase: a fault still open after it and two tweak rounds goes to the user with its evidence (shots, numbers), not into another research step.
 
+## Approval
+
+The user approves what they can read where they are, so a stop for approval (steps, a new task's plan, research, a design) shows the whole thing being approved. The task files hold the saved copy; naming one is no substitute, and no reply asks the user to approve a file they would have to open.
+
+- **In the chat**, the default in the terminal and the desktop app: the reply holds every part the approval covers. Steps: each with its work, check and time. Research: the chosen approach and the options that lost, each with its reason. A design: each part with what it does, the real example and the expensive decisions. Evidence behind them (measurements, code excerpts, source lists) may stay in the notes file. A length limit for replies does not cut these parts.
+- **In the side panel**, only when Claude Code added a note to the user's current message that names a plan file for the sidebar, or when a plan already shown there changes: write the same whole content to that file with the Write or Edit tool, never through Bash, since the note asks for that tool. Save the task files as usual. The reply says in one sentence that the plan is in the side panel. When the write fails or did not happen, the plan goes into the chat; never say the panel is open without that write.
+
+A plan changed after the user's comments is shown again the same way, with the changes named. So is a plan whose approval is still pending from an earlier session, before anything asks for that approval: the chat that showed it is gone.
+
 ## Plan header
 
 - `Approach:` the phase shape, § Approach of `actions/plan.md`.

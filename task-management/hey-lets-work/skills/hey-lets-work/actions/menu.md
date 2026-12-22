@@ -6,7 +6,7 @@
 |---|---|
 | `none` | Start a task, List tasks, Help |
 | `halted` | Continue, Save, Review the work, Finish |
-| `awaiting-approval` | Approve and continue; changes come through the free-text answer |
+| `awaiting-approval` | Approve and continue; changes come through the free-text answer. Before the question, show what waits for approval when this session has not shown it (§ Approval of `SKILL.md`) |
 | `all-done` | Review (while the review phase is open), Finish, Continue |
 | `mid-step` | Save, Continue |
 

@@ -14,8 +14,9 @@ with goal, scope, decisions and phases, a status file that says where the task s
 plan's approach sets the phases: research, design, build and review by default, research and design before
 every build phase, before every build step, or your own list. Each research phase names its depth: code only,
 established practice from official docs and known implementations, or papers and primary sources. Each phase
-sets when Claude runs on and when it stops for your approval. Every build phase and step names the existing
-code or work it follows or the research behind it. A design is approved from a real example of the result and
+sets when Claude runs on and when it stops for your approval. What you approve is shown in full in the
+chat or the side panel, not only in a task file. Every build phase and step names the existing code or work it
+follows or the research behind it. A design is approved from a real example of the result and
 the decisions that are expensive to reverse, each with what it rests on. The plan keeps the first estimate of
 Claude's working time, and adding a phase asks you first, with that estimate, the time spent and the new
 total. A request with several independent results is offered as one task per result. Each build phase ends
