@@ -47,11 +47,12 @@ class ContextGuardTest(unittest.TestCase):
                     "until the answer, do not stop it, save or clear the context, and when it is to finish, save "
                     "after its result.")
 
-    def test_default_threshold_first_note_asks_to_finish_step(self):
+    def test_default_threshold_first_note_asks_to_finish_the_change_in_hand(self):
         self.assertIsNone(self.get_note(340_000))
         self.assertEqual(self.get_note(360_000),
-                         "Context guard: context is about 360k tokens. Finish the current step, then save the work "
-                         "state and stop. " + self.RUN_QUESTION)
+                         "Context guard: context is about 360k tokens. Finish the change you are making in all files "
+                         "it belongs to and run its check; start nothing after it. Then save the work state and stop. "
+                         + self.RUN_QUESTION)
 
     def test_later_note_asks_to_save_now(self):
         self.assertIsNotNone(self.get_note(360_000, "same"))

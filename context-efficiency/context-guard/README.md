@@ -11,12 +11,13 @@ requires: python3
 
 After each tool call, a PostToolUse hook reads the context size of the last reply from the session transcript.
 From `CONTEXT_GUARD_FIRST_WARNING` tokens on, it adds a note to Claude's context. The first note asks Claude to
-finish the current step:
+finish the change in hand:
 
-> Context guard: context is about 360k tokens. Finish the current step, then save the work state and stop. If a
-> check, script, server or other run you started is still going, first ask the user through AskUserQuestion, once
-> per run, whether it finishes in this session or stops now; until the answer, do not stop it, save or clear the
-> context, and when it is to finish, save after its result.
+> Context guard: context is about 360k tokens. Finish the change you are making in all files it belongs to and run
+> its check; start nothing after it. Then save the work state and stop. If a check, script, server or other run you
+> started is still going, first ask the user through AskUserQuestion, once per run, whether it finishes in this
+> session or stops now; until the answer, do not stop it, save or clear the context, and when it is to finish, save
+> after its result.
 
 A note comes again once per band of `CONTEXT_GUARD_WARNING_STEP` tokens, with the defaults at 400k, 450k and so on.
 These later notes ask Claude to save now: "Save the work state now: finish only the current edit, then save and

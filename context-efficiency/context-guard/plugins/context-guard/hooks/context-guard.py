@@ -59,7 +59,8 @@ def main():
     with open(state_path, "w") as state:
         state.write(str(band))
     if band == 0:
-        request = "Finish the current step, then save the work state and stop."
+        request = ("Finish the change you are making in all files it belongs to and run its check; start nothing "
+                   "after it. Then save the work state and stop.")
     else:
         request = "Save the work state now: finish only the current edit, then save and stop."
     note = (f"Context guard: context is about {tokens // 1000}k tokens. {request} If a check, script, server "
