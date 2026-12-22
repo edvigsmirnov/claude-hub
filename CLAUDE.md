@@ -73,7 +73,8 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
 - Scratch installs that test an item (`HOME` or `CLAUDE_CONFIG_DIR` pointed at a probe folder) live under
   `~/.cache/claude-hub/`: Claude Code loads no rules or `CLAUDE.md` from a folder inside a session scratchpad
   (`claude/s/<digits>/scratchpad`). A probe project's plugins load only after its trust dialog, whose default
-  answer is "No, exit".
+  answer is "No, exit". `claude -p` refuses writes to `.claude/tasks/` even with allow rules for it, so a headless
+  trial of a skill cannot save task files; judge it by its reply and its tool calls.
 - A plugin's `bin/` folder goes after the system folders on the Bash tool `PATH` (Claude Code 2.1.339), so it
   cannot replace a system tool such as `pkill`.
 - Hook facts probed on Claude Code 2.1.347:
