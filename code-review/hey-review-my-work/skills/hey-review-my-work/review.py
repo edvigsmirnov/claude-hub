@@ -28,6 +28,9 @@ Commands (run inside the reviewed repository or folder):
                       while an area other than tests lacks a file of group N whose lens it judges in
                       groups[N-1].judged.<area>, and records the group's context growth and sizes at its first
                       mark)
+  now STEP [reading | second-reading | proving | fixing]
+                     (the step the session works on, and for a group what it does there; mark STEP clears it)
+  progress           (for the plugin: the steps of this session's review and their states as JSON; writes nothing)
   auto [on [--max N] | off]   (automatic sessions for this review; off by default, at most N in a row, 20)
   handoff            (inside a Claude Code session: the plugin clears the context and continues the review when the
                       turn ends; refused while auto is off, after the report, without a step marked since the last
@@ -236,6 +239,8 @@ SKILL_NAME = "hey-review-my-work"
 # applies. A review without code-lens files marks baseline without running one.
 STEPS_BEFORE_GROUPS = ("triage", "baseline")
 STEPS_AFTER_GROUPS = ("seams", "tests", "fixes", "report")
+# What a session does in a reading group, in the usual order; only a high-risk group gets a second reading.
+ACTIVITIES = ("reading", "second-reading", "proving", "fixing")
 EARLIER_SKILL_NOTE = ("recorded by the earlier hey-review-my-work, which this version cannot continue; run finish, "
                       "then init to start the review again")
 ARCHIVE_FOLDER = "_done"
@@ -3762,6 +3767,13 @@ def list_done_group_sessions(state, done):
     return sessions, session_ids
 
 
+def get_session_number(session_ids):
+    """Returns this session's number in the numbering of list_done_group_sessions: a session that has marked no group
+    comes after those that have."""
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    return session_ids.index(session_id) + 1 if session_id in session_ids else len(session_ids) + 1
+
+
 def read_planning_context(state):
     """Returns the context size the next group starts from: the session's context now, else its latest recorded
     point, else the median context at a review session's start."""
@@ -3782,8 +3794,7 @@ def plan_sessions(state, review, groups, budget):
     file_tokens = {entry["path"]: entry.get("tokens") for entry in state["files"]}
     done = [number for number in range(1, len(groups) + 1) if f"group-{number}" in state["steps"]]
     done_sessions, session_ids = list_done_group_sessions(state, done)
-    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    session = session_ids.index(session_id) + 1 if session_id in session_ids else len(session_ids) + 1
+    session = get_session_number(session_ids)
     context = read_planning_context(state)
     position = get_next_group_position(state)
     planned = []
@@ -3919,6 +3930,100 @@ def print_session_plan(state, review):
         print_next_group_fit(code_tokens, work_tokens, get_next_group_position(state), budget)
 
 
+def run_now(arguments):
+    """Records the step this session works on and what it does there."""
+    work = find_work(arguments)
+    state = load_state(work)
+    step = arguments.step
+    if step in state["steps"]:
+        raise ReviewError(f"{step} is already marked as finished")
+    group_step = GROUP_STEP.match(step)
+    if arguments.activity and not group_step:
+        raise ReviewError(f"only a group has an activity; run now {step}")
+    require_earlier_steps(work, state, step)
+    if group_step:
+        read_group(load_triage(work, f"now {step}"), int(group_step.group(1)))
+    now = {"step": step, "activity": arguments.activity}
+    earlier = state.get("now") or {}
+    if now != {name: earlier.get(name) for name in now}:
+        state["now"] = {**now, "time": datetime.datetime.now().isoformat(timespec="seconds")}
+        save_state(work, state)
+    print(format_now(state))
+
+
+def format_now(state):
+    now = state.get("now")
+    if not now:
+        return "now: not recorded"
+    activity = f" {now['activity']}" if now["activity"] else ""
+    return f"now: {now['step']}{activity}, since {now['time']}"
+
+
+def run_progress(arguments):
+    """Prints where the review of this Claude Code session stands as JSON, for the plugin: null without an open
+    review whose triage is marked. Writes nothing, unlike status, so it can run at any time."""
+    session = get_session_process()
+    if arguments.work:
+        work = find_work(arguments, allows_earlier_skill=True)
+    else:
+        work = read_held_pointer(session) if session else None
+    print(json.dumps(describe_progress(work) if work else None))
+
+
+def describe_progress(work):
+    """Returns the review's steps in order with their states (done, begun, now, ahead), or None before the triage is
+    marked. "begun" is an open group ahead of the one the session works on. "sessionsAhead" of an open group is the
+    forecast distance to its session: 0 for this one."""
+    state, review = load_state(work), load_review(work)
+    groups = review.get("groups") if isinstance(review, dict) else None
+    if is_recorded_by_earlier_skill(state) or "triage" not in state["steps"] or not isinstance(groups, list) or not groups:
+        return None
+    planned = plan_sessions(state, review, groups, read_context_budget())
+    done_groups = [number for number, *_rest in planned if f"group-{number}" in state["steps"]]
+    session = get_session_number(list_done_group_sessions(state, done_groups)[1])
+    records = state.get("groups") or {}
+    steps = [{"id": name} for name in STEPS_BEFORE_GROUPS]
+    for number, name, _tokens, group_session in planned:
+        step = {"id": f"group-{number}", "number": number, "name": name}
+        if number in done_groups:
+            step["candidates"] = (records.get(step["id"]) or {}).get("candidates")
+        else:
+            step["sessionsAhead"] = group_session - session
+        steps.append(step)
+    steps += [{"id": name} for name in STEPS_AFTER_GROUPS if name != "tests" or has_test_pass(review)]
+    set_step_states(steps, state)
+    session_ids = {point["session"] for point in state.get("contexts", []) if point["session"]}
+    return {
+        "work": str(work),
+        "root": Path(state["root"]).name,
+        "hasSeveralSessions": len(session_ids) > 1 or max(entry[3] for entry in planned) > 1,
+        "groupsDone": len(done_groups),
+        "groups": len(planned),
+        "findings": sum(len(section.get("findings") or []) for section in (review.get("sections") or {}).values()),
+        "steps": steps,
+    }
+
+
+def set_step_states(steps, state):
+    """Gives each step its state; the current one, the recorded one or else the first open one, also gets what the
+    session does there and since when."""
+    now = state.get("now") or {}
+    open_ids = [step["id"] for step in steps if step["id"] not in state["steps"]]
+    current = now["step"] if now.get("step") in open_ids else next(iter(open_ids), None)
+    is_before_current = True
+    for step in steps:
+        if step["id"] == current:
+            is_before_current = False
+            step["state"] = "now"
+            if now.get("step") == current:
+                step["activity"] = now["activity"]
+                step["since"] = datetime.datetime.fromisoformat(now["time"]).timestamp()
+        elif step["id"] in state["steps"]:
+            step["state"] = "done"
+        else:
+            step["state"] = "begun" if is_before_current else "ahead"
+
+
 def count_open_findings(review):
     if not isinstance(review, dict):
         return 0
@@ -3964,6 +4069,8 @@ def run_status(arguments):
         same = get_tree_key(state) == state["tree_key"]
         print(f"code since init: {'unchanged' if same else 'changed'}")
     print(f"steps done: {', '.join(state['steps']) or 'none'}")
+    if state.get("now"):
+        print(format_now(state))
     print(format_auto(read_auto(state)))
     earlier = state.get("earlier")
     if earlier:
@@ -4420,6 +4527,8 @@ def run_mark(arguments):
             record_context_point(state, step, context)
     if step not in state["steps"]:
         state["steps"].append(step)
+    if (state.get("now") or {}).get("step") == step:
+        del state["now"]
     save_state(work, state)
     print(f"steps done: {', '.join(state['steps'])}")
     if context is not None:
@@ -8362,6 +8471,14 @@ def build_parser():
     mark.add_argument("--candidates", type=count_argument, help="group-N: candidates noted in the group")
     mark.add_argument("--proofs", type=count_argument, help="group-N: proofs run for them")
     mark.set_defaults(handler=run_mark, changes_state=True)
+
+    now = commands.add_parser("now", help="record the step the session works on, for the plan panel")
+    now.add_argument("step", help="group-N, seams, tests, fixes or report")
+    now.add_argument("activity", nargs="?", choices=ACTIVITIES, help="group-N: what the session does there")
+    now.set_defaults(handler=run_now, changes_state=True)
+    commands.add_parser(
+        "progress", help="print where this session's review stands as JSON, for the plugin; changes nothing"
+    ).set_defaults(handler=run_progress)
 
     auto = commands.add_parser("auto", help="show or switch automatic sessions for this review")
     auto.add_argument("action", nargs="?", choices=["on", "off", "show"], default="show")

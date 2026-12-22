@@ -3,6 +3,7 @@ hey-review-my-work sessions: long reviews and parallel sessions.
 ## Commands
 ```
 /hey-review-my-work-fresh-session  Clear the context, continue the review.
+/hey-review-my-work-plan           Show the plan of the open review.
 /hey-review-my-work auto on|off    Start each next session by itself.
 /hey-review-my-work take           Take over a review another session holds.
 ```
@@ -18,6 +19,8 @@ hey-review-my-work sessions: long reviews and parallel sessions.
   needed (a question, a warning, a manual check), after a session
   without progress, and after 20 sessions in a row.
 - auto off: the default; you start each next session yourself.
+- plan panel: the parts done, in work and ahead, beside the chat. Opens
+  by itself from two sessions on; under 144 columns it is one line.
 - held: a review another Claude Code session in this folder works on.
   Each session sees only its own review, and a new one leaves it open.
 - take: moves a held review to this session, for example from a chat

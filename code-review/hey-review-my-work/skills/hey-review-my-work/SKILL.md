@@ -255,7 +255,10 @@ Once per review, before the first group:
 - When the code lens has files, run `flows/code.md` § Before the first group.
 These results go into `review.json` and `candidates.md`, so later sessions keep them.
 
-Work through the groups in the order `status` gives. For each reading group:
+Work through the groups in the order `status` gives. In each group run `now group-<n> <activity>` when an activity
+starts, `reading`, `second-reading`, `proving` or `fixing`, also when you return to a group, and `now seams`, `now
+tests`, `now fixes` or `now report` when that step starts: the plan panel shows the user what is going on, which
+otherwise stands still for a whole group. For each reading group:
 
 1. Read the group once: code by `flows/code.md` § Reading, other work by `flows/work.md` § Reading. Keep what later
    steps need in `<work>/candidates.md`, so a whole file is not read twice. Files from an earlier group or session
@@ -279,10 +282,11 @@ Work through the groups in the order `status` gives. For each reading group:
    - `status` shows `automatic sessions: on`, nothing from this session waits for the user or someone else (a
      question, an important note or warning, a plan or scope change, a bug found on the way, a manual check) and no
      check or background run of yours is still going: run `handoff` as the session's last command and post one
-     line, `Review session <k> of <n> done; the next one starts automatically.`, and nothing else. When `handoff`
-     refuses, post its reason and the line below instead.
-   - Otherwise: post what waits for the user, then one line, `Review session <k> of <n> done; run
-     /hey-review-my-work-fresh-session (or /clear, then /hey-review-my-work continue).`, and nothing else.
+     line, `Review session <k> of <n> done, <d> of <g> parts finished; the next one starts automatically.`, and
+     nothing else. When `handoff` refuses, post its reason and the line below instead.
+   - Otherwise: post what waits for the user, then one line, `Review session <k> of <n> done, <d> of <g> parts
+     finished; run /hey-review-my-work-fresh-session (or /clear, then /hey-review-my-work continue).`, and nothing
+     else.
 
 **Second pass**: for a group with `"risk": "high"`, run `flows/code.md` § Second pass; `mark group-<n>` refuses a
 high-risk group without its `secondPass` record.
@@ -354,7 +358,8 @@ it rejects data that breaks the contract with a list of problems: fix the data, 
 `chat numbers:`, the number of each section with findings and of each finding as the page shows them. Publish the
 page, post the chat summary with those numbers (`report.md` § Chat summary), then ask each entry of `questions`
 through the question dialog: options with their consequences, the recommended one first; no question list in chat.
-Run `mark report`. Apply no fix unless the user asks.
+Run `mark report`. Apply no fix unless the user asks, or the hey-lets-work task that runs this review has `Review
+fixes: auto` in its plan header; automatic sessions alone are no permission.
 
 ## 7. Fix mode
 

@@ -812,6 +812,105 @@ class ReviewScriptTest(ScriptTestCase):
         record = json.loads((work / "state.json").read_text())["groups"]["group-1"]
         self.assertEqual(record["context_after"], None)
 
+    def read_progress(self, *args, env=None):
+        return json.loads(self.review(*args, "progress", env=env))
+
+    def read_step_states(self, work):
+        return {step["id"]: step["state"] for step in self.read_progress("--work", str(work))["steps"]}
+
+    def test_progress_lists_every_step_with_its_state(self):
+        work = self.write_two_group_review(40_000)
+
+        progress = self.read_progress("--work", str(work))
+
+        self.assertEqual(
+            {step["id"]: step["state"] for step in progress["steps"]},
+            {"triage": "done", "baseline": "done", "group-1": "now", "group-2": "ahead", "seams": "ahead",
+             "fixes": "ahead", "report": "ahead"},
+        )
+        self.assertEqual((progress["root"], progress["groupsDone"], progress["groups"], progress["findings"]),
+                         ("user repo", 0, 2, 0))
+
+    def test_progress_names_the_recorded_activity_and_the_group_begun_before_it(self):
+        work = self.write_two_group_review(40_000)
+
+        self.review("now", "group-2", "proving")
+
+        steps = {step["id"]: step for step in self.read_progress("--work", str(work))["steps"]}
+        recorded = json.loads((work / "state.json").read_text())["now"]["time"]
+        self.assertEqual(steps["group-1"]["state"], "begun")
+        self.assertEqual((steps["group-2"]["state"], steps["group-2"]["activity"]), ("now", "proving"))
+        self.assertEqual(steps["group-2"]["since"], datetime.datetime.fromisoformat(recorded).timestamp())
+
+    def test_same_activity_recorded_again_keeps_its_start(self):
+        work = self.write_two_group_review(40_000)
+        self.review("now", "group-1", "reading")
+        state = json.loads((work / "state.json").read_text())
+        state["now"]["time"] = "2026-01-02T03:04:05"
+        (work / "state.json").write_text(json.dumps(state))
+
+        self.assertEqual(self.review("now", "group-1", "reading"), "now: group-1 reading, since 2026-01-02T03:04:05\n")
+        self.assertNotIn("2026-01-02T03:04:05", self.review("now", "group-1", "proving"))
+
+    def test_mark_ends_the_recorded_activity_of_its_group_only(self):
+        work = self.write_two_group_review(40_000)
+        self.review("now", "group-2", "reading")
+
+        self.review("mark", "group-1", *GROUP_COUNTS)
+        self.assertEqual(self.read_step_states(work)["group-2"], "now")
+        self.assertIn("now: group-2 reading, since", self.review("status"))
+
+        self.review("mark", "group-2", *GROUP_COUNTS)
+        self.assertEqual(self.read_step_states(work)["seams"], "now")
+        self.assertNotIn("now:", self.review("status"))
+
+    def test_now_refuses_a_step_that_cannot_be_worked_on(self):
+        cases = (
+            (["baseline"], "baseline is already marked as finished"),
+            (["group-3", "reading"], "review.json has no group 3; groups recorded: 2"),
+            (["seams"], "comes after group-1, group-2"),
+            (["seams", "reading"], "only a group has an activity"),
+            (["group-1", "sleeping"], "invalid choice: 'sleeping'"),
+        )
+        self.write_two_group_review(40_000)
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                self.assertIn(message, self.read_review_error("now", *arguments))
+
+    def test_progress_says_whether_the_review_takes_several_sessions(self):
+        # Two groups grow the context by ~156.8k each, from ~53.0k at a session start.
+        for budget, expected in (("900000", False), ("300000", True)):
+            with self.subTest(budget=budget):
+                self.env["CONTEXT_GUARD_FIRST_WARNING"] = budget
+                work = self.write_two_group_review(40_000)
+                self.assertIs(self.read_progress("--work", str(work))["hasSeveralSessions"], expected)
+
+    def test_review_that_ran_over_two_sessions_counts_as_several_whatever_the_forecast(self):
+        self.env["CONTEXT_GUARD_FIRST_WARNING"] = "900000"
+        work = self.write_two_group_review(40_000)
+        for session_id in ("session-a", "session-b"):
+            self.review("status", env={**self.env, "CLAUDE_CODE_SESSION_ID": session_id})
+
+        self.assertIs(self.read_progress("--work", str(work))["hasSeveralSessions"], True)
+
+    def test_progress_shows_only_the_review_its_session_holds_and_changes_nothing(self):
+        first_env, _process = self.start_session("session-a")
+        second_env, _process = self.start_session("session-b")
+        work = self.write_two_group_review(40_000)
+        self.review("status", env=first_env)
+        self.review("--work", str(work), "take", env=first_env)
+        before = (work / "state.json").read_bytes()
+
+        self.assertEqual(self.read_progress(env=first_env)["work"], str(work))
+        self.assertIsNone(self.read_progress(env=second_env))
+        self.assertEqual((work / "state.json").read_bytes(), before)
+
+    def test_progress_is_null_before_the_triage_is_marked(self):
+        work = self.write_two_group_review(40_000)
+        write_steps(work, [])
+
+        self.assertIsNone(self.read_progress("--work", str(work)))
+
     def test_status_gives_oversized_first_group_session_one(self):
         # With a 150k budget, a 90k-token group (growth ~182.8k) passes the budget even from a session's start.
         self.env["CONTEXT_GUARD_FIRST_WARNING"] = "150000"
