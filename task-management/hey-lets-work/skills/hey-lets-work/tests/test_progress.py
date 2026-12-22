@@ -47,13 +47,28 @@ class RunProgressTest(unittest.TestCase):
             ("item 3 of 40", (3, 40)),
             ("[3/40] compiling", (3, 40)),
             ("40 of 40", (40, 40)),
-            ("9 of 3 lives", (0, None)),
-            ("src/3/40/file.py", (0, None)),
-            ("no numbers", (0, None)),
+            ("9 of 3 lives", (None, None)),
+            ("src/3/40/file.py", (None, None)),
+            ("no numbers", (None, None)),
         ):
             with self.subTest(line=line):
                 fields = read_lines(progress.RunProgress("t"), [line])
-                self.assertEqual((fields["done"], fields["total"]), expected)
+                self.assertEqual((fields.get("done"), fields["total"]), expected)
+
+    def test_planned_count_without_countable_output_has_no_finished_count(self):
+        fields = read_lines(progress.RunProgress("t", unit="files", total=12), ["loading", "Inspecting A.cs"])
+        self.assertEqual((fields.get("done"), fields["total"]), (None, 12))
+
+    def test_done_pattern_counts_from_zero(self):
+        fields = read_lines(progress.RunProgress("t", total=3, done=re.compile("^ok")), ["loading"])
+        self.assertEqual((fields["done"], fields["total"]), (0, 3))
+
+    def test_time_of_the_count_moves_only_when_the_count_does(self):
+        for options, lines in (({"done": re.compile("^ok")}, ["ok", "text", "ok"]), ({}, ["1/9", "1/9", "2/9"])):
+            with self.subTest(lines=lines), unittest.mock.patch.object(progress.time, "time", side_effect=[100, 110, 120]):
+                run = progress.RunProgress("t", **options)
+                times = [read_lines(run, [line])["doneAt"] for line in lines]
+                self.assertEqual(times, [110, 110, 120])
 
     def test_done_lines_are_counted_and_failed_ones_named(self):
         run = progress.RunProgress(

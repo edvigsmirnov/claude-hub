@@ -12,7 +12,9 @@ claudePid              the Claude Code process whose chat shows the run: CLAUDE_
 runPid                 the process that keeps the file; when it is gone, the run stopped without an end. Without runPid,
                        such a run stays on screen as quiet
 startedAt, updatedAt   seconds since 1970; updatedAt is the last sign of progress
-done, total, failed    finished count, planned count or null, names of what failed
+done, total, failed    finished count, planned count or null, names of what failed. total without done: a run of that many
+                       things whose finished ones cannot be counted
+doneAt                 the second `done` last rose; without it, updatedAt stands for it
 items                  every part in order as {name, result, note, seconds}; a part without result ("ok", "failed",
                        "skipped") is still ahead. Without `done` the parts are what is counted
 now, itemStartedAt     current part and the second it started
@@ -58,8 +60,12 @@ class RunProgress:
         }
         if items:
             self.fields["items"] = [{"name": name} for name in items]
-        if done or not items:
-            self.fields.update(done=0, total=total, failed=[])
+        self.is_counted_by_items = bool(items) and done is None
+        if not self.is_counted_by_items:
+            self.fields.update(total=total, failed=[])
+        # Without a pattern, `done` waits for the first line with a count: a command may never print one.
+        if done:
+            self.fields["done"] = 0
         self.has_item_failed = False
 
     def note_output(self):
@@ -72,16 +78,21 @@ class RunProgress:
             self.start_item(get_match_name(start))
         failure = self.failed_pattern.search(line) if self.failed_pattern else None
         self.has_item_failed = self.has_item_failed or failure is not None
-        if "done" not in self.fields:
+        if self.is_counted_by_items:
             return
         finished = self.done_pattern.search(line) if self.done_pattern else None
         count = None if self.done_pattern else COUNT.search(line)
         if finished:
-            self.fields["done"] += 1
+            self.set_done(self.fields["done"] + 1)
         elif count and int(count[1]) <= int(count[2]):
-            self.fields["done"], self.fields["total"] = int(count[1]), int(count[2])
+            self.set_done(int(count[1]))
+            self.fields["total"] = int(count[2])
         if failure:
             self.fields["failed"].append(get_match_name(finished if finished and finished.re.groups else failure))
+
+    def set_done(self, done):
+        if done != self.fields.get("done"):
+            self.fields.update(done=done, doneAt=time.time())
 
     def start_item(self, name):
         """Make `name` the current item and, in a run with known items, finish the one before it."""
