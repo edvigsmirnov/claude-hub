@@ -59,7 +59,7 @@ const ROW = {
 function fakeMachine(on: any, plan: unknown, options: { isWide?: boolean; dismissed?: string } = {}) {
   const machine = { plan, version: 1, isHeld: true, scriptRuns: 0, isWide: options.isWide ?? true, panes: [] as string[] }
   const clock = mock.clock(on, { now: START_MS })
-  mock.store(on, options.dismissed === undefined ? {} : { dismissedReview: options.dismissed })
+  mock.store(on, options.dismissed === undefined ? {} : { dismissedReviews: [options.dismissed] })
   mock.env(on, { HOME: '/user-home' })
   on('command.register', (_: unknown, e: any) => ({ value: { command: e.name } }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
@@ -239,6 +239,16 @@ test('the command keeps the panel open for a review of one session', async ($, o
   await clock.advance(TICK_MS)
 
   expect(machine.panes).toEqual(['review-plan'])
+})
+
+test('the command says when the review is finished and opens no panel', async ($, on) => {
+  const { machine, clock } = fakeMachine(on, REPORTED)
+  await startSession($, clock)
+
+  const result = await $.command.run({ command: COMMAND, args: '' })
+
+  expect(result.text).toBe('The review is finished.')
+  expect(machine.panes).toEqual([])
 })
 
 test('the command says when there is no review to show', async ($, on) => {

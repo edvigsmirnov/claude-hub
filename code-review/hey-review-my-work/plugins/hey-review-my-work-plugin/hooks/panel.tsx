@@ -5,7 +5,8 @@ const PANE = 'review-plan'
 const PANE_COLUMNS = 50
 const PERIOD_MS = 3000
 const MARK_WIDTH = 2
-const DISMISSED_KEY = 'dismissedReview'
+const DISMISSED_KEY = 'dismissedReviews'
+const MAX_DISMISSED_REVIEWS = 20
 
 const STEP_NAMES: Record<string, string> = {
   triage: 'Setup',
@@ -19,7 +20,6 @@ const ACTIVITY_NAMES: Record<string, string> = {
   reading: 'first reading',
   'second-reading': 'second reading',
   proving: 'proving',
-  fixing: 'fixing',
 }
 const MARKS = { done: '✓', begun: '◦', now: '▶', ahead: '' } as const
 
@@ -51,16 +51,15 @@ let readVersion = ''
 let nowSeconds = 0
 let isReading = false
 let isPlaced = false
-// The work folder of the review whose panel the user closed: it stays closed until the user opens it again.
-let dismissedWork: string | undefined
+// The work folders of the reviews whose panel the user closed: it stays closed until the user opens it again.
+let dismissedWorks: string[] = []
 // The user opened the panel with the command, so it also stays for a review of one session.
 let isAskedFor = false
 
 /** Registers the plan command and starts following this session's review. Call it once, from `session.start`. */
 export async function startPanel($: EngineInterface) {
   await $.command.register({ name: COMMAND_NAME, description: 'Show the plan of the open review.' })
-  const stored = await $.store.get(DISMISSED_KEY).catch(() => undefined)
-  dismissedWork = typeof stored === 'string' ? stored : undefined
+  dismissedWorks = await readDismissedWorks($)
   $.clock.every(PERIOD_MS, () => void refresh($).catch(() => undefined))
 }
 
@@ -71,8 +70,11 @@ export function registerPanel(on: On) {
     if (progress === undefined) {
       return { text: 'This session has no open review with a plan.' }
     }
+    if (isReported(progress)) {
+      return { text: 'The review is finished.' }
+    }
     isAskedFor = true
-    await setDismissed($, undefined)
+    await setDismissed($, progress.work, false)
     await openPane($)
     return { text: 'The review plan is open.' }
   }).catch(() => ({ text: `${COMMAND_NAME} failed.` }))
@@ -82,7 +84,9 @@ export function registerPanel(on: On) {
     if (e.id === PANE && e.origin.kind === 'person') {
       isAskedFor = false
       isPlaced = false
-      await setDismissed($, progress?.work)
+      if (progress !== undefined) {
+        await setDismissed($, progress.work, true)
+      }
     }
     return result
   })
@@ -148,14 +152,25 @@ export function registerPanel(on: On) {
   })
 }
 
-function isWanted(review: Progress): boolean {
-  const isReported = review.steps.some(step => step.id === 'report' && step.state === 'done')
-  return !isReported && (isAskedFor || (review.hasSeveralSessions && dismissedWork !== review.work))
+function isReported(review: Progress): boolean {
+  return review.steps.some(step => step.id === 'report' && step.state === 'done')
 }
 
-async function setDismissed($: EngineInterface, work: string | undefined) {
-  dismissedWork = work
-  await $.store.set(DISMISSED_KEY, work ?? null)
+function isWanted(review: Progress): boolean {
+  const isDismissed = dismissedWorks.includes(review.work)
+  return !isReported(review) && (isAskedFor || (review.hasSeveralSessions && !isDismissed))
+}
+
+async function readDismissedWorks($: EngineInterface): Promise<string[]> {
+  const stored = await $.store.get(DISMISSED_KEY).catch(() => undefined)
+  return Array.isArray(stored) ? stored.map(String) : []
+}
+
+async function setDismissed($: EngineInterface, work: string, isDismissed: boolean) {
+  // Read again, since other sessions keep their closed panels in the same store.
+  const others = (await readDismissedWorks($)).filter(one => one !== work)
+  dismissedWorks = isDismissed ? [...others, work].slice(-MAX_DISMISSED_REVIEWS) : others
+  await $.store.set(DISMISSED_KEY, dismissedWorks)
 }
 
 async function openPane($: EngineInterface) {
