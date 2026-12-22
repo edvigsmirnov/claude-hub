@@ -174,8 +174,12 @@ export function registerProgress(on: On) {
       await $.store.set(SHORT_KEY, isShort)
     }
 
+    // The terminal draws the row right under the chat, so an empty line and a frame set it apart.
+    const frame = isShort ? {} : ({ borderStyle: 'round', borderDimColor: true, paddingX: 1 } as const)
+    const layout = isTerminal ? { marginTop: 1, ...frame } : ({ gap: 'sm' } as const)
+
     return (
-      <Box flexDirection="column" gap={isTerminal ? 0 : 'sm'}>
+      <Box flexDirection="column" {...layout}>
         {runs.map((run, index) => {
           const view = describeRun(run)
           return (

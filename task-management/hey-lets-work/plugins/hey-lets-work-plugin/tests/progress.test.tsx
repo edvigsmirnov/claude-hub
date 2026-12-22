@@ -99,6 +99,10 @@ async function readTexts(ui: any): Promise<string> {
   return (await ui.findAll({ type: 'Text' })).map((text: any) => text.text).join('\n')
 }
 
+async function readBorders(ui: any): Promise<string[]> {
+  return (await ui.findAll({ type: 'Box' })).flatMap((box: any) => box.props?.borderStyle ?? [])
+}
+
 test('a counted run shows bar, count and time left', async ($, on) => {
   const { clock } = fakeMachine(on, { 'run-20.json': TESTS_RUN })
   const texts = await readTexts(await mountRow($, clock))
@@ -244,6 +248,22 @@ test('Less leaves one line per run and More brings the details back', async ($, 
 
   await ui.press({ key: 'length' })
   expect(await readTexts(ui)).toContain('m4, m5, m6 and 1 more')
+})
+
+test('the terminal frames the details and not the short form', async ($, on) => {
+  const { clock } = fakeMachine(on, { 'play.json': PLAY_RUN })
+  const ui = await mountRow($, clock)
+  expect(await readBorders(ui)).toEqual(['round'])
+
+  await ui.press({ key: 'length' })
+  expect(await readBorders(ui)).toEqual([])
+})
+
+test('the desktop app gets no frame', async ($, on) => {
+  const { clock } = fakeMachine(on, { 'play.json': PLAY_RUN })
+  const ui = await mountRow($, clock, 'desktop')
+  expect(await readTexts(ui)).toContain('m4, m5, m6 and 1 more')
+  expect(await readBorders(ui)).toEqual([])
 })
 
 test('the short form is kept for the next session', async ($, on) => {

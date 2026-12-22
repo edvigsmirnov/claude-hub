@@ -37,10 +37,11 @@ and compaction, names the terminal tab after the task once the session takes it 
 marks whether the session runs a turn, and adds the command `/hey-lets-work-fresh-session`.
 
 During a long run the plugin shows its progress above the prompt, in the terminal and in the desktop app: finished and
-planned count, time left, the current item and its step, failures, the last results and what comes next. "Less" leaves
-one line per run; the display goes away when the run ends. Within a task, Claude starts runs over two minutes through
-`progress.py`, which keeps a small file per run in `~/.cache/hey-lets-work/progress/`. Any other script can write such a
-file too; the head of `progress.py` lists its fields.
+planned count, time left, the current item and its step, failures, the last results and what comes next. The terminal
+draws a box around it. "Less" leaves one line per run without the box; the display goes away when the run ends. Within a
+task, Claude starts runs over two minutes through `progress.py`, which keeps a small file per run in
+`~/.cache/hey-lets-work/progress/`. Any other script can write such a file too; the head of `progress.py` lists its
+fields.
 
 ## How to use
 
