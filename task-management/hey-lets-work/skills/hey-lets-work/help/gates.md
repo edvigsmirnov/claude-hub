@@ -8,10 +8,10 @@ hey-lets-work gates: review gates, follows: and research:, phase records.
   a second fix hits the same symptom, or it touches a whole system.
 
 ## Review gates
-- A build phase ends with one review of its changes, after its last
-  step, by /hey-review-my-work, for code and other work alike.
-- A step added before the review moves the review behind it; one added
-  after it gets a review of its own. Nothing changed: no review.
+- A build phase has one review of its changes, by /hey-review-my-work,
+  for code and other work alike. The plan names it, in the closing step
+  or as a step of its own, so the plan panel shows it.
+- Steps added after the review get one of their own.
 - Fixes wait for your answer unless the plan says `Review fixes: auto`.
 - The review phase covers only what changed since the gates, plus where
   phases meet. `review: none (reason)` in Approach turns gates off.

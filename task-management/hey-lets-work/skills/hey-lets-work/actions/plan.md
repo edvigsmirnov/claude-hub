@@ -8,6 +8,16 @@ When a phase starts and `PLAN.md` does not split it into steps, each with its ow
 
 Each step in the plan names Claude's working time for the step and its check's run time. Claude's working time is its own pace, never a human developer's, which runs 3 to 13 times longer; it comes from `<claude dir>/hey-improve/estimates.md` when that file exists (measured times per phase kind) and from the task's `LOG.md` minutes; a step that ends on the user's judgement (visual tuning, feel) names feedback rounds instead.
 
+## Review in the plan
+
+A build phase that gets a review gate (§ Review gates of `actions/review.md`) names it in one of its steps from the planning gate on, since the user follows the plan and its panel: a review that no step names runs while every step is ticked. Choose the place by the phase:
+
+- In the closing step, when that step already checks the whole phase and the review is small; the review comes last in it. The step's name says both, for example "Phase check and review".
+- As a step of its own after the closing step, when the review is likely to need a session of its own.
+- As a step of its own before the closing step, when that step only measures or tries out the result (a coverage run, a play test) and should see the reviewed code.
+
+The step's text holds the words "review gate" as an item of their own, set off by dashes, commas or semicolons, by which `taskview.py` tells it from a step that only mentions a review gate, for example `- 2.5 [ ] Review of the phase — review gate — check: findings fixed or listed`. Such a step needs neither `follows:` nor `research:`. No step names a review when `Approach:` places it elsewhere or drops it. `taskview.py` prints a `! Review:` line for a build phase whose steps leave the review out: add it to the plan before the next step and name the change in the next report.
+
 ## Pattern or research
 
 Every build phase and build step names, before its check, either `follows: <file:line>` (the existing code or work whose pattern it repeats) or `research: <id>` (the closed research or design entry, or the step's own `notes/<step>.md § Research` under `per-step`, that settled it). It needs research when any of these holds: no pattern in the repository settles it; it reuses a pattern in a new context (engine version, platform, scale, data shape); its size or approach is unknown, with no earlier step of the same kind; cause and effect show only by trying (the research is then a time-boxed probe); a second fix hits the same symptom (§ Phases, Cause over symptom, of `SKILL.md`); it touches a whole system. The planning gate writes the missing research step before the entry.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print the parts of a task folder that a step needs.
 
-Commands: resume, section, status, state, list, switch, split, minutes, growth, check, phase, gate, handoff, hook.
+Commands: resume, section, status, state, progress, list, switch, split, minutes, growth, check, phase, gate, handoff, hook.
 Tasks live in the main worktree's .claude/tasks, which every worktree of the repository shares. The task folder is
 the first that exists of: the --task slug, the slug this Claude Code process was pinned to by `switch` or `resume`,
 the folder named after the branch, then the slug named in .claude/tasks/ACTIVE.
@@ -35,10 +35,19 @@ STEP_KIND = r"(?:research|design|build|review)"
 STEP_TAG = re.compile(rf"^(?:\[[^\]]*\]|\([^)]*\)|(?:research|follows):[^—]*—|{STEP_KIND}(?:\s*\([^)]*\))?\s+—|{STEP_KIND}:)\s*")
 STEP_NAME_END = re.compile(r" — |:(?:\s|$)")
 STEP_NAME_WIDTH = 40
+# Where the plan panel ends a name that goes on without a dash or colon: "Observer; closed 2026-01-15", "Key review (~58k)".
+PANEL_NAME_END = re.compile(r" \(|[;.](?:\s|$)")
+PANEL_NAME_WIDTH = 120
+LIST_ITEM = re.compile(r"^\s*(?:[-*]|\d+\.)\s")
 # The kind a step line names right after its id, such as "- 2.1 [ ] research (depth: code) — ..."; an id or a notes file
 # after "research:" names the research a build step rests on, not the step's kind.
 LEADING_STEP_KIND = re.compile(
     rf"{STEP.pattern}\s*(?P<kind>{STEP_KIND})(?:\s*\([^)]*\))?(?:\s+—|:(?!\s*(?:\d|notes/)))"
+)
+# The words by which a step says that the review gate of its phase runs in it. They stand as an item of their own,
+# as in "— review gate —" or "README, then the review gate"; within a sentence they only mention a gate.
+REVIEW_GATE_TAG = re.compile(
+    r"(?:[\]\d—–;:,(-]|\b(?:and|then))\s*(?:the\s+)?(?:review gate|gate review)(?=\s*(?:[—–;:,.)-]|of\b|$))", re.I
 )
 PER_STEP = re.compile(r"^Approach:\s*per-step\b")
 RULE_FILES = {"research": "research.md", "design": "research.md", "review": "review.md"}
@@ -528,13 +537,32 @@ def find_build_problems(phases):
         if not BUILD_TAG.search(" ".join(own)):
             untagged.append(phase_id)
         untagged += [step_id for step_id, step_mark, text in steps
-                     if not is_closed(step_mark) and not BUILD_TAG.search(text)]
+                     if not is_closed(step_mark) and not BUILD_TAG.search(text) and not is_review_step(text)]
     if not untagged:
         return []
     shown = ", ".join(untagged[:NUMBERING_IDS_SHOWN])
     more = f" and {len(untagged) - NUMBERING_IDS_SHOWN} more" if len(untagged) > NUMBERING_IDS_SHOWN else ""
     return [f"! Build: {shown}{more} name neither follows: nor research:; add the pattern or a research step first"
             " (actions/plan.md § Pattern or research)."]
+
+
+def is_review_step(text):
+    """Return whether the review gate of the phase runs in the step with this plan text."""
+    kind = LEADING_STEP_KIND.match(text)
+    return bool(REVIEW_GATE_TAG.search(text)) or (kind is not None and kind.group("kind") == "review")
+
+
+def find_unplanned_reviews(folder, phases):
+    """Return a warning per open build phase with steps of which none says that the phase's review runs in it."""
+    if read_review_placement(folder):
+        return []
+    return [
+        f"! Review: no step of phase {phase_id} names its review, so the plan and its panel do not show it; add"
+        " \"— review gate —\" to the closing step or write a step for it (actions/plan.md § Review in the plan)."
+        for phase_id, mark, body in phases
+        if not is_closed(mark) and read_phase_kind(body) == "build" and parse_steps(body)
+        and not any(step_mark != "-" and is_review_step(text) for _, step_mark, text in split_step_texts(body)[1])
+    ]
 
 
 def find_gate_problems(folder, phases):
@@ -557,6 +585,8 @@ def find_rule_files(folder, body):
     texts = [text for _, mark, text in steps if not is_closed(mark)]
     step_kind = LEADING_STEP_KIND.match(texts[0]) if texts else None
     kinds = {read_phase_kind(body), step_kind.group("kind") if step_kind else ""}
+    if texts and is_review_step(texts[0]):
+        kinds.add("review")
     names = {RULE_FILES[kind] for kind in kinds if kind in RULE_FILES}
     header, _ = split_plan(read_lines(folder / "PLAN.md"))
     if "build" in kinds and any(PER_STEP.match(line) for line in header):
@@ -605,12 +635,87 @@ def get_step_name(body, step_id):
     for line in body[1:]:
         match = STEP.match(line)
         if match and match.group("id") == step_id:
-            text = line[match.end():].strip()
-            while tag := STEP_TAG.match(text):
-                text = text[tag.end():]
-            name = STEP_NAME_END.split(text, maxsplit=1)[0]
-            return shorten(name.strip(), STEP_NAME_WIDTH)
+            return shorten(read_entry_name(line[match.end():]), STEP_NAME_WIDTH)
     return ""
+
+
+def read_entry_name(text):
+    """Return the name in a phase's or step's text: without the tags before it, up to the first " — " or colon."""
+    text = text.strip()
+    while tag := STEP_TAG.match(text):
+        text = text[tag.end():]
+    return STEP_NAME_END.split(text, maxsplit=1)[0].strip()
+
+
+def get_panel_name(text):
+    """Return an entry's name as the plan panel shows it: also without the remarks after it, and with a capital first
+    letter unless the first word holds more than letters, as code, a path or a name such as `done-when` does."""
+    name = PANEL_NAME_END.split(read_entry_name(text), maxsplit=1)[0]
+    first_word = name.split(" ", 1)[0].rstrip(",")
+    name = name[:1].upper() + name[1:] if first_word.isalpha() else name
+    return shorten(name, PANEL_NAME_WIDTH)
+
+
+def join_entry_text(lines, index, offset):
+    """Return the text of the phase or step that starts on lines[index], from the offset on, with the lines it wraps
+    onto, as one line."""
+    parts = [lines[index][offset:].strip()]
+    for line in lines[index + 1:]:
+        if not line.strip() or LIST_ITEM.match(line):
+            break
+        parts.append(line.strip())
+    return " ".join(parts)
+
+
+def describe_progress(folder, directory, transcript):
+    """Return the task's phases in order and the steps of the current one with their states (done, dropped, now,
+    ahead), or None for a plan without phases. The first open entry is the current one."""
+    phases = read_phases(folder)
+    if not phases:
+        return None
+    current = find_current_phase(phases)
+    steps = []
+    if current is not None:
+        body = phases[current][2]
+        marks = dict(parse_steps(body))
+        texts = {match.group("id"): join_entry_text(body, index, match.end())
+                 for index, line in enumerate(body) if (match := STEP.match(line))}
+        steps = describe_entries([(step_id, mark, texts[step_id]) for step_id, mark in marks.items()])
+    entries = describe_entries([(phase_id, mark, join_entry_text(body, 0, body[0].index("]") + 1))
+                                for phase_id, mark, body in phases])
+    is_waiting = read_task_state(folder) == "awaiting-approval" and not is_status_stale(folder, directory, transcript)
+    return {"slug": folder.name, "phases": entries, "steps": steps, "isWaitingForApproval": is_waiting}
+
+
+def describe_entries(entries):
+    """Return id, name and state per (id, mark, text) of the phases of a plan or the steps of a phase."""
+    described = []
+    has_current = False
+    for entry_id, mark, text in entries:
+        if is_closed(mark):
+            state = "done" if mark == "x" else "dropped"
+        else:
+            state = "ahead" if has_current else "now"
+            has_current = True
+        described.append({"id": entry_id, "name": get_panel_name(text), "state": state})
+    return described
+
+
+def build_progress(directory):
+    """Return the progress of the task this Claude Code session took, as one line of JSON for the plugin, with the
+    files whose change can alter it; `null` for a session without a task. A task found only by the branch or ACTIVE
+    does not count, since other work in the repository would show it too."""
+    tasks = find_store_root(directory) / TASKS
+    pid = get_session_pid()
+    pin = read_live_pins(tasks).get(pid)
+    folder = find_slug_folder(tasks, pin["slug"]) if pin else None
+    if folder is None:
+        return ["null"]
+    transcript = find_transcript(os.environ.get("CLAUDE_CODE_SESSION_ID"), get_claude_dir())
+    progress = describe_progress(folder, directory, transcript)
+    if progress is not None:
+        progress["files"] = [str(folder / "PLAN.md"), str(folder / "STATUS.md"), str(tasks / PINS / f"{pid}.json")]
+    return [json.dumps(progress)]
 
 
 def parse_inbox(lines):
@@ -724,6 +829,7 @@ def build_resume(folder, holders, directory, with_status, session_name_line=None
         out += find_numbering_problems(phases)
         out += find_size_problems(phases)
         out += find_build_problems(phases)
+        out += find_unplanned_reviews(folder, phases)
         out += find_gate_problems(folder, phases)
         if current is not None:
             out += describe_due_gate(folder, find_root(directory).resolve(), phase_id, phases[current][2])
@@ -896,7 +1002,8 @@ def build_state(folder, directory, transcript=None):
     stale = is_status_stale(folder, directory, transcript)
     phases = read_phases(folder)
     return [f"state: {read_task_state(folder)}", f"stale: {'yes' if stale else 'no'}",
-            *find_size_problems(phases), *find_build_problems(phases), *find_gate_problems(folder, phases)]
+            *find_size_problems(phases), *find_build_problems(phases),
+            *find_unplanned_reviews(folder, phases), *find_gate_problems(folder, phases)]
 
 
 def read_exact_lines(path):
@@ -1465,7 +1572,7 @@ def record_phase(folder, root, phase_id, event, at=None, step_count=None):
             count = len(untracked.splitlines())
             out.append(f"{count} untracked file{'s' if count != 1 else ''} count as changes of this phase: the tree of"
                        f" {at} holds no untracked files; leave out those older than the phase at its review gate")
-        return out
+        return out + find_unplanned_reviews(folder, [phase for phase in read_phases(folder) if phase[0] == phase_id])
     counted = f"{planned['steps']} planned" if planned else "no start recorded"
     return [f"recorded phase {phase_id} close: {entry['steps']} steps, {counted}, {where}"]
 
@@ -1560,7 +1667,8 @@ def estimate_gate_sessions(root, base):
 
 
 def build_gate(folder, root, phase_id):
-    """Say whether a review gate is due: not due before the last step closes or with nothing changed, due, or none."""
+    """Say whether a review gate is due: not due before the step that names it is next, or before the last step closes
+    when none does, or with nothing changed; due; or none."""
     phase_id, phase_mark, body = find_gate_phase(folder, phase_id)
     kind = read_phase_kind(body)
     if kind != "build":
@@ -1571,20 +1679,23 @@ def build_gate(folder, root, phase_id):
     steps = parse_steps(body)
     if not steps and not is_closed(phase_mark):
         return [f"gate: not due (phase {phase_id} has no steps yet)"]
-    open_steps = [step_id for step_id, mark in steps if not is_closed(mark)]
-    if open_steps:
-        return [f"gate: not due (open steps: {', '.join(open_steps)}; the review runs after the last step)"]
+    open_steps = [(step_id, text) for step_id, mark, text in split_step_texts(body)[1] if not is_closed(mark)]
+    review_step = next((step_id for step_id, text in open_steps if is_review_step(text)), None)
+    if open_steps and open_steps[0][0] != review_step:
+        place = f"in step {review_step}" if review_step else "after the last step"
+        return [f"gate: not due (open steps: {', '.join(step_id for step_id, _ in open_steps)}; the review runs {place})"]
+    due = f"gate: due in step {review_step}" if review_step else "gate: due at phase end"
     base = find_gate_base(folder, phase_id)
     if base is None:
-        return [f"gate: due at phase end (no start or gate recorded for phase {phase_id};"
+        return [f"{due} (no start or gate recorded for phase {phase_id};"
                 f" run taskview.py phase start {phase_id})"]
     sessions, sizes, reason = estimate_gate_sessions(root, base)
     if sessions is None:
-        return [f"gate: due at phase end ({reason})"]
+        return [f"{due} ({reason})"]
     size = describe_sessions(sessions, sizes, base)
     if sessions == 0:
         return [f"gate: not due ({size})"]
-    return [f"gate: due at phase end ({size})"]
+    return [f"{due} ({size})"]
 
 
 def record_gate(folder, root, phase_id, verdict, scope):
@@ -1950,6 +2061,7 @@ def main(argv=None):
     section.add_argument("--outline", action="store_true", help="print headings with line and size instead")
     commands.add_parser("status", parents=[common], help="STATUS.md block for the SessionStart hook")
     commands.add_parser("state", parents=[common], help="state class and staleness for the menu")
+    commands.add_parser("progress", parents=[common], help="phases and steps of this session's task as JSON, for the plugin")
     listing = commands.add_parser("list", parents=[common], help="tasks of the repo with their flags")
     listing.add_argument("--root", type=Path, help="repo root holding .claude/tasks")
     listing.add_argument("--pick", action="store_true",
@@ -2014,6 +2126,8 @@ def main(argv=None):
     elif args.command == "state":
         transcript = find_transcript(os.environ.get("CLAUDE_CODE_SESSION_ID"), get_claude_dir())
         out = build_state(resolve_task(directory, args.task).folder, directory, transcript)
+    elif args.command == "progress":
+        out = build_progress(directory)
     elif args.command == "list":
         root = args.root or find_store_root(directory)
         out = build_pick(root / TASKS) if args.pick else build_list(root, datetime.date.today())

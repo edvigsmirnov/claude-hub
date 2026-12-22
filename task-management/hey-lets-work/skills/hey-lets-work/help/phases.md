@@ -8,8 +8,8 @@ hey-lets-work phases: what each kind of phase does, and how steps run.
   flow. You approve it from a real example of the result and the list
   of decisions that are expensive to reverse, each with its basis.
 - build: changes code or other work in steps, each with its own check,
-  and names the pattern it follows or the research behind it. Ends
-  with a review gate.
+  and names the pattern it follows or the research behind it. One
+  step holds its review gate.
 - review: done-when, lint, and a review of what changed since the gates
   and where phases meet; last, unless the approach places the review
   elsewhere. Reruns a passed check only when a file in its scope changed.

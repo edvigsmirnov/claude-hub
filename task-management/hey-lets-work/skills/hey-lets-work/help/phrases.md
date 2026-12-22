@@ -14,7 +14,8 @@ hey-lets-work phrases: plain requests that work like commands.
 - "approve", "approve, halt after each step": accepts the steps; the
   reply sets how they run.
 - "where were we": shows where the task stands and the next step,
-  without running it.
+  without running it. `/hey-lets-work-plan` opens the plan panel, which
+  shows the same beside the chat.
 - "switch to fix-login": this session works on that task from now on;
   other sessions in the folder keep theirs.
 - "commit and save": needed only when the plan says

@@ -47,7 +47,7 @@ Goal text.
    - 1.1 [x] closed step
 2. [-] build — dropped phase
 3. [ ] build — current phase — follows: src/app.py:1 — check: tests
-   - 3.1 [x] done step
+   - 3.1 [x] done step — review gate
    - [ ] 3.2 open step — research: 1
      with a second line
 4. [ ] review — next phase
@@ -119,8 +119,9 @@ def run_main(*args):
 
 class TaskFolderTest(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary.name).resolve()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
         self.tasks = self.root / ".claude" / "tasks"
         environment = unittest.mock.patch.dict(os.environ)
         environment.start()
@@ -129,9 +130,6 @@ class TaskFolderTest(unittest.TestCase):
             os.environ.pop(name, None)
         self.home = self.root / "home"
         os.environ["HOME"] = str(self.home)
-
-    def tearDown(self):
-        self.temporary.cleanup()
 
     def init_git(self, branch):
         subprocess.run(["git", "init", "-q", "-b", branch, str(self.root)], check=True)
@@ -331,6 +329,89 @@ class SessionTaskTest(TaskFolderTest):
 
     def act_as(self, process):
         os.environ["CLAUDE_PID"] = str(process.pid)
+
+
+class ProgressTest(SessionTaskTest):
+    def read_progress(self):
+        code, out, _ = run_main("progress", "--dir", str(self.root))
+        self.assertEqual(code, 0)
+        return json.loads(out)
+
+    def test_session_gets_the_phases_and_the_steps_of_the_current_one(self):
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+
+        progress = self.read_progress()
+
+        self.assertEqual(progress["slug"], "pinned")
+        self.assertEqual(progress["phases"], [
+            {"id": "1", "name": "First phase", "state": "done"},
+            {"id": "2", "name": "Dropped phase", "state": "dropped"},
+            {"id": "3", "name": "Current phase", "state": "now"},
+            {"id": "4", "name": "Next phase", "state": "ahead"},
+            {"id": "5", "name": "Later phase", "state": "ahead"},
+        ])
+        self.assertEqual(progress["steps"], [
+            {"id": "3.1", "name": "Done step", "state": "done"},
+            {"id": "3.2", "name": "Open step", "state": "now"},
+        ])
+        self.assertEqual(progress["files"][0], str(self.pinned_folder / "PLAN.md"))
+
+    def test_names_that_wrap_in_the_plan_are_read_whole(self):
+        (self.pinned_folder / "PLAN.md").write_text(
+            "# Plan\n\n## Phases\n\n"
+            "1. [ ] build — orders of the\n   whole shop: tables first\n"
+            "   - [ ] 1.1 form for\n     new orders. Check: tests\n"
+            "   - [ ] 1.2 mail\n"
+            "2. [ ] review — all\n")
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+
+        progress = self.read_progress()
+
+        self.assertEqual([phase["name"] for phase in progress["phases"]], ["Orders of the whole shop", "All"])
+        self.assertEqual([step["name"] for step in progress["steps"]], ["Form for new orders", "Mail"])
+
+    def test_session_that_took_no_task_gets_null_although_branch_and_active_name_one(self):
+        self.act_as(self.session)
+        self.assertIsNone(self.read_progress())
+
+    def test_plan_without_phases_gives_null(self):
+        (self.pinned_folder / "PLAN.md").write_text("# Plan\n\n## Goal\n\nText.\n")
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+        self.assertIsNone(self.read_progress())
+
+    def test_waiting_for_approval_ends_when_the_plan_changes_after_the_save(self):
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+        status = self.pinned_folder / "STATUS.md"
+        status.write_text("# Status\n\nState: awaiting-approval\n")
+        saved = time.time() + 60
+        os.utime(status, (saved, saved))
+        self.assertIs(self.read_progress()["isWaitingForApproval"], True)
+
+        os.utime(self.pinned_folder / "PLAN.md", (saved + 1, saved + 1))
+        self.assertIs(self.read_progress()["isWaitingForApproval"], False)
+
+    def test_panel_name_is_cut_after_120_characters(self):
+        for length, expected in ((120, "`" * 120), (121, "`" * 117 + "...")):
+            with self.subTest(length=length):
+                self.assertEqual(taskview.get_panel_name("`" * length), expected)
+
+    def test_panel_name_ends_before_remarks(self):
+        cases = {
+            " Update check on a real release (`notes/1.md`).": "Update check on a real release",
+            " build — base: extension, layout": "Base",
+            " Observer rules; closed 2026-01-15 with 17.5": "Observer rules",
+            " research (depth: deep), what players do": "Research",
+            " Rate states. research: 19.2": "Rate states",
+            " 1.0.0: prerequisites done": "1.0.0",
+            " `taskview.py` reads the plan": "`taskview.py` reads the plan",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(taskview.get_panel_name(text), expected)
 
 
 class ResolveTest(SessionTaskTest):
@@ -2116,7 +2197,7 @@ class PhaseRecordTest(TaskFolderTest):
 
 
 WARNING_PLAN = PLAN.replace("""3. [ ] build — current phase — follows: src/app.py:1 — check: tests
-   - 3.1 [x] done step
+   - 3.1 [x] done step — review gate
    - [ ] 3.2 open step — research: 1
      with a second line
 """, """3. [ ] build — current phase — check: tests
@@ -2146,7 +2227,7 @@ class BuildWarningTest(TaskFolderTest):
         self.assertEqual([line for line in lines if line.startswith("! ")], [])
 
 
-OVER_CAP_PLAN = PLAN.replace("""   - 3.1 [x] done step
+OVER_CAP_PLAN = PLAN.replace("""   - 3.1 [x] done step — review gate
    - [ ] 3.2 open step — research: 1
      with a second line
 """, "".join(f"   - 3.{n} [ ] step {n} — follows: src/app.py:1\n" for n in range(1, 14)))
@@ -2266,6 +2347,79 @@ class GateTest(TaskFolderTest):
 
                 self.assertEqual(self.run_view("gate"),
                                  (0, "gate: not due (open steps: 3.2; the review runs after the last step)\n", ""))
+
+    def write_steps(self, *lines):
+        plan = self.folder / "PLAN.md"
+        old = "   - 3.1 [x] done step — review gate\n   - [ ] 3.2 open step — research: 1\n     with a second line\n"
+        text = plan.read_text()
+        self.assertIn(old, text)
+        plan.write_text(text.replace(old, "".join(f"   - {line}\n" for line in lines)))
+
+    def test_gate_is_due_in_the_step_that_names_the_review_once_it_is_next(self):
+        cases = [
+            ("closing step", ["3.1 [x] form", "3.2 [ ] Phase check and review — tests, then the review gate"], "due in step 3.2"),
+            ("own step after the closing step", ["3.1 [x] phase check", "3.2 [ ] review — whole phase"], "due in step 3.2"),
+            ("own step before the closing step", ["3.1 [ ] Review — review gate", "3.2 [ ] play test"], "due in step 3.1"),
+            ("work ahead of the review", ["3.1 [ ] form", "3.2 [ ] Review — review gate"],
+             "not due (open steps: 3.1, 3.2; the review runs in step 3.2)"),
+            ("work that mentions a review gate ahead of it",
+             ["3.1 [ ] Fix the review gate message — follows: src/app.py:1", "3.2 [ ] Gate review of the phase"],
+             "not due (open steps: 3.1, 3.2; the review runs in step 3.2)"),
+            ("closing step that lists it", ["3.1 [x] form", "3.2 [ ] Phase check — README; review\n     gate — run"],
+             "due in step 3.2"),
+        ]
+        for name, steps, expected in cases:
+            with self.subTest(name):
+                self.setUp()
+                self.write_steps(*steps)
+                self.start_phase()
+                self.write_file("src/app.py", "print(2)\n")
+
+                self.assertIn(f"gate: {expected}", self.run_view("gate")[1])
+
+    def test_build_phase_whose_steps_leave_the_review_out_is_named(self):
+        warning = "! Review: no step of phase 3 names its review"
+        without = ["3.1 [x] form", "3.2 [ ] code review tool — research: 1", "3.3 [-] Review — review gate"]
+        cases = [
+            ("no step names it", without, "", True),
+            ("a step names it", ["3.1 [x] form", "3.2 [ ] Review — review gate"], "", False),
+            ("a closed step names it", ["3.1 [x] Review — review gate", "3.2 [ ] play test — research: 1"], "", False),
+            ("the approach drops it", without, "Approach: standard; review: none (spike)\n", False),
+        ]
+        for name, steps, approach, is_named in cases:
+            with self.subTest(name):
+                self.setUp()
+                self.write_steps(*steps)
+                plan = self.folder / "PLAN.md"
+                plan.write_text(plan.read_text().replace("Ticket: none\n", f"Ticket: none\n{approach}"))
+
+                outputs = [self.run_view(*command)[1] for command in (("phase", "start", "3"), ("resume",), ("state",))]
+
+                self.assertEqual([warning in out for out in outputs], [is_named] * 3)
+
+    def test_phase_that_needs_no_review_step_gets_no_review_warning(self):
+        cases = [
+            ("closed", "4. [x] build — next phase\n   - 4.1 [x] form\n"),
+            ("not a build phase", "4. [ ] research — next phase\n   - 4.1 [ ] sources\n"),
+            ("not planned yet", "4. [ ] build — next phase — follows: src/app.py:1\n"),
+        ]
+        plan = self.folder / "PLAN.md"
+        text = plan.read_text()
+        old = "4. [ ] review — next phase\n"
+        self.assertIn(old, text)
+        for name, phase in cases:
+            with self.subTest(name):
+                plan.write_text(text.replace(old, phase))
+
+                self.assertNotIn("! Review:", self.run_view("state")[1])
+
+    def test_review_step_needs_no_pattern_and_names_the_review_rules(self):
+        self.write_steps("3.1 [x] form", "3.2 [ ] Review — review gate")
+
+        out = self.run_view("resume")[1]
+
+        self.assertNotIn("! Build:", out)
+        self.assertIn(f"! Rules: read {SCRIPT.parent / 'actions' / 'review.md'} before the next step.", out)
 
     def test_step_added_after_the_gate_moves_the_next_gate_behind_it(self):
         self.start_phase()
