@@ -100,7 +100,8 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
     `answer` with an empty answer in the terminal and as `aborted` in the desktop app.
   - A Stop command hook fires before `turn.complete`, for answered turns only; its input `background_tasks` lists
     the running background work. A running background Bash command does not delay the turn end, so a clear at that
-    point splits it.
+    point splits it. The list also holds monitors (`type` `monitor`, seen on 2.1.353); the artifacts server starts one
+    on every publish and it never ends, so a hook that waits for background work skips that type.
   - The model cannot run a plugin command through the Skill tool ("runs only when you type it at the prompt").
   - `$.session.surfaces()` is `["terminal"]` in the terminal; in the desktop app `["desktop"]` for the chat in
     front and `[]` for a chat in the background and at `session.start`. A prompt submitted after a clear runs, also
