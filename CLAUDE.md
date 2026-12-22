@@ -111,7 +111,8 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
     in a background desktop chat, which keeps its title and sidebar entry.
 - Drawing facts for mods, probed on Claude Code 2.1.355:
   - `AbovePrompt` draws at every width in both hosts and updates while idle. A `Pane` that the mod opens by itself
-    needs 144 terminal columns and takes almost half the window; `placement: "widget"` became a tab of the side panel.
+    needs 144 terminal columns and takes almost half the window unless `$.ui.open` names `columns` (seen in the
+    terminal on 2.1.356); `placement: "widget"` became a tab of the side panel.
   - `Progress` shows only text in the terminal and a bar in the desktop app. `Box` takes only a whole border. Labels
     align through a box of fixed width, since the desktop font is proportional.
   - A plugin has one `session.start` hook, and a function that receives `on` returns no value.
