@@ -109,6 +109,14 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
   - `$.session.surfaces()` is `["terminal"]` in the terminal; in the desktop app `["desktop"]` for the chat in
     front and `[]` for a chat in the background and at `session.start`. A prompt submitted after a clear runs, also
     in a background desktop chat, which keeps its title and sidebar entry.
+- Drawing facts for mods, probed on Claude Code 2.1.355:
+  - `AbovePrompt` draws at every width in both hosts and updates while idle. A `Pane` that the mod opens by itself
+    needs 144 terminal columns and takes almost half the window; `placement: "widget"` became a tab of the side panel.
+  - `Progress` shows only text in the terminal and a bar in the desktop app. `Box` takes only a whole border. Labels
+    align through a box of fixed width, since the desktop font is proportional.
+  - A plugin has one `session.start` hook, and a function that receives `on` returns no value.
+  - The output file of a background Bash run ends with `[exited with code <n>]` or `[killed]`; after a crash of the
+    session it has no end line and the run goes on. Quitting the desktop app kills the run.
 - Commit messages: one line, `<type>: <subject>`, types `dev`, `feat`, `fix`, `misc`.
 - One commit per plugin (`<item>/plugins/<name>/` and its README lines), one per item's skill changes, one for
   hub-level files (`CLAUDE.md`, `.gitignore`, `tools/`); a README with hunks of several kinds is split by hunk.
