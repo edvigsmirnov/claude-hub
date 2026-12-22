@@ -11,9 +11,11 @@ author: Edvig Smirnov
 The rule `writing-standards` lists the criteria every text Claude writes meets: replies, reports, documents, code
 comments, commit messages, merge request descriptions, tickets, text shown to users and instructions for models.
 Each text is written for a named reader: result first, words the reader knows, natural full sentences, as long as
-the reader needs. Claude Code loads the rule at the start of every session, about 800 tokens of context.
+the reader needs. Claude Code loads the rule at the start of every session, about 1100 tokens of context.
 
 The output style `Writing standard` applies the rule to chat replies in place of a built-in style such as Concise.
+It repeats the criteria on length, known terms, neutral labels, lists and closing lines, so that Claude gets them in
+the system prompt of every request as well as in the rule.
 It keeps Claude Code's coding instructions, keeps error reports, failing test output, security warnings and
 confirmations of destructive actions whole, and answers in full when asked for detail.
 
