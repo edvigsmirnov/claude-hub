@@ -1922,6 +1922,14 @@ class PhaseRecordTest(TaskFolderTest):
 
         self.assertNotIn("! Plan:", out)
 
+    def test_resume_reads_the_approach_from_the_plan_header_only(self):
+        plan = PLAN.replace("Goal text.\n", "Goal text, with an example header:\n\nApproach: per-step\n")
+        (self.folder / "PLAN.md").write_text(plan, encoding="utf-8")
+
+        _, out, _ = run_main("resume", "--dir", str(self.root))
+
+        self.assertNotIn("! Rules:", out)
+
     def test_resume_names_the_rule_file_the_next_step_needs(self):
         research = SCRIPT.parent / "actions" / "research.md"
         review = SCRIPT.parent / "actions" / "review.md"
@@ -1949,6 +1957,17 @@ class PhaseRecordTest(TaskFolderTest):
 
         self.assertIn("next step 3.2", out)
         self.assertNotIn("! Rules:", out)
+
+    def test_resume_names_no_rule_file_for_a_build_step_that_starts_with_its_research(self):
+        for reference in ("1, 2", "notes/3.1.md § Research"):
+            with self.subTest(reference):
+                plan = PLAN.replace("3.2 open step", f"3.2 research: {reference} — open step")
+                (self.folder / "PLAN.md").write_text(plan, encoding="utf-8")
+
+                _, out, _ = run_main("resume", "--dir", str(self.root))
+
+                self.assertIn("next step 3.2, open step", out)
+                self.assertNotIn("! Rules:", out)
 
     def test_resume_asks_to_record_start_of_current_build_phase_without_one(self):
         self.init_repository()
@@ -2020,6 +2039,17 @@ class PhaseRecordTest(TaskFolderTest):
         self.assertEqual(code, 0)
         self.assertIn("recorded phase 3 close: 4 steps, 2 planned, ", out)
         self.assertEqual(self.read_close_steps(), [4])
+
+    def test_close_with_steps_option_below_one_is_refused_and_records_nothing(self):
+        self.init_repository()
+        self.run_phase("start", "3")
+        for count in ("0", "-1"):
+            with self.subTest(count):
+                code, _, err = self.run_phase("close", "3", "--steps", count)
+
+                self.assertEqual(code, 2)
+                self.assertIn("phase close --steps needs a count of at least 1", err)
+                self.assertEqual(self.read_close_steps(), [])
 
     def test_start_at_earlier_commit_records_that_commit_and_its_tree(self):
         first = self.init_repository()
@@ -2358,6 +2388,12 @@ class GateTest(TaskFolderTest):
 
         self.assertEqual(self.run_view("gate"), (0, "gate: due at phase end (no start or gate recorded for phase 3; "
                                                     "run taskview.py phase start 3)\n" + READ_REVIEW, ""))
+
+    def test_open_phase_without_steps_is_not_due(self):
+        plan = self.folder / "PLAN.md"
+        plan.write_text(plan.read_text().replace("4. [ ] review", "4. [ ] build"))
+
+        self.assertEqual(self.run_view("gate", "--phase", "4"), (0, "gate: not due (phase 4 has no steps yet)\n", ""))
 
     def test_non_build_phase_has_no_gate(self):
         self.assertEqual(self.run_view("gate", "--phase", "4"),

@@ -35,9 +35,10 @@ STEP_KIND = r"(?:research|design|build|review)"
 STEP_TAG = re.compile(rf"^(?:\[[^\]]*\]|\([^)]*\)|(?:research|follows):[^—]*—|{STEP_KIND}(?:\s*\([^)]*\))?\s+—|{STEP_KIND}:)\s*")
 STEP_NAME_END = re.compile(r" — |:(?:\s|$)")
 STEP_NAME_WIDTH = 40
-# The kind a step line names right after its id, such as "- 2.1 [ ] research (depth: code) — ...".
+# The kind a step line names right after its id, such as "- 2.1 [ ] research (depth: code) — ..."; an id or a notes file
+# after "research:" names the research a build step rests on, not the step's kind.
 LEADING_STEP_KIND = re.compile(
-    rf"{STEP.pattern}\s*(?P<kind>{STEP_KIND})(?:\s*\([^)]*\))?(?:\s+—|:)"
+    rf"{STEP.pattern}\s*(?P<kind>{STEP_KIND})(?:\s*\([^)]*\))?(?:\s+—|:(?!\s*(?:\d|notes/)))"
 )
 PER_STEP = re.compile(r"^Approach:\s*per-step\b")
 RULE_FILES = {"research": "research.md", "design": "research.md", "review": "review.md"}
@@ -552,7 +553,8 @@ def find_rule_files(folder, body):
     step_kind = LEADING_STEP_KIND.match(texts[0]) if texts else None
     kinds = {read_phase_kind(body), step_kind.group("kind") if step_kind else ""}
     names = {RULE_FILES[kind] for kind in kinds if kind in RULE_FILES}
-    if "build" in kinds and any(PER_STEP.match(line) for line in read_lines(folder / "PLAN.md")):
+    header, _ = split_plan(read_lines(folder / "PLAN.md"))
+    if "build" in kinds and any(PER_STEP.match(line) for line in header):
         names.add(RULE_FILES["research"])
     return sorted(names)
 
@@ -1553,15 +1555,18 @@ def estimate_gate_sessions(root, base):
 
 
 def build_gate(folder, root, phase_id):
-    """Say whether a review gate is due: not due while a step is open or nothing changed, due at phase end, or none."""
-    phase_id, _, body = find_gate_phase(folder, phase_id)
+    """Say whether a review gate is due: not due before the last step closes or with nothing changed, due, or none."""
+    phase_id, phase_mark, body = find_gate_phase(folder, phase_id)
     kind = read_phase_kind(body)
     if kind != "build":
         return [f"gate: none (phase {phase_id} is {kind or 'without a kind'}; gates run in build phases)"]
     placement = read_review_placement(folder)
     if placement:
         return [f"gate: none (Approach says review: {placement})"]
-    open_steps = [step_id for step_id, mark in parse_steps(body) if not is_closed(mark)]
+    steps = parse_steps(body)
+    if not steps and not is_closed(phase_mark):
+        return [f"gate: not due (phase {phase_id} has no steps yet)"]
+    open_steps = [step_id for step_id, mark in steps if not is_closed(mark)]
     if open_steps:
         return [f"gate: not due (open steps: {', '.join(open_steps)}; the review runs after the last step)"]
     base = find_gate_base(folder, phase_id)
@@ -1979,6 +1984,8 @@ def main(argv=None):
     handoff.add_argument("--reason", help="take: why the turn ended (answer, aborted, refusal, error)")
     handoff.add_argument("--empty-answer", action="store_true", help="take: the turn ended without answer text")
     args = parser.parse_args(argv)
+    if args.command == "phase" and args.steps is not None and args.steps < 1:
+        parser.error("phase close --steps needs a count of at least 1")
     if args.command == "hook":
         hook_input = read_hook_input(sys.stdin)
         builders = {"session-start": build_session_start_hook, "prompt": build_prompt_hook, "stop": build_stop_hook}
