@@ -256,9 +256,9 @@ Once per review, before the first group:
 These results go into `review.json` and `candidates.md`, so later sessions keep them.
 
 Work through the groups in the order `status` gives. In each group run `now group-<n> <activity>` when an activity
-starts, `reading`, `second-reading`, `proving` or `fixing`, also when you return to a group, and `now seams`, `now
-tests`, `now fixes` or `now report` when that step starts: the plan panel shows the user what is going on, which
-otherwise stands still for a whole group. For each reading group:
+starts, `reading`, `second-reading` or `proving`, also when you return to a group, and `now seams`, `now tests`, `now
+fixes` or `now report` when that step starts: the plan panel shows the user what is going on, which otherwise stands
+still for a whole group. Fixes wait for § 5, after every group is marked. For each reading group:
 
 1. Read the group once: code by `flows/code.md` § Reading, other work by `flows/work.md` § Reading. Keep what later
    steps need in `<work>/candidates.md`, so a whole file is not read twice. Files from an earlier group or session
@@ -349,7 +349,12 @@ take it out again with `git apply -R` before `patch save`, since `patch save` st
 and what it showed; a fix whose proof cannot run again starts `verified` with `Not run:` and the reason. A `nit` fix
 may use `Not run:` when the build checks it. Linked dependencies, servers and heavy installs: `flows/code.md` §
 Fixes; serialized content data: `flows/work.md` § Fixes. Run `worktree remove` when all fixes are saved (it removes
-the base worktree too), then `mark fixes`.
+the base worktree too), then `mark fixes`. `patch save` refuses while a group is not marked: mark each group as soon
+as its findings are saved, since the plan panel counts a part as done only then.
+
+A context-size note during a long step, such as this one, ends the session after the fix or check in hand is saved,
+by the stop of § 3 step 5: the next session goes on inside the step, and `handoff` counts each saved fix, finding,
+judged file and test check as progress.
 
 ## 6. Report
 

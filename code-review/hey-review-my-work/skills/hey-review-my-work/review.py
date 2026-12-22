@@ -28,13 +28,13 @@ Commands (run inside the reviewed repository or folder):
                       while an area other than tests lacks a file of group N whose lens it judges in
                       groups[N-1].judged.<area>, and records the group's context growth and sizes at its first
                       mark)
-  now STEP [reading | second-reading | proving | fixing]
+  now STEP [reading | second-reading | proving]
                      (the step the session works on, and for a group what it does there; mark STEP clears it)
   progress           (for the plugin: the steps of this session's review and their states as JSON; writes nothing)
   auto [on [--max N] | off]   (automatic sessions for this review; off by default, at most N in a row, 20)
   handoff            (inside a Claude Code session: the plugin clears the context and continues the review when the
-                      turn ends; refused while auto is off, after the report, without a step marked since the last
-                      automatic session, or after N in a row)
+                      turn ends; refused while auto is off, after the report, after N in a row, or when nothing new was
+                      saved since the last automatic session: a step, fix, finding, judged file or test check)
   handoff take --session ID --reason REASON [--empty-answer]  (for the plugin: prints none, go, held or dropped)
   hook stop          (Stop hook: records running background work in the session's handoff marker)
   check record COMMAND RESULT [--log FILE] | check list
@@ -240,7 +240,7 @@ SKILL_NAME = "hey-review-my-work"
 STEPS_BEFORE_GROUPS = ("triage", "baseline")
 STEPS_AFTER_GROUPS = ("seams", "tests", "fixes", "report")
 # What a session does in a reading group, in the usual order; only a high-risk group gets a second reading.
-ACTIVITIES = ("reading", "second-reading", "proving", "fixing")
+ACTIVITIES = ("reading", "second-reading", "proving")
 EARLIER_SKILL_NOTE = ("recorded by the earlier hey-review-my-work, which this version cannot continue; run finish, "
                       "then init to start the review again")
 ARCHIVE_FOLDER = "_done"
@@ -4551,7 +4551,8 @@ def run_auto(arguments):
     if arguments.action == "on":
         if arguments.max < 1:
             raise ReviewError(f"--max must be at least 1, not {arguments.max}")
-        state["auto"] = {"on": True, "max": arguments.max, "sessions": 0, "steps_at_handoff": len(state["steps"])}
+        state["auto"] = {"on": True, "max": arguments.max, "sessions": 0,
+                         "saved_at_handoff": count_saved_work(work, state)}
         save_state(work, state)
     elif arguments.action == "off":
         state["auto"] = {**read_auto(state), "on": False}
@@ -4569,15 +4570,34 @@ def get_handoff_path(session_id):
     return get_cache_folder() / "handoff" / f"{session_id}.json"
 
 
-def get_handoff_refusal(state):
+def count_saved_work(work, state):
+    """Returns how much of each kind of result the review has saved, so that a session that ends inside a long step
+    still shows progress."""
+    review = load_review(work)
+    if not isinstance(review, dict):
+        review = {}
+    sections = [section for section in (review.get("sections") or {}).values() if isinstance(section, dict)]
+    judged = [group.get("judged") or {} for group in review.get("groups") or [] if isinstance(group, dict)]
+    return {
+        "steps": len(state["steps"]),
+        "fixes": len(list((work / "fixes").glob("*.patch"))),
+        "findings": sum(len(section.get("findings") or []) for section in sections),
+        "judged files": sum(len(paths) for areas in judged for paths in areas.values()),
+        "test checks": sum(len(section.get("mutations") or []) for section in sections),
+    }
+
+
+def get_handoff_refusal(work, state):
     """Returns why the review may not go on in an automatic session, or None when it may."""
     auto = read_auto(state)
     if not auto.get("on"):
         return "automatic sessions are off"
     if "report" in state["steps"]:
         return "the review is finished"
-    if len(state["steps"]) <= auto["steps_at_handoff"]:
-        return "no step marked since the last automatic session started; auto mode stops without progress"
+    saved_before = auto.get("saved_at_handoff") or {}
+    if all(count <= saved_before.get(kind, 0) for kind, count in count_saved_work(work, state).items()):
+        return ("no step, fix, finding, judged file or test check saved since the last automatic session started; "
+                "auto mode stops without progress")
     if auto["sessions"] >= auto["max"]:
         return f"{auto['max']} automatic sessions in a row; run auto on to go on"
     return None
@@ -4591,7 +4611,7 @@ def run_handoff(arguments):
     if not session_id:
         raise ReviewError("handoff runs only inside a Claude Code session (no CLAUDE_CODE_SESSION_ID)")
     work = find_work(arguments)
-    refusal = get_handoff_refusal(load_state(work))
+    refusal = get_handoff_refusal(work, load_state(work))
     if refusal:
         raise ReviewError(f"no handoff: {refusal}")
     marker = {"work": str(work), "created": datetime.datetime.now().isoformat(timespec="seconds"), "stop": None}
@@ -4642,10 +4662,11 @@ def take_handoff(arguments):
         return
     with lock_state(work):
         state = load_state(work)
-        refusal = get_handoff_refusal(state)
+        refusal = get_handoff_refusal(work, state)
         if refusal is None:
             auto = read_auto(state)
-            state["auto"] = {**auto, "sessions": auto["sessions"] + 1, "steps_at_handoff": len(state["steps"])}
+            state["auto"] = {**auto, "sessions": auto["sessions"] + 1,
+                             "saved_at_handoff": count_saved_work(work, state)}
             save_state(work, state)
     if refusal:
         drop(refusal)
@@ -5318,10 +5339,24 @@ def save_patch(work, finding_id, diff):
     return patch_path
 
 
+def require_groups_marked(work, state):
+    """Raises ReviewError while a reading group of the review is not marked, so that the plan panel counts the parts
+    that were read before the long work on fixes starts."""
+    if "triage" not in state["steps"]:
+        return
+    groups = load_triage(work, "patch save")["groups"]
+    names = [f"group-{number}" for number in range(1, len(groups) + 1)] if isinstance(groups, list) else []
+    missing = [name for name in names if name not in state["steps"]]
+    if missing:
+        raise ReviewError(f"patch save comes after {', '.join(missing)}; save the findings and mark the parts that "
+                          "were read, then save the fix (the worktree keeps it)")
+
+
 def run_patch(arguments):
     validate_finding_id(arguments.id)
     work = find_work(arguments)
     state = load_state(work)
+    require_groups_marked(work, state)
     if state["root_kind"] != "git":
         require_git_tool()
         folder_copy = require_folder_copy(state)

@@ -1505,8 +1505,8 @@ class ReviewScriptTest(ScriptTestCase):
 
                 error = self.read_review_error("handoff")
 
-                self.assertIn(expected or "no handoff: no step marked since the last automatic session started; "
-                              "auto mode stops without progress", error)
+                self.assertIn(expected or "no handoff: no step, fix, finding, judged file or test check saved since the "
+                              "last automatic session started; auto mode stops without progress", error)
                 self.assertEqual(self.take_handoff(), "handoff: none\n")
 
     def test_handoff_goes_after_a_stop_hook_without_background_runs(self):
@@ -1519,7 +1519,7 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertIn("automatic sessions: on, 1 of 20 in a row\n", self.review("status"))
         self.assertEqual(self.take_handoff(), "handoff: none\n")
 
-    def test_handoff_needs_a_new_step_after_an_automatic_session_started(self):
+    def test_handoff_refuses_when_an_automatic_session_saved_nothing(self):
         self.start_auto_review()
         self.review("handoff")
         self.stop_hook([])
@@ -1527,7 +1527,38 @@ class ReviewScriptTest(ScriptTestCase):
 
         error = self.read_review_error("handoff")
 
-        self.assertIn("no handoff: no step marked since the last automatic session started", error)
+        self.assertIn("no handoff: no step, fix, finding, judged file or test check saved", error)
+
+    def test_handoff_goes_on_inside_a_step_when_the_session_saved_a_result(self):
+        def save_fix(work, review):
+            (work / "fixes").mkdir(exist_ok=True)
+            (work / "fixes" / "B1.patch").write_text("patch\n")
+
+        def save_finding(work, review):
+            review["sections"] = {"correctness": {"findings": [{"id": "B1"}]}}
+
+        def save_judged_file(work, review):
+            review["groups"][0]["judged"] = {"clarity": ["src/app.py"]}
+
+        def save_test_check(work, review):
+            review["sections"] = {"tests": {"mutations": [{"result": "caught"}]}}
+
+        for save_result in (save_fix, save_finding, save_judged_file, save_test_check):
+            with self.subTest(result=save_result.__name__):
+                work = self.start_auto_review()
+                review = json.loads((work / "review.json").read_text())
+                review["groups"][0]["judged"] = {}
+                review["sections"] = {}
+                (work / "review.json").write_text(json.dumps(review))
+                self.review("handoff")
+                self.stop_hook([])
+                self.assertEqual(self.take_handoff(), "handoff: go\n")
+                self.assertIn("no handoff:", self.read_review_error("handoff"))
+
+                save_result(work, review)
+                (work / "review.json").write_text(json.dumps(review))
+
+                self.assertIn("handoff: set;", self.review("handoff"))
 
     def test_handoff_refuses_after_max_automatic_sessions_in_a_row(self):
         work = self.start_auto_review("--max", "1")
@@ -2389,6 +2420,22 @@ class ReviewScriptTest(ScriptTestCase):
         else:
             self.review("patch", "save", "B2")
         return list(self.CALC_LINES)
+
+    def test_patch_save_refuses_while_a_part_is_not_marked_and_keeps_the_fix(self):
+        self.write("src/calc.py", "".join(self.CALC_LINES))
+        work = self.write_one_group_review()
+        worktree = self.create_worktree()
+        self.edit_calc_line(worktree, 4, "VALUE_5 = 50\n")
+        write_steps(work, ["triage", "baseline"])
+
+        error = self.read_review_error("patch", "save", "B1")
+
+        self.assertIn("patch save comes after group-1; save the findings and mark the parts that were read", error)
+        self.assertEqual((worktree / "src/calc.py").read_text().splitlines()[4], "VALUE_5 = 50")
+
+        write_steps(work, ["triage", "baseline", "group-1"])
+        self.review("patch", "save", "B1")
+        self.assertTrue((work / "fixes" / "B1.patch").is_file())
 
     def test_patch_save_refuses_a_fix_that_changes_or_touches_lines_of_another_finding(self):
         cases = ((4, "line 5"), (5, "line 6"))
