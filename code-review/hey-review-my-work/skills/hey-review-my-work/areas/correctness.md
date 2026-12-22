@@ -30,8 +30,10 @@ Each changed hunk, in this order; each item has a missing form as well as a wron
    has a bound) [Holzmann 2; CWE-835]. Unbounded work an outside actor drives is Security.
 3. Checking and edge cases: per changed condition, input, loop and collection, the equivalence classes and
    boundaries the domain produces (fixtures, configured limits, documented ranges, type limits reachable from an
-   entry point): on, just below and just above each boundary; empty, one, many; absent or null; out-of-domain
-   values that must be rejected [SWEBOK testing 3.1; Google]. Values no entry point produces are not candidates.
+   entry point): on, just below and just above each boundary; empty, one, many; absent or null; a collection whose
+   only element is empty (`[""]`, `[null]`, `[{}]`), apart from the empty collection; the default value a schema,
+   form or editor fills in for a field or a list item; out-of-domain values that must be rejected [SWEBOK testing
+   3.1; Google]. Values no entry point, schema or editor produces are not candidates.
 4. Values: overflow, truncation, division by zero, naming the operation [CERT INT32-C]; binary floating point for
    money or exact counts, and equality on floating point results [Python tutorial 15; CWE-1077]; stored and
    exchanged times in UTC, a monotonic clock for durations, daylight-saving arithmetic [.NET date and time; Go

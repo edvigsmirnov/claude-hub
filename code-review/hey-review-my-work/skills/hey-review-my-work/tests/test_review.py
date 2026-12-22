@@ -292,7 +292,7 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertEqual(lines[2], "estimate: one group of this size grows the context ~182.8k tokens (from code "
                                    "reviews); start ~53.0k; fits one session of ~200.0k: no")
 
-    def test_estimate_of_documents_only_packs_them_into_a_session_with_the_stand_in_model(self):
+    def test_estimate_of_documents_only_packs_them_into_a_session_with_the_work_model(self):
         folder = self.write_estimate_folder(source_lines=0, docs_lines=50)
         (folder / "a.py").unlink()
 
@@ -301,7 +301,7 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertEqual(lines[1:], [
             "estimate: reading ~0.1k tokens, code ~0.0k, other work ~0.1k; sessions 1 (~80.0k tokens each, the "
             "triage's packing)",
-            "estimate: one group of this size grows the context ~136.1k tokens (provisional, from code reviews); "
+            "estimate: one group of this size grows the context ~43.3k tokens (provisional, from 5 runs); "
             "start ~53.0k; fits one session of ~350.0k: yes",
         ])
 
@@ -757,8 +757,8 @@ class ReviewScriptTest(ScriptTestCase):
 
     def write_two_group_review(self, code_tokens):
         work, state = self.init_review("--whole")
-        files = state["files"][:2]
-        self.assertEqual(len(files), 2, "init listed fewer than two files")
+        files = [entry for entry in state["files"] if entry["lens"] == "code"][:2]
+        self.assertEqual(len(files), 2, "init listed fewer than two code files")
         for entry in files:
             entry["tokens"] = code_tokens
         state["steps"] = ["triage", "baseline"]
@@ -5357,8 +5357,7 @@ class OtherWorkTriageTest(OtherWorkTriageBase):
             "clarity 0 of 2",
             f"  group-1 ~{review.format_tokens(tokens)} session 1  Level 1",
             "next: group-1 Level 1 (session 1 of 1)",
-            f"next group expected context growth: ~{review.format_tokens(review.estimate_group_context(tokens))} "
-            "tokens (provisional, from code reviews); context now: unknown",
+            "next group expected context growth: ~43.3k tokens (provisional, from 5 runs); context now: unknown",
             "patches: none; applied: none",
             "artifact: none",
             "worktree: none",
@@ -6100,22 +6099,22 @@ class ClassingTest(unittest.TestCase):
 
 class GroupModelTest(unittest.TestCase):
     """A group's growth: the code model when it has code, else the work model's median for its place in the
-    session, else the code model as a stand-in."""
-
-    def test_without_recorded_groups_the_code_model_stands_in(self):
-        with mock.patch.dict(review.WORK_GROUP_GROWTH_TOKENS, {"first": None, "later": None}):
-            result = review.estimate_group_growth(0, 9_500, 1)
-
-        self.assertEqual(result, (review.estimate_group_context(9_500), "provisional, from code reviews"))
+    session, and at least the group's reading size."""
 
     def test_recorded_medians_apply_by_place_in_the_session(self):
-        cases = [(1, 1, 60_000, "provisional, from 1 run"), (2, 3, 25_000, "provisional, from 3 runs"),
-                 (5, 3, 25_000, "provisional, from 3 runs")]
-        for position, runs, growth, label in cases:
-            with self.subTest(position=position, runs=runs), \
+        for position, growth in [(1, 60_000), (2, 25_000), (5, 25_000)]:
+            with self.subTest(position=position), \
                     mock.patch.dict(review.WORK_GROUP_GROWTH_TOKENS, {"first": 60_000, "later": 25_000}), \
-                    mock.patch.object(review, "WORK_MODEL_RUNS", runs):
-                self.assertEqual(review.estimate_group_growth(0, 9_500, position), (growth, label))
+                    mock.patch.object(review, "WORK_MODEL_RUNS", 3):
+                self.assertEqual(review.estimate_group_growth(0, 9_500, position),
+                                 (growth, "provisional, from 3 runs"))
+
+    def test_work_group_larger_than_the_median_grows_by_its_reading_size(self):
+        cases = [(1, 60_000, 60_000), (1, 60_001, 60_001), (2, 200_000, 200_000)]
+        for position, work_tokens, growth in cases:
+            with self.subTest(position=position, work_tokens=work_tokens), \
+                    mock.patch.dict(review.WORK_GROUP_GROWTH_TOKENS, {"first": 60_000, "later": 25_000}):
+                self.assertEqual(review.estimate_group_growth(0, work_tokens, position)[0], growth)
 
     def test_group_with_code_uses_the_code_model_over_all_its_tokens(self):
         with mock.patch.dict(review.WORK_GROUP_GROWTH_TOKENS, {"first": 60_000, "later": 25_000}):

@@ -93,5 +93,12 @@ runs in another worktree, so the saved file outlives a temporary one; `criteria`
 - The field's report section lists every criterion of the saved file in `criteria`, each with its `name` and
   `result`: met, the findings it gave, or why it did not fit the work.
 - A criterion marked `Understood: named only` never carries a finding alone: what it points at goes to `judgement`.
-- Field criteria rank after the task and the project's rules (`common.md` § Rule sources); a finding's `impact`
-  opens with `Field criterion (<name>): ...`.
+- A criterion that asks for a convention, a consistent form or a repeated value is judged by a count per group of like
+  items (addresses, names, ids or tags of one kind and folder): how many follow each form, with the search that
+  counted them. Listing the items is not enough: without the count, the odd one among its siblings goes unseen.
+- Before an absence becomes a finding, compare the criterion with the work's stage: what the work says it settles, and
+  what it leaves to a named later part. A part the work leaves for later in its own words does not fit yet; record
+  that as the criterion's `result` with the quoted line. An absence is a finding when a decision of this work
+  depends on the missing part, or when the work neither has the part nor says where it comes.
+- Field criteria rank after the task and the project's rules (`common.md` § Rule sources); a finding's `impact` ends
+  with the criterion by its name as the basis.

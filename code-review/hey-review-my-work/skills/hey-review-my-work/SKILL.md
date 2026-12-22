@@ -290,7 +290,9 @@ high-risk group without its `secondPass` record.
 or stored record that crosses two groups (from `new-imports` and `candidates.md`): fields, units, null and empty
 meaning, error cases. Where code reads other work (keys, ids, units, value ranges, file names), compare the data's
 dictionary with a search of the code (`grep` or `ast-grep` for each key). A mismatch is proven like any finding and
-filed by its effect. Then `mark seams`, also when nothing crosses (`checked` says so).
+filed by its effect. Each pair compared and found sound gets one `checked` sentence in the `task` section of
+`<work>/review.json` that names both sides ("Every unit id in the level files exists in the unit table the code
+loads"); when nothing crosses, one sentence there says so. Then `mark seams`.
 
 **Test pass**, after the last group when `tests` applies, before § 5: `flows/code.md` § Test pass, then
 `mark tests`. It starts a fresh session by the same stop rule.
@@ -310,7 +312,8 @@ in `areas/proof.md`; `build_report.py` refuses a method the area does not take.
 - **Pattern sweep:** for every proven finding, search the whole repository or work for the same pattern (same call,
   query shape, misuse or defect). Each confirmed hit goes into the finding's `also` list; a hit in a part the change
   did not touch makes a separate finding, with `"origin": "pre-existing"` in a diff review.
-- A candidate the proof does not confirm is dropped and appears nowhere in the report. Two exceptions, neither a
+- A candidate the proof does not confirm is dropped, with its reason in `candidates.md` (`areas/proof.md`
+  § Dropping a candidate), and appears nowhere in the report. Two exceptions, neither a
   finding and neither changing the verdict: a suspected security hole, data loss or data corruption that no
   available means can prove goes into `questions` as `Unproven risk: <what>, <what was tried>, <what would prove
   it>`; a point of other work with an opened criterion but no proof from the work goes to `judgement`.
@@ -329,15 +332,19 @@ included, ignored ones (installed dependencies) left out; outside git it makes a
 unedited worktree to the current state and makes a missing one again. In a repository too large to check out whole
 (a game client with its binary assets), and when the proofs need no full build, use `worktree create --sparse
 [<path> ...]`: it checks out only the review's files and the paths given, and run again with more paths it adds
-them. For each `blocker` and `should-fix` finding:
-edit the worktree or copy, rerun the proof there, then `patch save <ID>`, which writes `<work>/fixes/<ID>.patch` and
-resets the worktree or copy. Two fixes that change the same or neighbouring lines conflict when applied one after
-the other, so `patch save` and `mark fixes` refuse them: save both as one patch of the first finding, as the refusal
-says, and point the second finding's solution `patch` at it; `apply` takes it for both. Set the solution's `patch` to
-`fixes/<ID>.patch` and its `verified` to what ran and
-what it showed; a fix whose proof cannot run again starts `verified` with `Not run:` and the reason. A `nit` fix may
-use `Not run:` when the build checks it. Linked dependencies, servers and heavy installs: `flows/code.md` § Fixes.
-Run `worktree remove` when all fixes are saved (it removes the base worktree too), then `mark fixes`.
+them. For each `blocker` and `should-fix` finding: edit the worktree or copy, rerun the proof there, then `patch
+save <ID>`, which writes `<work>/fixes/<ID>.patch` and resets the worktree or copy. Two fixes that change the same
+or neighbouring lines conflict when applied one after the other, so `patch save` and `mark fixes` refuse them: save
+both as one patch of the first finding, as the refusal says, and point the second finding's solution `patch` at it;
+`apply` takes it for both. A fix is checked with the other findings' defects still in place, and one of them can
+hide its effect: the proof still shows the old result although the fix is right. Then rerun the proof on an input
+the other defect does not reach, or `git apply` the other finding's saved patch in the worktree for the check and
+take it out again with `git apply -R` before `patch save`, since `patch save` stores every change in the worktree;
+`verified` names the other finding. Set the solution's `patch` to `fixes/<ID>.patch` and its `verified` to what ran
+and what it showed; a fix whose proof cannot run again starts `verified` with `Not run:` and the reason. A `nit` fix
+may use `Not run:` when the build checks it. Linked dependencies, servers and heavy installs: `flows/code.md` §
+Fixes; serialized content data: `flows/work.md` § Fixes. Run `worktree remove` when all fixes are saved (it removes
+the base worktree too), then `mark fixes`.
 
 ## 6. Report
 

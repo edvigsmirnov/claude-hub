@@ -124,7 +124,10 @@ merge its candidates before proving. Record `groups[n-1].secondPass` as `Ran: <w
 ## Test pass
 
 1. Run `test-map`, with `--coverage <file>` when the repository writes an lcov or Cobertura report for this code.
-   Confirm each reference by reading the test lines that use the file, then record `testMap`.
+   Confirm each reference by reading the test lines that use the file, then record `testMap`. `test-map` finds a
+   test by the names it mentions, so code that tests reach only from outside (an HTTP route, a command, a message, a
+   screen) is listed `unreferenced`: before calling such a file `untested`, search the tests for the route, command
+   or message that leads to it, and record it `tested` with those tests when one runs it.
 2. Write one mutation per `tested` file into a spec and run `mutate` once, in the background when the tests take
    minutes. A rerun of `mutate` replaces the earlier result of the same mutation; a stopped `mutate` is undone by the
    next command that uses the worktree.

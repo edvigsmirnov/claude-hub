@@ -86,6 +86,8 @@ A Task fit `missing-requirement` proof, and the record of a finding the user dec
 
 Rules the build enforces:
 
+- `location` and each `also` entry of a code area hold only `path:line` or `path:line-line`, with no words after it;
+  what stands at a further place goes into `problem`.
 - Only optional areas (`security`, `performance`, `compatibility`, `ux`, `tests`, `research` and field areas) may
   say `"applies": false`.
 - When `tests` applies, `testMap` lists every file `test-map` mapped, each `tested` file has a mutation run, each
@@ -130,12 +132,12 @@ It rejects data that breaks the contract with a list of problems: fix the data, 
 
 ## Publish
 
-With artifact tools, read their guide once per session and publish a new private page with the review title, the
-first way that works: a file-publishing tool (`publish_files`) with `<work>/report.html`; when it refuses that path,
-a copy in a folder the session may attach (its own temp folder, never the user's files); else a tool that takes the
-HTML content (`publish_version`). Run `artifact <slug> <version>`. A later run republishes the same way to the
-recorded slug with the recorded version as `base_version`, then records the new version. Without artifact tools,
-give the local path of `report.html`.
+With artifact tools, read their guide once per session and publish a new private page with the review title. Copy
+`<work>/report.html` to a folder the session may attach (its own temp folder, never the user's files) and publish
+the copy with a file-publishing tool (`publish_files`), which refuses files inside `.git/`, where the work folder
+is; without such a tool, use one that takes the HTML content (`publish_version`). Run `artifact <slug> <version>`. A
+later run republishes the same way to the recorded slug with the recorded version as `base_version`, then records
+the new version. Without artifact tools, give the local path of `report.html`.
 
 ## Chat summary
 

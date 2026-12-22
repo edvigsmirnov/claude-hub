@@ -37,11 +37,34 @@ work methods on work-lens files. `build_report.py` refuses a method the area doe
 
 - A claim the proof makes holds for the conditions it ran in; the `output` names them when they differ from use
   [NASA TA].
-- A candidate the proof does not confirm is dropped and appears nowhere in the report.
+- A proof's `output` is copied from a run made for it in this review, after the command ran; an output written from
+  what the command should print proves nothing.
+- A count names what it counts: the pattern is anchored so that headers, legends and examples of the syntax do not
+  match (`grep -c '^- \[ \] '`, not `grep -c '\[ \]'`), and the matched lines are read once before the number is used.
+- A candidate the proof does not confirm is dropped by § Dropping a candidate and appears nowhere in the report.
 - Unproven risk: a suspected security hole, data loss or data corruption that no available means can prove (it needs
   missing infrastructure, credentials or real data) goes into `questions` as `Unproven risk: <what>, <what was
   tried>, <what would prove it>`. It is never a finding and never changes the verdict.
 - A fix is verified by running the finding's proof again on the fixed copy of the code or the work.
+
+## Dropping a candidate
+
+A candidate leaves the review only for a reason that is shown, since a defect that was seen and dropped is lost for
+good. `candidates.md` keeps each dropped candidate with its reason in one line. These reasons do not hold:
+
+- "No data does this today." Reach is what the format, schema, contract or specification allows, not what one
+  fixture or the present data holds. A specification that allows two rewards of one kind has to say what happens with
+  two, whether or not a present record has them. The case is out only when a rule excludes it: a schema limit, a
+  validation, a stated non-goal.
+- "The run showed nothing", when the run could not show it: a probe that fails on base and head alike, or a fixture
+  without the case. Build the case, or prove the point another way, such as a count of the stored records in the old
+  format.
+- "The rule is stated", when the only statement is a code comment or the code itself. The code cannot be the rule it
+  is checked against; the rule stands in the task, the documents, the schema or a recorded decision (`common.md`
+  § Rule sources).
+- "It comes later", when the work itself does not say so where its reader decides.
+- "It belongs to another check." A point noticed while judging one area is noted as its own candidate under the
+  area of its effect (`common.md` § Filing) and proven there.
 
 ## Judgement list
 

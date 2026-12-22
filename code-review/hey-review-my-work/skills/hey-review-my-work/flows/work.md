@@ -12,13 +12,17 @@ where each one runs.
    file reuses it; a field without one gets its criteria built after the answers (§ Criteria).
 3. Decide the work areas: Robustness, Evidence, Fit with surroundings and Clarity always; Research adequacy only
    when the work is research or a decision record, else `areasSkipped` with the reason; Task fit and Reuse and
-   simplicity, which judge both lenses; User experience when the work has localization files (`areas/common.md`
-   § Lenses); one field area per field (`field-<name>`).
+   simplicity, which judge both lenses; User experience when the work has localization files or layout assets,
+   such as scenes and prefabs of screens (`areas/common.md` § Lenses); one field area per field (`field-<name>`).
 4. An office file is read through an installed converter, else it is excluded with that reason. A scan that needs
    a lot of memory (a whole game client, gigabytes of scenes) is named in the setup with its size and asked in the
-   Checks question.
-5. The session estimate `status` prints for groups of other work is labelled "provisional, from <n> runs" (earlier
-   reviews of other work) or, before any are recorded, "provisional, from code reviews".
+   Checks question. A picture `init` lists as too large to read still sits in a group: it is judged by its import
+   settings, its dimensions and the places that use it, or from a smaller copy made outside the project, and the
+   setup says which.
+5. `status` labels its forecast for groups of other work "provisional, from <n> runs": the median context growth of
+   the groups in <n> earlier reviews. Building the criteria of a field before `mark triage` is not in it: it adds
+   about 65k tokens to the first session (provisional, from 3 runs: 48k to 73k from `init` to `mark triage`, against
+   24k at most without a build). Take that from the first session's room when the setup names the number of sessions.
 
 ## Criteria
 
@@ -33,3 +37,9 @@ approved."
 - Read every reading unit of the group's work-lens files once: a prose section around each change (the whole file
   in a whole review), a data record with ten lines of context, an image whole.
 - Before counting anything in data, build its dictionary of field names (`areas/proof.md` § Data).
+
+## Fixes
+
+Serialized content data (such as Unity scenes, prefabs and assets) keeps spaces at line ends and a fixed key order,
+which some editing tools drop. After an edit, `git diff --stat` in the worktree shows only the lines the fix means to
+change; when it shows more, reset the file and make the edit with a script that changes only those lines.

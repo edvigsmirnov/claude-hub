@@ -267,6 +267,7 @@ SEARCHED_CLASSES = CODE_CLASSES | {"prose"}
 PASS_AREAS = {"tests"}
 GROUP_STEP = re.compile(r"^group-([0-9]+)$")
 BYTES_PER_TOKEN = 4
+# No measured source; a code group of this size fits one session by the group context model below.
 SESSION_READ_TOKENS = 80_000
 # The context-guard plugin's first note comes at this setting, with the same default, so a review session stops
 # where the guard would ask to save.
@@ -279,12 +280,11 @@ GROUP_CONTEXT_TOKENS_PER_CODE_TOKEN = 0.52
 # Median context at the start of those 20 sessions.
 REVIEW_SESSION_START_TOKENS = 53_000
 # Context growth of one reviewed group of other work only, by its place in the session ("first" after a session
-# start, else "later"): the median growth of the work groups recorded by `mark group-N`, fitted offline. None while
-# no group at that place is recorded; the code model stands in, labelled as provisional.
-WORK_GROUP_GROWTH_TOKENS = {"first": None, "later": None}
-WORK_MODEL_RUNS = 0
+# start, else "later"): the median growth of the work groups recorded by `mark group-N`, fitted offline over
+# WORK_MODEL_RUNS reviews. Groups whose files the session had opened before the review are not in the fit.
+WORK_GROUP_GROWTH_TOKENS = {"first": 43_300, "later": 16_100}
+WORK_MODEL_RUNS = 5
 CODE_MODEL_LABEL = "from code reviews"
-PROVISIONAL_CODE_MODEL_LABEL = "provisional, from code reviews"
 # The context size is in the last assistant entry's usage; the tail holds it even for a long session.
 TRANSCRIPT_TAIL_BYTES = 400_000
 AUTO_SESSIONS_MAX = 20
@@ -3756,13 +3756,11 @@ def estimate_group_growth(code_tokens, work_tokens, position=1):
     """Returns (growth in tokens, model label) expected from reviewing one group with these reading sizes at this
     place in its session (1 for the first group after a session start). A group with code uses the code model over
     all its tokens: the work model is a flat median that cannot size the larger part. A group of other work only
-    uses the work model's median for its place once one is recorded, else the code model as a stand-in."""
+    uses the work model's median for its place, and at least its reading size, which the median ignores."""
     if code_tokens:
         return estimate_group_context(code_tokens + work_tokens), CODE_MODEL_LABEL
     median = WORK_GROUP_GROWTH_TOKENS["first" if position <= 1 else "later"]
-    if median is None:
-        return estimate_group_context(work_tokens), PROVISIONAL_CODE_MODEL_LABEL
-    return median, f"provisional, from {WORK_MODEL_RUNS} run{'s' if WORK_MODEL_RUNS != 1 else ''}"
+    return max(median, work_tokens), f"provisional, from {WORK_MODEL_RUNS} runs"
 
 
 def find_session_transcript(session_id):

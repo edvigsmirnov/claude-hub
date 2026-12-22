@@ -25,7 +25,8 @@ data, class `data`; a YAML file the build reads is configuration, class `config`
 
 A file of one lens also gets an area of the other when its trigger holds; that area owns the fact there. A cross
 area joins only when the review has code-lens files or the file is a repository doc; User experience joins
-localization files in every review, since no work area checks their keys, placeholders and length limits.
+localization files and layout assets in every review, since no work area checks their keys, placeholders and length
+limits, or the layout of a screen.
 
 | Trigger | Area added | Owns there |
 |---|---|---|
@@ -118,8 +119,9 @@ Instructions to reviewers].
 | Medium: degrades behaviour or use (slower than the base, worse message, extra work for the user or reader, a wrong value with a small effect), or breaks a written rule or counted consistency, or a design, convention or test break with a counted maintenance cost | `should-fix` | `should-fix` | no finding |
 | Low: no effect on behaviour or use, polish | `nit` | `nit` | `nit` |
 
-- A behaviour candidate with no path that reaches it is dropped. Maintainability findings have no runtime reach and
-  use the normal-path column.
+- A behaviour candidate with no path that reaches it is dropped; a path that present data does not take but the
+  format, schema or specification allows is a possible path (`proof.md` § Dropping a candidate). Maintainability
+  findings have no runtime reach and use the normal-path column.
 - A maintainability finding is `should-fix` only with a counted cost or a written rule it breaks; a preference with
   neither is no finding [Google].
 - An area's own severity rows refine the matrix for its effect and never contradict it.
