@@ -18,7 +18,8 @@ minutes                    Claude working time since the last LOG.md line
 growth                     first estimate, minutes logged, phase count
 handoff                    next session by itself; counted in sessions.json
 ```
-All but hook take --dir PATH (start folder) and --task TASK.
+All but hook take --dir PATH (start folder) and --task TASK. Beside it,
+`progress.py run "TITLE" -- COMMAND` shows a long run above the prompt.
 
 ## split
 MAP is a JSON list of [first line, last line, target], 1-based and
@@ -26,4 +27,3 @@ inclusive; target is NOTES.md, notes/[id].md or drop, and the list
 covers every source line once. --source FILE splits another file than
 NOTES.md. Without --write it prints the plan; with it, it keeps the
 original in scratch/ and checks that no line is lost.
-Tests: python3 -m unittest discover -s [skill dir]/tests
