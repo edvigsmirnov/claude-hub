@@ -32,8 +32,9 @@ follow the flows below.
 
 1. Per part, list the files that differ between the installed part and the hub part (`diff -rq`), ignoring
    `tsconfig.json` and `.claude-plugin/types/` in a plugin folder: Claude Code writes them when it loads a mod.
-2. Copy the hub part over the installed part, keeping those two. New parts: copy. An installed part the hub item
-   no longer has: ask before deleting.
+2. Copy the hub part over the installed part, keeping those two, skills before plugins: a running session loads a
+   replaced plugin at once, and the plugin needs the script of its own version. New parts: copy. An installed part
+   the hub item no longer has: ask before deleting.
 3. Check as in Install step 4.
 
 ## Remove `<item path>`
