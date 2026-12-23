@@ -56,8 +56,8 @@ header.report { display: grid; gap: 14px; }
 
 .matrix-wrap { overflow-x: auto; }
 table.matrix { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-.matrix th, .matrix td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
-.matrix th:first-child, .matrix td:first-child { text-align: left; }
+.matrix th, .matrix td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.matrix th, .matrix td:first-child { white-space: nowrap; }
 .matrix thead th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
 .matrix a { color: var(--fg); text-decoration: none; }
 .matrix a:hover { color: var(--accent); }

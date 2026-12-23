@@ -830,10 +830,11 @@ def read_sample(**changes):
     return data
 
 
-def render_dom(data):
+def render_dom(data, probe=""):
+    """Returns the page's DOM after its scripts ran; probe is HTML added at the end of the body."""
     with tempfile.TemporaryDirectory(prefix="report render ") as folder:
         page = Path(folder) / "report.html"
-        page.write_text(render_page(data), encoding="utf-8")
+        page.write_text(render_page(data).replace("</body>", f"{probe}</body>"), encoding="utf-8")
         result = subprocess.run(
             [CHROME, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={folder}/profile",
              "--host-resolver-rules=MAP * ~NOTFOUND", "--dump-dom", page.as_uri()],
@@ -993,6 +994,27 @@ class RenderTest(unittest.TestCase):
     def test_page_ends_with_next_line(self):
         self.assertIn('<p class="next"><strong>Next: </strong>Fix: /hey-review-my-work-fix all or '
                       '/hey-review-my-work-fix T1 D1; Questions: 1 open, listed above</p></main>', self.dom)
+
+
+MATRIX_WIDTH_PROBE = """<script>
+const wrap = document.querySelector(".matrix-wrap");
+document.body.dataset.matrixWidths = `${wrap.scrollWidth} ${wrap.clientWidth}`;
+</script>"""
+
+
+@unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")
+class LongMatrixRenderTest(unittest.TestCase):
+
+    def test_matrix_with_many_findings_in_one_section_fits_the_page_width(self):
+        data = read_sample()
+        data["sections"]["correctness"]["findings"] = [make_finding(f"B{number}") for number in range(1, 81)]
+        dom = render_dom(data, MATRIX_WIDTH_PROBE)
+        self.assertIn('<td class="n-should-fix">80 <a', dom)
+        widths = re.search(r'data-matrix-widths="(\d+) (\d+)"', dom)
+        self.assertIsNotNone(widths, "the width probe did not run")
+        table_width, visible_width = map(int, widths.groups())
+        self.assertGreater(visible_width, 0)
+        self.assertEqual(table_width, visible_width)
 
 
 @unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")
