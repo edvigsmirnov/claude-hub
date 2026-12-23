@@ -6,6 +6,7 @@ import { registerProgress, startProgress } from './progress'
 const COMMAND_NAME = 'hey-lets-work-fresh-session'
 const RETRY_DELAY_MS = 300
 const RETRY_COUNT = 20
+const SAVING_SESSION_KEY = 'savingSession'
 const FALLBACK_TEXT = `${COMMAND_NAME} failed; run /hey-lets-work-save, /clear and /hey-lets-work-pickup by hand.`
 
 type TaskState = { state: string; isStale: boolean }
@@ -24,6 +25,10 @@ export const register: Register = on => {
     })
     await startPlan($)
     await startProgress($)
+    // A plugin file replaced during a turn reloads the plugin at the turn end and ends the calls of the old version,
+    // so the new version finishes what the old one left or had only begun.
+    void takeHandoff($, 'reload', false)
+    await remindOfSave($)
     return next(e)
   })
 
@@ -31,6 +36,7 @@ export const register: Register = on => {
     const taskState = await readTaskState($)
     if (taskState === undefined || taskState.isStale) {
       isWaitingForSave = true
+      await $.store.set(SAVING_SESSION_KEY, await $.session.id())
       void runWhenIdle($, () => $.command.run({ command: 'hey-lets-work-save', args: '' }))
       return { text: 'Saving the task, then clearing the context and continuing.' }
     }
@@ -48,6 +54,7 @@ export const register: Register = on => {
       if (e.reason === 'answer') {
         void runWhenIdle($, () => clearAndContinue($, 'halted'))
       } else {
+        await $.store.set(SAVING_SESSION_KEY, '')
         $.ui.toast(`${COMMAND_NAME}: save turn ended (${e.reason}); context kept.`)
       }
     } else {
@@ -55,6 +62,17 @@ export const register: Register = on => {
     }
     return result
   })
+}
+
+// A plugin file replaced during the save turn ends the call that would clear the context. The version loaded then
+// cannot see how the turn ended, so it leaves the clear to the user.
+async function remindOfSave($: EngineInterface) {
+  const savingSession = await $.store.get(SAVING_SESSION_KEY).catch(() => undefined)
+  if (savingSession !== (await $.session.id())) {
+    return
+  }
+  await $.store.set(SAVING_SESSION_KEY, '')
+  $.ui.toast(`${COMMAND_NAME}: the plugin was updated during the save; run the command again to clear the context.`)
 }
 
 // `taskview.py handoff` leaves the marker when automatic sessions go on; `handoff take` decides at the turn end
