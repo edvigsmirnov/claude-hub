@@ -60,7 +60,7 @@ function makeLongPlay(finished: { result: string; seconds: number }[]) {
 
 // Stands for the machine: progress files, the process list and the task's status. Tests change its fields.
 function fakeMachine(on: any, files: Record<string, unknown>, storedShort?: boolean) {
-  const machine = { files, livePids: ['20'], step: 'step 2.1, the row (1 of 2)' }
+  const machine = { files, livePids: ['20'], hasTask: true, step: 'step 2.1, the row (1 of 2)' }
   const clock = mock.clock(on, { now: START_MS })
   mock.store(on, storedShort === undefined ? {} : { isProgressShort: storedShort })
   mock.env(on, { HOME: '/home/user' })
@@ -70,7 +70,9 @@ function fakeMachine(on: any, files: Record<string, unknown>, storedShort?: bool
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '10', CLAUDE_PLUGIN_ROOT: '/plugin' } }))
   on('process.run', (_: unknown, e: any) => {
     const isKill = e.argv[0] === 'kill'
-    const status = `Active task \`demo\`. Status:\nPhase: 2 of 3 — build, ${machine.step}\n`
+    const status = machine.hasTask
+      ? `Active task \`demo\`. Status:\nPhase: 2 of 3 — build, ${machine.step}\n`
+      : 'No active task.\n'
     return {
       value: {
         exitCode: isKill && !machine.livePids.includes(e.argv[2]) ? 1 : 0,
@@ -135,6 +137,19 @@ for (const surface of ['terminal', 'desktop']) {
     const lines = (await readTexts(await mountRow($, clock, surface))).split('\n')
 
     expect(lines).toContain('lint, 25 files, running for 1 min 42 s')
+  })
+}
+
+for (const surface of ['terminal', 'desktop']) {
+  test(`a counted run shows only its total until the first item is finished, ${surface}`, async ($, on) => {
+    const run = { ...TESTS_RUN, title: 'lint', unit: 'files', done: 0, total: 25 }
+    const { machine, clock } = fakeMachine(on, { 'run-20.json': run })
+    const ui = await mountRow($, clock, surface)
+    expect((await readTexts(ui)).split('\n')).toContain('lint, 25 files, running for 1 min 42 s')
+
+    machine.files = { 'run-20.json': { ...run, done: 1 } }
+    await clock.advance(TICK_MS)
+    expect(await readTexts(ui)).toContain('1 of 25 files, running for 1 min 44 s')
   })
 }
 
@@ -295,14 +310,44 @@ test('Less leaves one line per run and More brings the details back', async ($, 
   expect(await readTexts(ui)).toContain('m4, m5, m6 and 1 more')
 })
 
-test('the terminal frames the details and not the short form', async ($, on) => {
+test('the terminal frames the details and the short form', async ($, on) => {
   const { clock } = fakeMachine(on, { 'play.json': PLAY_RUN })
   const ui = await mountRow($, clock)
   expect(await readBorders(ui)).toEqual(['round'])
 
   await ui.press({ key: 'length' })
-  expect(await readBorders(ui)).toEqual([])
+  expect(await readBorders(ui)).toEqual(['round'])
 })
+
+for (const isStoredShort of [false, true]) {
+  test(`a single line has a frame and no button, ${isStoredShort ? 'short' : 'long'} form`, async ($, on) => {
+    const { machine, clock } = fakeMachine(on, { 'run-20.json': TESTS_RUN }, isStoredShort)
+    machine.hasTask = false
+    const ui = await mountRow($, clock)
+
+    expect(await readTexts(ui)).toContain('suite, 50 of 200 tests')
+    expect(await readBorders(ui)).toEqual(['round'])
+    expect(await ui.findAll({ key: 'length' })).toEqual([])
+  })
+}
+
+for (const [detail, run, hasTask] of [
+  ['a current item', { ...TESTS_RUN, now: 'test_b' }, false],
+  ['a failure', { ...TESTS_RUN, failed: ['test_a'] }, false],
+  ['finished items', { ...TESTS_RUN, items: [{ name: 'm0', result: 'ok' }] }, false],
+  ['items ahead', { ...TESTS_RUN, items: [{ name: 'm0' }] }, false],
+  ['a task', TESTS_RUN, true],
+] as const) {
+  test(`a run with ${detail} has the button in both forms`, async ($, on) => {
+    const { machine, clock } = fakeMachine(on, { 'run-20.json': run })
+    machine.hasTask = hasTask
+    const ui = await mountRow($, clock)
+    expect(await ui.findAll({ key: 'length' })).toHaveLength(1)
+
+    await ui.press({ key: 'length' })
+    expect(await ui.findAll({ key: 'length' })).toHaveLength(1)
+  })
+}
 
 test('the desktop app gets no frame', async ($, on) => {
   const { clock } = fakeMachine(on, { 'play.json': PLAY_RUN })

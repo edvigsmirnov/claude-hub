@@ -181,27 +181,28 @@ export function registerProgress(on: On) {
     }
 
     // The terminal draws the row right under the chat, so an empty line and a frame set it apart.
-    const frame = isShort ? {} : ({ borderStyle: 'round', borderDimColor: true, paddingX: 1 } as const)
-    const layout = isTerminal ? { marginTop: 1, ...frame } : ({ gap: 'sm' } as const)
+    const layout = isTerminal
+      ? ({ marginTop: 1, borderStyle: 'round', borderDimColor: true, paddingX: 1 } as const)
+      : ({ gap: 'sm' } as const)
+    const shownRuns = runs.map(run => ({ run, view: describeRun(run) }))
+    const isTaskKnown = taskLine !== '' && !isPlanShown()
+    const hasDetails = isTaskKnown || shownRuns.some(({ run, view }) => hasRunDetails(run, view))
 
     return (
       <Box flexDirection="column" {...layout}>
-        {runs.map((run, index) => {
-          const view = describeRun(run)
-          return (
-            <Box flexDirection="column">
-              <Box gap={1}>
-                {drawHead(run, view)}
-                {index === 0 && <Button key="length" label={isShort ? 'More' : 'Less'} onPress={toggleLength} />}
-              </Box>
-              {!isShort && run.now !== undefined && drawNow(run)}
-              {!isShort && view.failed.length > 0 && drawLine('failed', view.failed.slice(-FAILED_COUNT).join(', '), 'error')}
-              {!isShort && view.recent.length > 0 && drawLine('done', view.recent.map(formatItem).join('  |  '))}
-              {!isShort && view.ahead.length > 0 && drawLine('next', formatAhead(view.ahead))}
+        {shownRuns.map(({ run, view }, index) => (
+          <Box flexDirection="column">
+            <Box gap={1}>
+              {drawHead(run, view)}
+              {index === 0 && hasDetails && <Button key="length" label={isShort ? 'More' : 'Less'} onPress={toggleLength} />}
             </Box>
-          )
-        })}
-        {!isShort && taskLine !== '' && !isPlanShown() && drawLine('task', taskLine)}
+            {!isShort && run.now !== undefined && drawNow(run)}
+            {!isShort && view.failed.length > 0 && drawLine('failed', view.failed.slice(-FAILED_COUNT).join(', '), 'error')}
+            {!isShort && view.recent.length > 0 && drawLine('done', view.recent.map(formatItem).join('  |  '))}
+            {!isShort && view.ahead.length > 0 && drawLine('next', formatAhead(view.ahead))}
+          </Box>
+        ))}
+        {!isShort && isTaskKnown && drawLine('task', taskLine)}
       </Box>
     )
   })
@@ -217,11 +218,17 @@ type RunView = {
   isQuiet: boolean
 }
 
+// Whether the run has lines below its first one, which the short form leaves out.
+function hasRunDetails(run: Run, view: RunView): boolean {
+  return run.now !== undefined || view.failed.length > 0 || view.recent.length > 0 || view.ahead.length > 0
+}
+
 function describeRun(run: Run): RunView {
   const items = run.items ?? []
   const finished = items.filter(item => item.result !== undefined)
   const isCountedByItems = run.done === undefined && items.length > 0
-  const done = isCountedByItems ? finished.length : run.done
+  // A count that stands at 0, as in a linter that loads the whole project first, would look like a stuck run.
+  const done = (isCountedByItems ? finished.length : run.done) || undefined
   const planned = isCountedByItems ? items.length : (run.total ?? undefined)
   // A planned count below the finished one is out of date: no bar and no time left from it.
   const total = planned !== undefined && planned >= (done ?? 0) ? planned : undefined

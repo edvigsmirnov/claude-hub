@@ -45,9 +45,10 @@ the panel, it stays closed for that task until `/hey-lets-work-plan`, which open
 
 During a long run the plugin shows its progress above the prompt, in the terminal and in the desktop app: finished and
 planned count, running time, the current item and its step, failures, the last results and what comes next. A run of 20
-or more items also gets a bar and an estimate of the time left; a run whose finished items cannot be counted, such as a
-lint, shows only how many it has. The terminal draws a box around it. "Less" leaves one line per run without the box; the
-display goes away when the run ends. Within a task, Claude starts runs over two minutes through `progress.py`, which keeps a small file per run in
+or more items also gets a bar and an estimate of the time left. Until the first item is finished, and in a run whose
+finished items cannot be counted, only the planned count shows. The terminal draws a box around it. "Less" leaves one
+line per run and shows only when there are more lines to hide; the display goes away when the run ends. Within a task,
+Claude starts runs over two minutes through `progress.py`, which keeps a small file per run in
 `~/.cache/hey-lets-work/progress/`. Any other script can write such a file too; the head of `progress.py` lists its
 fields.
 
