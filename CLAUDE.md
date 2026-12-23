@@ -109,6 +109,10 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
   - `$.session.surfaces()` is `["terminal"]` in the terminal; in the desktop app `["desktop"]` for the chat in
     front and `[]` for a chat in the background and at `session.start`. A prompt submitted after a clear runs, also
     in a background desktop chat, which keeps its title and sidebar entry.
+- A plugin file replaced during a turn reloads the plugin right after `turn.complete` settles (Claude Code 2.1.356):
+  a call of the old version that still runs fails and its `catch` runs, but a toast from there never shows; a process
+  it started runs on and its result is lost. `session.start` is raised again for the new version, which has to finish
+  such work.
 - Drawing facts for mods, probed on Claude Code 2.1.355:
   - `AbovePrompt` draws at every width in both hosts and updates while idle. A `Pane` that the mod opens by itself
     needs 144 terminal columns and takes almost half the window unless `$.ui.open` names `columns` (seen in the
