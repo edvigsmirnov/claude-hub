@@ -13,12 +13,16 @@ const PLAN = {
   groupsDone: 1,
   groups: 4,
   findings: 7,
+  findingsPerSection: [
+    { name: 'Correctness', count: 5 },
+    { name: 'Tests', count: 2 },
+  ],
   steps: [
     { id: 'triage', state: 'done' },
     { id: 'baseline', state: 'done' },
     { id: 'group-1', number: 1, name: 'Orders', state: 'done', candidates: 12 },
     { id: 'group-2', number: 2, name: 'Stock', state: 'begun', sessionsAhead: 0 },
-    { id: 'group-3', number: 3, name: 'Prices', state: 'now', sessionsAhead: 0, activity: 'proving', since: START_SECONDS - 720 },
+    { id: 'group-3', number: 3, name: 'Prices', state: 'now', sessionsAhead: 0, activity: 'proving', since: START_SECONDS - 720, stepSince: START_SECONDS - 1800 },
     { id: 'group-4', number: 4, name: 'Invoices', state: 'ahead', sessionsAhead: 1 },
     { id: 'report', state: 'ahead' },
   ],
@@ -113,6 +117,7 @@ for (const surface of ['terminal', 'desktop']) {
     expect((await readTexts($, PANE, surface)).filter(text => text !== '')).toEqual([
       'Review of shop',
       '1 of 4 parts done, 7 findings',
+      'Correctness 5, Tests 2',
       '✓',
       'Setup',
       '✓',
@@ -126,7 +131,7 @@ for (const surface of ['terminal', 'desktop']) {
       '▶',
       '3 Prices',
       'this session',
-      'proving, 12 min',
+      'proving 12 min, 30 min in total',
       '4 Invoices',
       'next session',
       'Report',
@@ -134,13 +139,25 @@ for (const surface of ['terminal', 'desktop']) {
   })
 }
 
+test('a review without findings has no line between its totals and its steps', async ($, on) => {
+  const { clock } = fakeMachine(on, { ...PLAN, findings: 0, findingsPerSection: [] })
+  await startSession($, clock)
+
+  expect((await readTexts($, PANE)).slice(0, 3)).toEqual(['Review of shop', '1 of 4 parts done, 0 findings', '✓'])
+})
+
 for (const [name, change, expected] of [
   ['without a recorded activity shows only its session', { sessionsAhead: 0 }, ['this session']],
   ['forecast for the next session shows that', { sessionsAhead: 1 }, ['next session']],
   [
     'in work belongs to this session whatever the forecast',
-    { sessionsAhead: 1, activity: 'reading', since: START_SECONDS - 60 },
-    ['this session', 'first reading, 1 min'],
+    { sessionsAhead: 1, activity: 'reading', since: START_SECONDS - 60, stepSince: START_SECONDS - 60 },
+    ['this session', 'first reading 1 min'],
+  ],
+  [
+    'without activities shows its time alone',
+    { sessionsAhead: 0, activity: null, since: START_SECONDS - 60, stepSince: START_SECONDS - 60 },
+    ['this session', '1 min'],
   ],
 ] as const) {
   test(`a current part ${name}`, async ($, on) => {

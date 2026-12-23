@@ -81,10 +81,11 @@ Optional tools:
 
 The report names the fallback used for each missing tool.
 
-A review planned for two or more sessions shows its plan in a side panel: the finished parts, the one in work with
-what is being done there, and those ahead with the session they are expected in. A terminal under 144 columns shows
-one line above the prompt instead. The panel closes with the report; once you close it, it stays closed for that
-review until `/hey-review-my-work-plan`, which opens it at any width and for a review of one session too.
+A review planned for two or more sessions shows its plan in a side panel: the findings per category, the finished
+parts, the one in work with what is being done there and for how long, and those ahead with the session they are
+expected in. A terminal under 144 columns shows one line above the prompt instead. The panel closes with the report;
+once you close it, it stays closed for that review until `/hey-review-my-work-plan`, which opens it at any width and
+for a review of one session too.
 
 Each review keeps its report and fix patches in a folder under `.git/hey-review-my-work/`
 (`~/.cache/hey-review-my-work/` outside git), and its worktrees under `~/.cache/hey-review-my-work/worktrees/`. Your

@@ -16,6 +16,9 @@ export const register: Register = on => {
       description: 'Clear the context, continue the review.',
     })
     await startPanel($)
+    // A plugin file replaced during a turn reloads the plugin at the turn end and ends the calls of the old version,
+    // so the new version finishes what the old one left or had only begun.
+    void takeHandoff($, 'reload', false)
     return next(e)
   })
 

@@ -32,6 +32,7 @@ type Step = {
   sessionsAhead?: number
   activity?: string | null
   since?: number
+  stepSince?: number
 }
 
 // What `review.py progress` prints; describe_progress there documents the fields.
@@ -42,6 +43,7 @@ type Progress = {
   groupsDone: number
   groups: number
   findings: number
+  findingsPerSection: { name: string; count: number }[]
   steps: Step[]
 }
 
@@ -113,7 +115,9 @@ export function registerPanel(on: On) {
               <Text dimColor>{describeStep(step)}</Text>
             </Box>
           </Box>
-          {step.state === 'now' && step.since !== undefined && <Text>{describeActivity(step, step.since)}</Text>}
+          {step.state === 'now' && step.since !== undefined && (
+            <Text>{describeActivity(step, step.since, step.stepSince ?? step.since)}</Text>
+          )}
         </Box>
       </Box>
     )
@@ -124,6 +128,7 @@ export function registerPanel(on: On) {
           Review of {progress.root}
         </Text>
         <Text>{describeTotals(progress)}</Text>
+        {progress.findingsPerSection.length > 0 && <Text dimColor>{describeSections(progress)}</Text>}
         <Box flexDirection="column" marginTop={1}>
           {progress.steps.map(drawStep)}
         </Box>
@@ -267,14 +272,22 @@ function describeStep(step: Step): string {
   return step.sessionsAhead === 1 ? 'next session' : `in ${step.sessionsAhead} sessions`
 }
 
-function describeActivity(step: Step, since: number): string {
-  const time = formatDuration(nowSeconds - since)
-  return step.activity ? `${ACTIVITY_NAMES[step.activity]}, ${time}` : time
+function describeActivity(step: Step, since: number, stepSince: number): string {
+  const total = formatDuration(nowSeconds - stepSince)
+  if (!step.activity) {
+    return total
+  }
+  const activity = `${ACTIVITY_NAMES[step.activity]} ${formatDuration(nowSeconds - since)}`
+  return since === stepSince ? activity : `${activity}, ${total} in total`
 }
 
 function describeTotals(review: Progress): string {
   const findings = review.findings === 1 ? '1 finding' : `${review.findings} findings`
   return `${review.groupsDone} of ${review.groups} parts done, ${findings}`
+}
+
+function describeSections(review: Progress): string {
+  return review.findingsPerSection.map(({ name, count }) => `${name} ${count}`).join(', ')
 }
 
 function formatDuration(seconds: number): string {
