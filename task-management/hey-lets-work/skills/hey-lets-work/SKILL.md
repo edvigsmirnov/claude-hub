@@ -89,7 +89,7 @@ Every phase in `PLAN.md` names its kind. Read `actions/plan.md` before a phase o
 - a line per finished thing: `--done <regex>` with `--total <count>`, taken from this run's own list, since a count from an earlier run may be out of date; `--unit tests` names what is counted;
 - a line when each known part starts: `--items a,b,c --now <regex>`, group 1 being the part's name; it also shows results and what is ahead. When parts differ much in length or one takes minutes, add `--done` and `--total` for the lines inside them, since a count of parts alone stands still during a long one; a verbose option of the command often prints such lines;
 - lines such as "3 of 40": no options;
-- no line as each thing finishes, or all such lines in a burst at the end, as from a linter that loads the whole project first: only `--total <count> --unit files`, without `--done` and `--now`, since a count that stands at 0 looks like a stuck run;
+- no line as each thing finishes, or all such lines in a burst at the end, as from a linter that loads the whole project first: only `--total <count> --unit files`, without `--done` and `--now`, since they would show nothing before the end;
 - nothing to count, as in a build: no options.
 
 `--failed <regex>` marks failure lines, and `--now <regex>` alone shows the current item. A loop that only waits for another run starts without it, since it is no progress of its own.
