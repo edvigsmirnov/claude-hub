@@ -101,12 +101,15 @@ REVIEW_FIXES_RULES = {
 }
 SESSIONS_FILE = "sessions.json"
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
-TITLE_RECORD_DAYS = 30
+SESSION_RECORD_DAYS = 30
 # Background task states that no longer run; any other state, known or not, holds the handoff.
 FINISHED_TASK_STATES = {"completed", "failed", "killed", "stopped"}
 # Monitors watch for events until they are stopped, such as the live-update monitors the artifacts server arms on
 # every publish, so a running monitor never holds the handoff.
 WATCHER_TASK_TYPES = {"monitor"}
+# A plugin that loads this soon after a turn end stands in for the plugin version it replaced, which could not finish
+# the handoff; a session that is opened again later never goes on by itself.
+RELOAD_AGE_MAX_SECONDS = 60
 
 
 def run_git(directory, *args, strip=True):
@@ -1772,6 +1775,15 @@ def get_cache_folder():
     return Path.home() / ".cache" / "hey-lets-work"
 
 
+def delete_old_records(folder):
+    """Delete the per-session records of `folder` older than SESSION_RECORD_DAYS."""
+    oldest = (get_utc_now() - datetime.timedelta(days=SESSION_RECORD_DAYS)).timestamp()
+    for record in folder.glob("*.json"):
+        with contextlib.suppress(OSError):
+            if record.stat().st_mtime < oldest:
+                record.unlink()
+
+
 def get_handoff_path(session_id):
     """Return the handoff marker of a Claude Code session; exit for an id that is no file name."""
     if not SESSION_ID_PATTERN.match(session_id or ""):
@@ -1791,57 +1803,96 @@ def build_handoff(directory, requested):
         sys.exit(f"no handoff: {refusal}")
     path = get_handoff_path(session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
+    delete_old_records(path.parent)
     write_json_file(path, {"task": str(folder), "created": format_utc(get_utc_now()), "stop": None})
     return ["handoff: set; when this turn ends, the plugin clears the context and runs /hey-lets-work continue"]
+
+
+def is_recent_stop(stop):
+    stopped = parse_pin_time(stop.get("time"))
+    return stopped is not None and (get_utc_now() - stopped).total_seconds() <= RELOAD_AGE_MAX_SECONDS
 
 
 def take_handoff(session_id, reason, is_answer_empty):
     """Return the plugin's verdict on a session's handoff marker: none, go, held or dropped.
 
-    `go` counts the automatic session and removes the marker; `held` keeps it for a later turn end; `dropped`
-    removes it and leaves the session waiting for the user.
+    `go` counts the automatic session and marks the marker as taken; `held` keeps it for a later turn end; `dropped`
+    removes it and leaves the session waiting for the user. The reason `reload` means that the plugin was loaded, not
+    that a turn ended: right after a turn end it counts as an answer and gets `go` also for a taken marker, since the
+    plugin version that took it may have been unloaded before it acted. It leaves a held marker as it is.
     """
     path = get_handoff_path(session_id)
     if not path.is_file():
         return ["handoff: none"]
-    try:
-        marker = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        marker = {}
-    folder = Path(marker.get("task") or "") if isinstance(marker, dict) else Path()
+    marker = read_handoff_marker(path)
+    if marker.get("taken"):
+        return take_used_handoff(path, marker, reason)
+    if reason == "reload" and marker.get("held") and marker.get("stop") is None:
+        return ["handoff: none"]
+    folder = Path(marker.get("task") or "")
     has_task = (folder / "PLAN.md").is_file()
-
-    def drop(why):
+    refusal = get_marker_refusal(marker, reason, is_answer_empty)
+    if refusal is None and marker["stop"].get("background"):
+        write_json_file(path, {**marker, "stop": None, "held": True})
+        return [f"handoff: held ({marker['stop']['background']} background run(s) still going)"]
+    if refusal is None and not has_task:
+        refusal = f"no task folder {folder}"
+    if refusal is None:
+        refusal = get_handoff_refusal(folder, folder, find_transcript(session_id, get_claude_dir()))
+        # The other plugin version can take the marker during the check, and its counted session is then the refusal.
+        latest_marker = read_handoff_marker(path)
+        if latest_marker.get("taken"):
+            return take_used_handoff(path, latest_marker, reason)
+    if refusal:
         path.unlink(missing_ok=True)
         if has_task:
             end_session_row(folder)
-        return [f"handoff: dropped ({why})"]
-
-    if reason != "answer":
-        return drop(f"the turn ended: {reason}")
-    if is_answer_empty:
-        return drop("the turn ended without an answer")
-    stop = marker.get("stop") if isinstance(marker, dict) else None
-    if not isinstance(stop, dict):
-        return drop("no Stop hook record for the turn")
-    if stop.get("background"):
-        write_json_file(path, {**marker, "stop": None})
-        return [f"handoff: held ({stop['background']} background run(s) still going)"]
-    if not has_task:
-        return drop(f"no task folder {folder}")
-    refusal = get_handoff_refusal(folder, folder, find_transcript(session_id, get_claude_dir()))
-    if refusal:
-        return drop(refusal)
+        return [f"handoff: dropped ({refusal})"]
+    # Before the row, so that a plugin version refused by the counted session finds the marker taken.
+    write_json_file(path, {**marker, "taken": True})
     row = read_session_row(folder)
     write_json_file(folder / SESSIONS_FILE,
                     {"sessions": row["sessions"] + 1, "log_entries": len(read_log_entries(folder))})
-    path.unlink(missing_ok=True)
     return ["handoff: go"]
 
 
+def read_handoff_marker(path):
+    """Return a handoff marker, empty when the file is missing or damaged."""
+    try:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return marker if isinstance(marker, dict) else {}
+
+
+def take_used_handoff(path, marker, reason):
+    """Return the verdict on a marker that is already taken; delete it once no plugin version can need it."""
+    if reason == "reload" and is_recent_stop(marker.get("stop") or {}):
+        return ["handoff: go"]
+    path.unlink(missing_ok=True)
+    return ["handoff: none"]
+
+
+def get_marker_refusal(marker, reason, is_answer_empty):
+    """Return why the way the turn ended rules out an automatic session, or None."""
+    stop = marker.get("stop")
+    if reason not in ("answer", "reload"):
+        return f"the turn ended: {reason}"
+    if is_answer_empty:
+        return "the turn ended without an answer"
+    if not isinstance(stop, dict):
+        return "no Stop hook record for the turn"
+    if stop.get("failed"):
+        return "the turn ended: error"
+    if reason == "reload" and not is_recent_stop(stop):
+        return "the turn ended too long before the plugin loaded"
+    return None
+
+
 def record_handoff_stop(hook_input):
-    """Record in this session's handoff marker how many background runs still go at the turn end; silent on any
-    bad input, so a session without a marker is never disturbed."""
+    """Record in this session's handoff marker how many background runs still go at the turn end and whether the turn
+    failed; delete a marker that an earlier turn used. Silent on any bad input, so a session without a marker is never
+    disturbed."""
     with contextlib.suppress(OSError, ValueError, UnicodeDecodeError, TypeError, AttributeError):
         session_id = hook_input.get("session_id")
         if not isinstance(session_id, str) or not SESSION_ID_PATTERN.match(session_id):
@@ -1850,10 +1901,14 @@ def record_handoff_stop(hook_input):
         if not path.is_file():
             return
         marker = json.loads(path.read_text(encoding="utf-8"))
+        if marker.get("taken"):
+            path.unlink()
+            return
         tasks = hook_input.get("background_tasks") or []
         running = sum(1 for task in tasks
                       if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES)
-        write_json_file(path, {**marker, "stop": {"time": format_utc(get_utc_now()), "background": running}})
+        write_json_file(path, {**marker, "stop": {"time": format_utc(get_utc_now()), "background": running,
+                                                  "failed": hook_input.get("hook_event_name") == "StopFailure"}})
 
 
 def build_switch(directory, slug):
@@ -1911,17 +1966,13 @@ def read_recorded_title(session_id):
 
 
 def record_title(session_id, title):
-    """Record `title` as the session's name that a hook or the desktop rule set; delete records older than
-    TITLE_RECORD_DAYS. Does nothing for a missing session id or title."""
+    """Record `title` as the session's name that a hook or the desktop rule set; delete old records.
+    Does nothing for a missing session id or title."""
     path = get_title_path(session_id)
     if path is None or not title:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    oldest = (get_utc_now() - datetime.timedelta(days=TITLE_RECORD_DAYS)).timestamp()
-    for record in path.parent.glob("*.json"):
-        with contextlib.suppress(OSError):
-            if record.stat().st_mtime < oldest:
-                record.unlink()
+    delete_old_records(path.parent)
     write_json_file(path, title)
 
 
@@ -2106,7 +2157,8 @@ def main(argv=None):
                                   help="let the plugin start the next session when this turn ends")
     handoff.add_argument("action", nargs="?", choices=("set", "take"), default="set")
     handoff.add_argument("--session", help="take: the Claude Code session id")
-    handoff.add_argument("--reason", help="take: why the turn ended (answer, aborted, refusal, error)")
+    handoff.add_argument("--reason", help="take: why the turn ended (answer, aborted, refusal, error), or reload"
+                                          " when the plugin was loaded")
     handoff.add_argument("--empty-answer", action="store_true", help="take: the turn ended without answer text")
     args = parser.parse_args(argv)
     if args.command == "phase" and args.steps is not None and args.steps < 1:

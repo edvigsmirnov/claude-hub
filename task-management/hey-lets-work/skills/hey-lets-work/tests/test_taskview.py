@@ -906,11 +906,12 @@ class HandoffTest(TaskFolderTest):
         self.assertEqual(err, "")
         return code, out
 
-    def stop(self, *statuses, tasks=None):
-        """Run the Stop hook with background tasks of these statuses, or with the given task records."""
+    def stop(self, *statuses, tasks=None, event="Stop"):
+        """Run the hook of this event with background tasks of these statuses, or with the given task records."""
         if tasks is None:
             tasks = [{"id": f"b{n}", "status": status} for n, status in enumerate(statuses)]
-        hook_input = {"session_id": "session-1", "cwd": str(self.root), "background_tasks": tasks}
+        hook_input = {"session_id": "session-1", "hook_event_name": event, "cwd": str(self.root),
+                      "background_tasks": tasks}
         with unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(hook_input))):
             code, out, err = run_main("hook", "stop")
         self.assertEqual((code, out, err), (0, "", ""))
@@ -1027,6 +1028,90 @@ class HandoffTest(TaskFolderTest):
         self.handoff()
         self.assertEqual(self.take(), "handoff: dropped (no Stop hook record for the turn)\n")
         self.assertEqual(self.take(), "handoff: none\n")
+
+    def set_stop_age(self, seconds):
+        """Date the marker's Stop hook record this many seconds back."""
+        path = self.home / ".cache" / "hey-lets-work" / "handoff" / "session-1.json"
+        marker = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIsInstance(marker["stop"], dict)
+        moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds)
+        marker["stop"]["time"] = f"{moment:%Y-%m-%dT%H:%M:%S}"
+        path.write_text(json.dumps(marker), encoding="utf-8")
+
+    def test_handoff_take_after_a_plugin_reload_goes_only_right_after_the_turn_end(self):
+        cases = {
+            "right after": (0, "handoff: go\n"),
+            "within the limit": (50, "handoff: go\n"),
+            "past the limit": (70, "handoff: dropped (the turn ended too long before the plugin loaded)\n"),
+        }
+        for name, (age, expected) in cases.items():
+            with self.subTest(name):
+                self.add_log_entry()
+                self.assertEqual(self.handoff()[0], 0)
+                self.stop()
+                self.set_stop_age(age)
+                self.assertEqual(self.take("reload"), expected)
+                self.assertEqual(self.take(), "handoff: none\n")
+
+    def test_handoff_take_after_a_plugin_reload_drops_the_marker_without_a_stop_hook_record(self):
+        self.handoff()
+        self.assertEqual(self.take("reload"), "handoff: dropped (no Stop hook record for the turn)\n")
+        self.assertEqual(self.take(), "handoff: none\n")
+
+    def test_plugin_reload_goes_again_for_a_taken_marker_and_counts_one_session(self):
+        self.hand_over()
+        self.assertEqual(self.take("reload"), "handoff: go\n")
+        row = json.loads((self.folder / "sessions.json").read_text(encoding="utf-8"))
+        self.assertEqual(row["sessions"], 1)
+
+    def test_plugin_loaded_long_after_a_taken_marker_does_not_go(self):
+        self.hand_over()
+        self.set_stop_age(70)
+        self.assertEqual(self.take("reload"), "handoff: none\n")
+
+    def test_plugin_reload_goes_when_the_replaced_version_takes_the_marker_during_the_check(self):
+        self.assertEqual(self.handoff()[0], 0)
+        self.stop()
+        get_handoff_refusal = taskview.get_handoff_refusal
+
+        def refuse_after_other_take(*args):
+            with unittest.mock.patch.object(taskview, "get_handoff_refusal", get_handoff_refusal):
+                self.assertEqual(self.take(), "handoff: go\n")
+            return get_handoff_refusal(*args)
+
+        with unittest.mock.patch.object(taskview, "get_handoff_refusal", refuse_after_other_take):
+            self.assertEqual(self.take("reload"), "handoff: go\n")
+        row = json.loads((self.folder / "sessions.json").read_text(encoding="utf-8"))
+        self.assertEqual(row["sessions"], 1)
+
+    def test_plugin_reload_after_a_later_turn_does_not_go_for_a_used_marker(self):
+        self.hand_over()
+        self.stop()
+        self.assertEqual(self.take("reload"), "handoff: none\n")
+
+    def test_plugin_reload_after_a_failed_turn_drops_the_marker(self):
+        self.handoff()
+        self.stop(event="StopFailure")
+        self.assertEqual(self.take("reload"), "handoff: dropped (the turn ended: error)\n")
+        self.assertEqual(self.take(), "handoff: none\n")
+
+    def test_handoff_deletes_only_markers_older_than_30_days(self):
+        markers = self.home / ".cache" / "hey-lets-work" / "handoff"
+        markers.mkdir(parents=True)
+        for name, days in (("old", 31), ("recent", 29)):
+            (markers / f"{name}.json").write_text("{}\n", encoding="utf-8")
+            age = time.time() - days * 24 * 3600
+            os.utime(markers / f"{name}.json", (age, age))
+        self.assertEqual(self.handoff()[0], 0)
+        self.assertEqual({path.name for path in markers.iterdir()}, {"recent.json", "session-1.json"})
+
+    def test_held_handoff_outlasts_a_plugin_reload_and_goes_at_the_next_turn_end(self):
+        self.handoff()
+        self.stop("running")
+        self.assertEqual(self.take(), "handoff: held (1 background run(s) still going)\n")
+        self.assertEqual(self.take("reload"), "handoff: none\n")
+        self.stop("completed")
+        self.assertEqual(self.take(), "handoff: go\n")
 
     def test_handoff_take_drops_the_marker_when_sessions_turned_manual_after_handoff(self):
         self.handoff()
