@@ -852,6 +852,70 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertEqual(self.review("now", "group-1", "reading"), "now: group-1 reading, since 2026-01-02T03:04:05\n")
         self.assertNotIn("2026-01-02T03:04:05", self.review("now", "group-1", "proving"))
 
+    def test_progress_gives_the_start_of_the_part_beside_that_of_its_activity(self):
+        work = self.write_two_group_review(40_000)
+        self.review("now", "group-1", "reading")
+        state = json.loads((work / "state.json").read_text())
+        state["now"].update(time="2026-01-02T03:04:05", step_time="2026-01-02T03:04:05")
+        (work / "state.json").write_text(json.dumps(state))
+        part_start = datetime.datetime(2026, 1, 2, 3, 4, 5).timestamp()
+
+        self.review("now", "group-1", "proving")
+        first_part = self.read_progress("--work", str(work))["steps"][2]
+        self.review("now", "group-2", "reading")
+        second_part = self.read_progress("--work", str(work))["steps"][3]
+
+        self.assertEqual(first_part["stepSince"], part_start)
+        self.assertGreater(first_part["since"], part_start)
+        self.assertEqual(second_part["stepSince"], second_part["since"])
+
+    def test_progress_after_a_return_to_a_part_keeps_its_earlier_time_without_that_of_other_parts(self):
+        work = self.write_two_group_review(40_000)
+
+        def record_now(step, activity, minutes):
+            """Records the activity and dates its start this many minutes back."""
+            self.review("now", step, activity)
+            state = json.loads((work / "state.json").read_text())
+            for name in ("time", "step_time"):
+                start = datetime.datetime.fromisoformat(state["now"][name]) - datetime.timedelta(minutes=minutes)
+                state["now"][name] = start.isoformat(timespec="seconds")
+            (work / "state.json").write_text(json.dumps(state))
+
+        record_now("group-1", "reading", 30)
+        record_now("group-2", "reading", 10)
+        record_now("group-1", "proving", 5)
+        part = self.read_progress("--work", str(work))["steps"][2]
+
+        self.assertAlmostEqual(part["since"] - part["stepSince"], 30 * 60, delta=10)
+
+    def test_progress_of_a_part_recorded_without_its_start_uses_the_start_of_the_activity(self):
+        work = self.write_two_group_review(40_000)
+        state = json.loads((work / "state.json").read_text())
+        state["now"] = {"step": "group-1", "activity": "reading", "time": "2026-01-02T03:04:05"}
+        (work / "state.json").write_text(json.dumps(state))
+        start = datetime.datetime(2026, 1, 2, 3, 4, 5).timestamp()
+
+        self.assertEqual(self.read_progress("--work", str(work))["steps"][2]["stepSince"], start)
+        self.review("now", "group-1", "proving")
+        self.assertEqual(self.read_progress("--work", str(work))["steps"][2]["stepSince"], start)
+
+    def test_progress_counts_findings_per_report_section_largest_first(self):
+        work = self.write_two_group_review(40_000)
+        review = json.loads((work / "review.json").read_text())
+        review["fields"] = ["Level design"]
+        counts = {"naming": 1, "field-level-design": 2, "security": 0, "tests": 3, "correctness": 2}
+        review["sections"] = {area: {"findings": [{"id": f"{area}-{n}"} for n in range(count)]}
+                              for area, count in counts.items()}
+        (work / "review.json").write_text(json.dumps(review))
+
+        progress = self.read_progress("--work", str(work))
+
+        self.assertEqual(progress["findings"], 8)
+        self.assertEqual(progress["findingsPerSection"], [
+            {"name": "Tests", "count": 3}, {"name": "Correctness", "count": 2}, {"name": "Level design", "count": 2},
+            {"name": "Naming", "count": 1},
+        ])
+
     def test_mark_ends_the_recorded_activity_of_its_group_only(self):
         work = self.write_two_group_review(40_000)
         self.review("now", "group-2", "reading")
@@ -1613,6 +1677,103 @@ class ReviewScriptTest(ScriptTestCase):
 
         self.assertEqual(self.take_handoff(), "handoff: dropped (no Stop hook record for the turn)\n")
         self.assertEqual(self.take_handoff(), "handoff: none\n")
+
+    def set_stop_age(self, seconds):
+        """Dates the marker's Stop hook record this many seconds back."""
+        path = self.top / "home" / ".cache" / "hey-review-my-work" / "handoff" / "session-1.json"
+        marker = json.loads(path.read_text())
+        self.assertIsInstance(marker["stop"], dict)
+        moment = datetime.datetime.now().astimezone() - datetime.timedelta(seconds=seconds)
+        marker["stop"]["time"] = moment.isoformat(timespec="seconds")
+        path.write_text(json.dumps(marker))
+
+    def test_handoff_take_after_a_plugin_reload_goes_only_right_after_the_turn_end(self):
+        cases = (
+            (0, "handoff: go\n"),
+            (50, "handoff: go\n"),
+            (70, "handoff: dropped (the turn ended too long before the plugin loaded)\n"),
+        )
+        for age, expected in cases:
+            with self.subTest(age=age):
+                self.start_auto_review()
+                self.review("handoff")
+                self.stop_hook([])
+                self.set_stop_age(age)
+
+                self.assertEqual(self.take_handoff("reload"), expected)
+                self.assertEqual(self.take_handoff(), "handoff: none\n")
+
+    def test_handoff_take_after_a_plugin_reload_drops_the_marker_without_a_stop_hook_record(self):
+        self.start_auto_review()
+        self.review("handoff")
+
+        self.assertEqual(self.take_handoff("reload"), "handoff: dropped (no Stop hook record for the turn)\n")
+        self.assertEqual(self.take_handoff(), "handoff: none\n")
+
+    def test_plugin_reload_goes_again_for_a_taken_marker_and_counts_one_session(self):
+        self.start_auto_review()
+        self.review("handoff")
+        self.stop_hook([])
+        self.assertEqual(self.take_handoff(), "handoff: go\n")
+
+        self.assertEqual(self.take_handoff("reload"), "handoff: go\n")
+        self.assertIn("automatic sessions: on, 1 of 20 in a row\n", self.review("status"))
+
+    def test_plugin_loaded_long_after_a_taken_marker_does_not_go(self):
+        self.start_auto_review()
+        self.review("handoff")
+        self.stop_hook([])
+        self.assertEqual(self.take_handoff(), "handoff: go\n")
+        self.set_stop_age(70)
+
+        self.assertEqual(self.take_handoff("reload"), "handoff: none\n")
+
+    def test_plugin_reload_goes_when_the_replaced_version_takes_the_marker_first(self):
+        self.start_auto_review()
+        self.review("handoff")
+        self.stop_hook([])
+        path = self.top / "home" / ".cache" / "hey-review-my-work" / "handoff" / "session-1.json"
+        lock_state = review.lock_state
+
+        def lock_after_other_take(work):
+            self.assertEqual(self.take_handoff(), "handoff: go\n")
+            return lock_state(work)
+
+        with mock.patch.object(review, "lock_state", lock_after_other_take):
+            self.assertEqual(review.decide_handoff(path, "reload", False), "go")
+        self.assertIn("automatic sessions: on, 1 of 20 in a row\n", self.review("status"))
+
+    def test_plugin_reload_after_a_later_turn_does_not_go_for_a_used_marker(self):
+        self.start_auto_review()
+        self.review("handoff")
+        self.stop_hook([])
+        self.assertEqual(self.take_handoff(), "handoff: go\n")
+        self.stop_hook([])
+
+        self.assertEqual(self.take_handoff("reload"), "handoff: none\n")
+
+    def test_handoff_deletes_only_markers_older_than_30_days(self):
+        self.start_auto_review()
+        markers = self.top / "home" / ".cache" / "hey-review-my-work" / "handoff"
+        markers.mkdir(parents=True)
+        for name, days in (("old", 31), ("recent", 29)):
+            (markers / f"{name}.json").write_text("{}\n")
+            age = time.time() - days * 24 * 3600
+            os.utime(markers / f"{name}.json", (age, age))
+
+        self.review("handoff")
+
+        self.assertEqual({path.name for path in markers.iterdir()}, {"recent.json", "session-1.json"})
+
+    def test_held_handoff_outlasts_a_plugin_reload_and_goes_at_the_next_turn_end(self):
+        self.start_auto_review()
+        self.review("handoff")
+        self.stop_hook([{"id": "b1", "status": "running"}])
+        self.assertEqual(self.take_handoff(), "handoff: held (1 background run(s) still going)\n")
+
+        self.assertEqual(self.take_handoff("reload"), "handoff: none\n")
+        self.stop_hook([])
+        self.assertEqual(self.take_handoff(), "handoff: go\n")
 
     def test_handoff_take_drops_the_marker_when_auto_was_switched_off_after_handoff(self):
         self.start_auto_review()

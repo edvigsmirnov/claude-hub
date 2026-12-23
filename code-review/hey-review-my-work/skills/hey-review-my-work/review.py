@@ -3946,9 +3946,31 @@ def run_now(arguments):
     now = {"step": step, "activity": arguments.activity}
     earlier = state.get("now") or {}
     if now != {name: earlier.get(name) for name in now}:
-        state["now"] = {**now, "time": datetime.datetime.now().isoformat(timespec="seconds")}
+        moment = datetime.datetime.now()
+        step_time = change_step(state, step, moment)
+        state["now"] = {**now, "time": moment.isoformat(timespec="seconds"), "step_time": step_time}
         save_state(work, state)
     print(format_now(state))
+
+
+def change_step(state, step, moment):
+    """Records how long the session worked on the step it leaves; returns the time from which the total time of `step`
+    counts, which leaves out the time spent on other steps since then."""
+    earlier = state.get("now")
+    if earlier and earlier["step"] == step:
+        return get_step_time(earlier)
+    step_seconds = state.setdefault("step_seconds", {})
+    if earlier:
+        started = datetime.datetime.fromisoformat(get_step_time(earlier))
+        step_seconds[earlier["step"]] = int((moment - started).total_seconds())
+    start = moment - datetime.timedelta(seconds=step_seconds.get(step, 0))
+    return start.isoformat(timespec="seconds")
+
+
+def get_step_time(now):
+    """Returns the time from which the total time of the recorded step counts; a record without it gives the start of
+    the activity."""
+    return now.get("step_time", now["time"])
 
 
 def format_now(state):
@@ -3993,20 +4015,34 @@ def describe_progress(work):
     steps += [{"id": name} for name in STEPS_AFTER_GROUPS if name != "tests" or has_test_pass(review)]
     set_step_states(steps, state)
     session_ids = {point["session"] for point in state.get("contexts", []) if point["session"]}
+    sections = count_findings_per_section(review)
     return {
         "work": str(work),
         "root": Path(state["root"]).name,
         "hasSeveralSessions": len(session_ids) > 1 or max(entry[3] for entry in planned) > 1,
         "groupsDone": len(done_groups),
         "groups": len(planned),
-        "findings": sum(len(section.get("findings") or []) for section in (review.get("sections") or {}).values()),
+        "findings": sum(section["count"] for section in sections),
+        "findingsPerSection": sections,
         "steps": steps,
     }
 
 
+def count_findings_per_section(review):
+    """Returns the report sections that have findings with their titles and counts, largest first; sections with the
+    same count stay in report order."""
+    titles = {area["id"]: area["title"] for area in AREAS}
+    titles.update({get_field_area_id(field): field for field in review.get("fields") or []})
+    order = list(titles)
+    counts = [(section_id, len(section.get("findings") or []))
+              for section_id, section in (review.get("sections") or {}).items()]
+    counts.sort(key=lambda entry: (-entry[1], order.index(entry[0]) if entry[0] in titles else len(order)))
+    return [{"name": titles.get(section_id, section_id), "count": count} for section_id, count in counts if count]
+
+
 def set_step_states(steps, state):
     """Gives each step its state; the current one, the recorded one or else the first open one, also gets what the
-    session does there and since when."""
+    session does there, since when, and since when it works on the step."""
     now = state.get("now") or {}
     open_ids = [step["id"] for step in steps if step["id"] not in state["steps"]]
     current = now["step"] if now.get("step") in open_ids else next(iter(open_ids), None)
@@ -4018,6 +4054,7 @@ def set_step_states(steps, state):
             if now.get("step") == current:
                 step["activity"] = now["activity"]
                 step["since"] = datetime.datetime.fromisoformat(now["time"]).timestamp()
+                step["stepSince"] = datetime.datetime.fromisoformat(get_step_time(now)).timestamp()
         elif step["id"] in state["steps"]:
             step["state"] = "done"
         else:
@@ -4617,62 +4654,102 @@ def run_handoff(arguments):
     marker = {"work": str(work), "created": datetime.datetime.now().isoformat(timespec="seconds"), "stop": None}
     path = get_handoff_path(session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
+    oldest = time.time() - HANDOFF_MARKER_DAYS * 24 * 3600
+    for old_marker in path.parent.glob("*.json"):
+        with contextlib.suppress(OSError):
+            if old_marker.stat().st_mtime < oldest:
+                old_marker.unlink()
     write_json_file(path, marker)
     print(f"handoff: set; when this turn ends, the plugin clears the context and runs /{SKILL_NAME} continue")
+
+
+def is_recent_stop(stop):
+    try:
+        stopped = datetime.datetime.fromisoformat(stop.get("time")).astimezone()
+    except (TypeError, ValueError):
+        return False
+    return (datetime.datetime.now().astimezone() - stopped).total_seconds() <= RELOAD_AGE_MAX_SECONDS
 
 
 def take_handoff(arguments):
     """Prints the plugin's verdict on this session's handoff marker: none, go, held or dropped.
 
-    `go` counts the automatic session and removes the marker; `held` keeps it for a later turn end; `dropped`
-    removes it and leaves the session waiting for the user.
+    `go` counts the automatic session and marks the marker as taken; `held` keeps it for a later turn end; `dropped`
+    removes it and leaves the session waiting for the user. The reason `reload` means that the plugin was loaded, not
+    that a turn ended: right after a turn end it counts as an answer and gets `go` also for a taken marker, since the
+    plugin version that took it may have been unloaded before it acted. It leaves a held marker as it is.
     """
     if not arguments.session or not arguments.reason:
         raise ReviewError("handoff take needs --session and --reason")
     path = get_handoff_path(arguments.session)
+    print(f"handoff: {decide_handoff(path, arguments.reason, arguments.empty_answer)}")
+
+
+def decide_handoff(path, reason, is_answer_empty):
+    """Returns the verdict that take_handoff prints and changes the marker and the session count to match."""
     if not path.is_file():
-        print("handoff: none")
-        return
+        return "none"
+    marker = read_handoff_marker(path)
+    if marker.get("taken"):
+        return decide_used_handoff(path, marker, reason)
+    if reason == "reload" and marker.get("held") and marker.get("stop") is None:
+        return "none"
+    refusal = get_marker_refusal(marker, reason, is_answer_empty)
+    if refusal is None and marker["stop"].get("background"):
+        write_json_file(path, {**marker, "stop": None, "held": True})
+        return f"held ({marker['stop']['background']} background run(s) still going)"
+    work = Path(marker.get("work") or "")
+    if refusal is None and not (work / "state.json").is_file():
+        refusal = f"no review work folder {work}"
+    if refusal is None:
+        with lock_state(work):
+            # The other plugin version can take the marker while this one waits for the lock.
+            latest_marker = read_handoff_marker(path)
+            if latest_marker.get("taken"):
+                return decide_used_handoff(path, latest_marker, reason)
+            state = load_state(work)
+            refusal = get_handoff_refusal(work, state)
+            if refusal is None:
+                write_json_file(path, {**marker, "taken": True})
+                auto = read_auto(state)
+                state["auto"] = {**auto, "sessions": auto["sessions"] + 1,
+                                 "saved_at_handoff": count_saved_work(work, state)}
+                save_state(work, state)
+    if refusal:
+        path.unlink(missing_ok=True)
+        return f"dropped ({refusal})"
+    return "go"
+
+
+def read_handoff_marker(path):
+    """Returns a handoff marker, empty when the file is missing or damaged."""
     try:
         marker = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        marker = {}
+    except (OSError, ValueError):
+        return {}
+    return marker if isinstance(marker, dict) else {}
 
-    def drop(reason):
-        path.unlink(missing_ok=True)
-        print(f"handoff: dropped ({reason})")
 
-    if arguments.reason != "answer":
-        drop(f"the turn ended: {arguments.reason}")
-        return
-    if arguments.empty_answer:
-        drop("the turn ended without an answer")
-        return
-    stop = marker.get("stop")
-    if not isinstance(stop, dict):
-        drop("no Stop hook record for the turn")
-        return
-    if stop.get("background"):
-        write_json_file(path, {**marker, "stop": None})
-        print(f"handoff: held ({stop['background']} background run(s) still going)")
-        return
-    work = Path(marker.get("work") or "")
-    if not (work / "state.json").is_file():
-        drop(f"no review work folder {work}")
-        return
-    with lock_state(work):
-        state = load_state(work)
-        refusal = get_handoff_refusal(work, state)
-        if refusal is None:
-            auto = read_auto(state)
-            state["auto"] = {**auto, "sessions": auto["sessions"] + 1,
-                             "saved_at_handoff": count_saved_work(work, state)}
-            save_state(work, state)
-    if refusal:
-        drop(refusal)
-        return
+def decide_used_handoff(path, marker, reason):
+    """Returns the verdict on a marker that is already taken; deletes it once no plugin version can need it."""
+    if reason == "reload" and is_recent_stop(marker.get("stop") or {}):
+        return "go"
     path.unlink(missing_ok=True)
-    print("handoff: go")
+    return "none"
+
+
+def get_marker_refusal(marker, reason, is_answer_empty):
+    """Returns why the way the turn ended rules out an automatic session, or None."""
+    stop = marker.get("stop")
+    if reason not in ("answer", "reload"):
+        return f"the turn ended: {reason}"
+    if is_answer_empty:
+        return "the turn ended without an answer"
+    if not isinstance(stop, dict):
+        return "no Stop hook record for the turn"
+    if reason == "reload" and not is_recent_stop(stop):
+        return "the turn ended too long before the plugin loaded"
+    return None
 
 
 # Background task states that no longer run; any other state, known or not, holds the handoff.
@@ -4680,10 +4757,15 @@ FINISHED_TASK_STATES = {"completed", "failed", "killed", "stopped"}
 # Monitors watch for events until they are stopped, such as the live-update monitors the artifacts server arms on
 # every publish, so a running monitor never holds the handoff.
 WATCHER_TASK_TYPES = {"monitor"}
+# A plugin that loads this soon after a turn end stands in for the plugin version it replaced, which could not finish
+# the handoff; a session that is opened again later never goes on by itself.
+RELOAD_AGE_MAX_SECONDS = 60
+HANDOFF_MARKER_DAYS = 30
 
 
 def run_hook(arguments):
-    """Stop hook: records in this session's handoff marker how many background runs are still going.
+    """Stop hook: records in this session's handoff marker how many background runs are still going, and deletes a
+    marker that an earlier turn used.
 
     Silent and successful in every case, so a session without a marker or with a bad input is never disturbed.
     """
@@ -4696,10 +4778,13 @@ def run_hook(arguments):
         if not path.is_file():
             return
         marker = json.loads(path.read_text(encoding="utf-8"))
+        if marker.get("taken"):
+            path.unlink()
+            return
         tasks = hook_input.get("background_tasks") or []
         running = sum(1 for task in tasks
                       if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES)
-        stop = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "background": running}
+        stop = {"time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "background": running}
         write_json_file(path, {**marker, "stop": stop})
 
 
@@ -8523,7 +8608,8 @@ def build_parser():
     handoff = commands.add_parser("handoff", help="let the plugin start the next session when this turn ends")
     handoff.add_argument("action", nargs="?", choices=["set", "take"], default="set")
     handoff.add_argument("--session", help="take: the Claude Code session id")
-    handoff.add_argument("--reason", help="take: why the turn ended (answer, aborted, refusal, error)")
+    handoff.add_argument("--reason", help="take: why the turn ended (answer, aborted, refusal, error), or reload"
+                                          " when the plugin was loaded")
     handoff.add_argument("--empty-answer", action="store_true", help="take: the turn ended without answer text")
     handoff.set_defaults(handler=run_handoff)
 
