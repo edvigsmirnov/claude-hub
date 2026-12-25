@@ -108,7 +108,7 @@ A plan changed after the user's comments is shown again the same way, with the c
 ## Plan header
 
 - `Approach:` the phase shape, § Approach of `actions/plan.md`.
-- `Autonomy:` per phase kind, for example `research, design: run-to-done; build: halt-per-step`. Values: `plan-only`, `halt-per-step`, `halt-per-phase`, `run-to-done`. A halt ends the step or phase with its check, report and save. `/hey-lets-work` then starts the next one directly: never ask for a "go".
+- `Autonomy:` per phase kind, for example `research, design: run-to-done; build: halt-per-step`. Values: `plan-only`, `halt-per-step`, `halt-per-phase`, `run-to-done`. A halt ends the step or phase with its check, report and save; the report closes as § Step end says. Any reply that agrees to go on, such as "go on", then starts the next one in this session, without a command or a further question.
 - `Commit:` `at step end` (after the check passes, in the repository's format) or `on request`. `Push:` `yes` or `no`.
 - `Sync:` `at step end` (default) or `on request`; sync means § Save.
 - `Sessions:` `manual` (default, also when the line is missing) or `auto`, optionally `auto, max <n>` (automatic sessions in a row, default 20). With `auto`, a session that stops for its context while the autonomy goes on starts the next one by itself (§ New session).
@@ -146,6 +146,8 @@ After a step's check passes: tick the step, triage the inbox (§ Inbox); in a bu
 
 Every step report and save names the position: "phase <n> of <total>: <name>, step <id>, <step name> (<k> of <count>)", for example "phase 2 of 6: research, step 2.5, text kinds (5 of 8)". A step id in a report always comes with the step's name, since the reader may not remember the plan.
 
+When the autonomy halts the work and steps or phases are left, the report closes with the next step and the two ways to start it, as a choice without a recommendation: `Next is step <id>, <step name>. Say "go on" to do it in this session, or run /hey-lets-work-fresh-session to start it with an empty context.` Never name `/hey-lets-work` or `/hey-lets-work continue` as the way to go on: this session needs no command for it, and the first opens the menu. A halt that waits for an approval or an answer closes with that request instead, and a stop for the context closes as § New session says.
+
 ## Save
 
 Run at the end of a step or phase, when a context-size note appears, or before `/clear`.
@@ -155,13 +157,13 @@ Run at the end of a step or phase, when a context-size note appears, or before `
 3. Move the step's findings to `notes/<step>.md`, task-wide findings and measurements to `NOTES.md`; tick finished steps and phases in `PLAN.md`; record any decision change with its date. A decision that only one step depends on goes to that step's notes file when the step closes; `PLAN.md § Decisions` keeps goal, scope, approach and decisions later steps rely on. After `taskview.py phase close`, which counts the steps in the plan, move the plan text of the finished phase from `PLAN.md` to `notes/<phase>.md`, keeping its one-line entry, so the plan stays under about 30 KB.
 4. When the user's instructions say where learned preferences go at a save, move them there; otherwise leave memory files alone.
 5. Overwrite `STATUS.md` last, so `taskview.py state` reads the save as fresh: updated time, branch and sha, `Worktree:` (the absolute path of the checkout the task edits), phase and step, `State:`, `Remaining:` (the sessions left per open phase, gates included, from the steps' estimates and the measured `LOG.md` sessions of earlier steps of the same kind), what got done, the one next step with the notes section it needs (`notes/<step>.md § <heading>`), and under "Blocked by" only questions already asked and still unanswered. `State:` is `awaiting-approval` when the report waits for the user's approval (planning gate, research approach), `mid-step` when the step's check has not passed yet, otherwise `halted`. No phase list and no text copied from the plan.
-6. Give the commit message when one is due and `Commit: on request`. When the session stops for its context, end it as § New session says; otherwise propose no new session.
+6. Give the commit message when one is due and `Commit: on request`. When the session stops for its context, end it as § New session says; otherwise a new session is named only as one of the two ways to go on after a halt (§ Step end).
 
 ## New session
 
 `/hey-lets-work-fresh-session` is a command of the `hey-lets-work-plugin` plugin: it saves when the task files are behind the work, clears the context and runs `/hey-lets-work continue` in the fresh session. Without the plugin: `/hey-lets-work-save`, `/clear`, `/hey-lets-work-pickup`. In a session that starts fresh, such as after a restart, `/hey-lets-work-pickup` resumes the task directly.
 
-**Stop for the context:** only a note about the context size stops a session for its context. Until one appears, go on in this session as far as the autonomy allows, also after task setup, an approval, a commit, an answer and a step or phase end. Never propose a new session, stop or cut work short because the next step might not fit: the size of a step is known only once it is done, and a step may end in the next session.
+**Stop for the context:** only a note about the context size stops a session for its context. Until one appears, go on in this session as far as the autonomy allows, also after task setup, an approval, a commit, an answer and a step or phase end. Never propose a new session, stop or cut work short because the next step might not fit: the size of a step is known only once it is done, and a step may end in the next session. The choice that closes a halt (§ Step end) is no such proposal.
 
 - On a note that asks to finish the change in hand: finish that change in all files that belong to it and run its check. The next change, check or file reading belongs to the next session, since it is a clean point to continue from.
 - On any other note about the context size: finish the current edit and run its check if it is short.

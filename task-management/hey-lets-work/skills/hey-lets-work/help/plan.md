@@ -15,7 +15,7 @@ Readers: developers, later readers
 ## Lines
 - Approach: the phase list's shape, see `/hey-lets-work help approach`
 - Autonomy: where the work stops, per phase kind: plan-only, halt-per-step,
-  halt-per-phase or run-to-done. `/hey-lets-work` resumes without a go.
+  halt-per-phase or run-to-done. At a stop, "go on" starts the next one.
 - Commit: `at step end` or `on request` (waits for "commit"); Push: yes/no
 - Sync: `at step end` or `on request` (waits for `/hey-lets-work-save`)
 - First estimate: written at setup; an added phase is compared with it.
