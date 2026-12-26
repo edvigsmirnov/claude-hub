@@ -14,6 +14,7 @@ Not verified: <sources named but not opened, topics without an outside reference
 
 ## Design
 
+- Structures compared: <only for a new project or a part with its own folder: needs, three next changes, trees, table of costs, choice>
 - Files: <file>: <change>
 - Types and interfaces: <...>
 - Data flow: <...>

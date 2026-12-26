@@ -14,18 +14,19 @@ with goal, scope, decisions and phases, a status file that says where the task s
 plan's approach sets the phases: research, design, build and review by default, research and design before
 every build phase, before every build step, or your own list. Each research phase names its depth: code only,
 established practice from official docs and known implementations, or papers and primary sources. Each phase
-sets when Claude runs on and when it stops for your approval. What you approve is shown in full in the
-chat or the side panel, not only in a task file. Every build phase and step names the existing code or work it
-follows or the research behind it. A design is approved from a real example of the result and
-the decisions that are expensive to reverse, each with what it rests on. The plan keeps the first estimate of
-Claude's working time, and adding a phase asks you first, with that estimate, the time spent and the new
-total. A request with several independent results is offered as one task per result. Each build phase has
-one review gate over its changes, named in the closing step or as a step of its own; the final review covers
-only what changed since the gates. Phase starts and closes, with planned and final step counts, are recorded
-in the task's `phases.jsonl`. Ideas and remarks that come up during the work go to the plan's inbox; Claude
-sorts them in at each step end without breaking off the current step. When the `writing-standards` rule from
-`writing/writing-standard` is installed, task setup also asks who reads the texts the task writes and records
-the answer in the plan.
+sets when Claude runs on and when it stops for your approval. What you approve is shown in full in the chat or
+the side panel, not only in a task file. Every build phase and step names the existing code or work it follows
+or the research behind it. A design is approved from a real example of the result and the decisions that are
+expensive to reverse, each with what it rests on. The design of a new project, or of a part with its own
+folder, compares three or more folder structures by what three likely next changes would touch in each. The
+plan keeps the first estimate of Claude's working time, and adding a phase asks you first, with that estimate,
+the time spent and the new total. A request with several independent results is offered as one task per
+result. Each build phase has one review gate over its changes, named in the closing step or as a step of its
+own; the final review covers only what changed since the gates. Phase starts and closes, with planned and
+final step counts, are recorded in the task's `phases.jsonl`. Ideas and remarks that come up during the work
+go to the plan's inbox; Claude sorts them in at each step end without breaking off the current step. When the
+`writing-standards` rule from `writing/writing-standard` is installed, task setup also asks who reads the
+texts the task writes and records the answer in the plan.
 
 Several tasks can run at once in one repository. Every worktree of the repository shares the task folders of the
 main checkout, each Claude Code session keeps the task it was given whatever other sessions do, and

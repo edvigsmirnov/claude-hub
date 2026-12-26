@@ -4,9 +4,9 @@ hey-lets-work phases: what each kind of phase does, and how steps run.
 - research: reads code, measures, looks up docs and known solutions at
   the depth on its plan line; writes the approach with its sources.
   Never edits source.
-- design: the structure of the change: files, types, interfaces, data
-  flow. You approve it from a real example of the result and the list
-  of decisions that are expensive to reverse, each with its basis.
+- design: files, types, interfaces and data flow of the change. You
+  approve a real example and the decisions that are expensive to reverse,
+  each with its basis. A new project compares three or more structures.
 - build: changes code or other work in steps, each with its own check,
   and names the pattern it follows or the research behind it. One
   step holds its review gate.
