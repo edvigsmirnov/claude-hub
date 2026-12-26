@@ -36,7 +36,7 @@ type Step = {
   stepSince?: number
 }
 
-// What `review.py progress` prints; describe_progress there documents the fields.
+// What `review.py progress` prints; describe_progress in the skill's review_tool/progress.py documents the fields.
 type Progress = {
   work: string
   root: string
@@ -236,7 +236,7 @@ async function readProgress($: EngineInterface) {
 }
 
 // Changes with every write of the review this process holds; '' without one. The pointer file is the one
-// review.py get_held_pointer_path names.
+// get_held_pointer_path in the skill's review_tool/work_folder.py names.
 async function readReviewVersion($: EngineInterface, claudePid: string | undefined): Promise<string> {
   try {
     const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
