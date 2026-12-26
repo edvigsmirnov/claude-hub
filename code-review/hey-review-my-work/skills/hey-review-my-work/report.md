@@ -141,8 +141,8 @@ Rules the build enforces:
 - `ship` is refused while a `blocker` or `should-fix` of origin `change` is open; with `profile.emergency`, findings
   of code group C areas do not block it and the page lists them under Follow-up review.
 - A whole review refuses `"origin": "pre-existing"`.
-- The page shows "read x of y files" per lens, the excluded list and, from `groups[n-1].judged`, the files each area
-  judged of the files of its lens in the groups.
+- The page shows "read x of y files" per lens, the excluded files with one line per reason and, under What was
+  checked, from `groups[n-1].judged`, the files each area judged of the files of its lens in the groups.
 
 ## Writing
 
@@ -177,6 +177,9 @@ It rejects data that breaks the contract with a list of problems: fix the data, 
 `<section>.<position> <id> <severity>: <title>` in page order.
 
 ## Publish
+
+With `"reportPage": false` publish nothing: the page stays in the work folder, since its build checks the data and gives
+the chat numbers. When the user asks for the page later, set `reportPage` to `true`, build and publish it.
 
 With artifact tools, read their guide once per session and publish a new private page with the review title. Copy
 `<work>/report.html` to a folder the session may attach (its own temp folder, never the user's files) and publish
@@ -216,6 +219,19 @@ Needs your judgement: <k> points, listed on the page.
 
 Fix: `/hey-review-my-work-fix all` or `/hey-review-my-work-fix <open IDs>`
 ```
+
+With `"reportPage": false` the chat also holds the parts of the page that the reader needs to judge the result. Leave
+`Report:` out of the title line and replace "listed on the page" and the overview line:
+
+- With an overview, its parts stand before the sections, under the headings of `SKILL.md` § Structure only.
+- `Shared cause: <cause> <prevention> (<IDs>).`, one line per entry of `causes`, after the last section.
+- `Not read: <n> files: <reason>.`, one line per reason, after the "No findings in" line; a single file is named by its
+  path in place of `<n> files`.
+- `Second reading of <group>: <text of secondPass>`, one line per high-risk group, since a second reading that did not run
+  limits what the review shows.
+- `Needs your judgement:`, then one bullet per entry of `judgement` with its location, title and criterion.
+
+Evidence and the lists of what was checked stay in `review.json`; give them when the user asks.
 
 Keep the layout in every host: sections as `###` headings, the title alone in bold, severity, Why and Fix as nested
 bullets, and a blank line between findings so they do not run together. Leave out the "No findings in" line when

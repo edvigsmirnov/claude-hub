@@ -1032,6 +1032,9 @@ class RenderTest(unittest.TestCase):
         ]
         data["profile"] = {"kinds": ["feature"], "emergency": False, "stage": "unreleased", "field": "brownfield",
                            "greenfieldPaths": []}
+        data["coverage"]["excluded"] = {
+            "audio/a.wav": "recording", "src/legacy.ts": "removed next release", "audio/b.wav": "recording",
+        }
         cls.dom = render_dom(data)
 
     def test_profile_line_leaves_out_an_empty_list_of_greenfield_paths(self):
@@ -1101,13 +1104,19 @@ class RenderTest(unittest.TestCase):
                 self.assertIn(text, self.dom)
         self.assertEqual(self.dom.count(">Pre-existing<"), 1)
 
-    def test_coverage_and_not_read_list_render(self):
+    def test_coverage_line_renders(self):
         self.assertIn("<span>read 3 of 4 files (code 3 of 4)</span>", self.dom)
-        self.assertIn("<h4>Not read</h4><ul><li>src/legacy.ts: removed next release</li></ul>", self.dom)
 
-    def test_files_judged_per_area_render_with_section_titles(self):
-        self.assertIn("<h4>Files judged per area</h4><ul><li>Correctness: 4 of 4</li>"
-                      "<li>Naming: 3 of 4</li></ul>", self.dom)
+    def test_files_not_read_render_one_line_per_reason_with_the_paths_folded(self):
+        block = re.search(r"<h4>Not read</h4>(.*?)</div>", self.dom, re.DOTALL).group(1)
+        self.assertEqual(block, "<ul><li><details><summary>2 files: recording</summary>"
+                                "<ul><li>audio/a.wav</li><li>audio/b.wav</li></ul></details></li>"
+                                "<li>src/legacy.ts: removed next release</li></ul>")
+
+    def test_files_judged_per_area_open_the_record_of_what_was_checked(self):
+        first_block = re.search(r'id="checked"><summary>What was checked</summary>(.*?</div>)', self.dom).group(1)
+        self.assertEqual(first_block, '<div class="checked"><h4>Files judged per area</h4>'
+                                      "<ul><li>Correctness: 4 of 4</li><li>Naming: 3 of 4</li></ul></div>")
 
     def test_mutations_render_with_test_count(self):
         self.assertIn("<h4>Mutations: 2 run against 42 tests, 1 caught, 0 survived, 1 not run</h4>", self.dom)
@@ -1211,6 +1220,29 @@ class LongMatrixRenderTest(unittest.TestCase):
         table_width, visible_width = map(int, widths.groups())
         self.assertGreater(visible_width, 0)
         self.assertEqual(table_width, visible_width)
+
+
+PAGE_WIDTH_PROBE = """<script>
+for (const details of document.querySelectorAll("details")) details.open = true;
+const page = document.documentElement;
+document.body.dataset.pageWidths = `${page.scrollWidth} ${page.clientWidth}`;
+</script>"""
+
+
+@unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")
+class LongPathRenderTest(unittest.TestCase):
+
+    def test_long_paths_of_files_not_read_wrap_inside_the_page_width(self):
+        data = read_sample()
+        long_name = "x" * 300
+        data["coverage"]["excluded"] = {f"{long_name}/{name}": "recording" for name in ("a.wav", "b.wav")}
+        dom = render_dom(data, PAGE_WIDTH_PROBE)
+        self.assertIn(f"<li>{long_name}/a.wav</li>", dom)
+        widths = re.search(r'data-page-widths="(\d+) (\d+)"', dom)
+        self.assertIsNotNone(widths, "the width probe did not run")
+        content_width, page_width = map(int, widths.groups())
+        self.assertGreater(page_width, 0)
+        self.assertEqual(content_width, page_width)
 
 
 @unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")

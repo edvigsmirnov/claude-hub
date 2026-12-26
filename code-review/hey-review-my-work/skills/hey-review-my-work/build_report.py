@@ -84,6 +84,7 @@ PAGE_TEXTS = {
     "lensWork": "other work",
     "task": "Task",
     "notRead": "Not read",
+    "notReadFiles": "{count} files: {reason}",
     "judged": "Files judged per area",
     "judgedArea": "{area}: {judged} of {total}",
     "openFindings": "Open findings",

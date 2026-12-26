@@ -23,9 +23,10 @@ BOTH_LENS_AREAS = ["task", "correctness", "robustness", "evidence", "fit", "desi
 CODE_PROFILE = {"kinds": ["fix"], "emergency": False, "stage": "unreleased", "field": "brownfield",
                 "greenfieldPaths": []}
 
-# The triage record parts besides groups and exclusions that mark triage needs: the task, the areas and profile
-# and, as the test repository's README has the work lens, the fields.
-TRIAGE_PARTS = {"task": "Return 2 from run.", "areas": BOTH_LENS_AREAS, "profile": CODE_PROFILE, "fields": []}
+# The triage record parts besides groups and exclusions that mark triage needs: the task, the areas and
+# profile, the Report page answer and, as the test repository's README has the work lens, the fields.
+TRIAGE_PARTS = {"task": "Return 2 from run.", "areas": BOTH_LENS_AREAS, "profile": CODE_PROFILE, "fields": [],
+                "reportPage": True}
 
 # The triage's confirmation of the class init guesses for the .gitignore of RepositoryTestCase's repository.
 GITIGNORE_CONFIRMED = {"glob": "**/.gitignore", "class": "config", "reason": "ignore list"}
@@ -314,6 +315,7 @@ class OtherWorkTriageBase(OtherWorkScriptTest):
         review = {
             "task": "Level 1 matches the design",
             "fields": ["level design"],
+            "reportPage": True,
             "areas": WORK_AREAS,
             "groups": [{"name": "Level 1", "files": ["docs/design.md", "data/level 1.json"]}],
             "excluded": {"tools/build.py": "reviewed by hey-review-my-code"},

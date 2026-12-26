@@ -48,8 +48,9 @@ whether the guess is right. The answer can be saved in the project's `.claude/re
 reviews of the project start from it.
 
 Every review starts with a short setup: what will be reviewed, the goal it is checked against, the fields, and how
-the review goes, with a few questions in the question dialog, each with a recommended answer. It ends with a report
-page and a chat summary whose sections are numbered, so "7.1 fix" or "fix B1" applies one finding. A suspected
+the review goes, with a few questions in the question dialog, each with a recommended answer. It ends with a chat
+summary whose sections are numbered, so "7.1 fix" or "fix B1" applies one finding, and with a report page that holds
+the evidence, unless you choose the chat only in the setup. A suspected
 security hole or data loss that cannot be proven with the tools at hand is asked as a question, never listed as a
 finding. Every criterion names its source; `skills/hey-review-my-work/areas/sources.md` lists them.
 

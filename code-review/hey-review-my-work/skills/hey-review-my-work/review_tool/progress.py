@@ -176,6 +176,15 @@ def get_review_state(state, review):
     return "findings-open" if count_open_findings(review) else "fixed"
 
 
+def format_artifact(artifact, review):
+    """Returns the status line of the published report page: "none" before a page is published, and "none (chat only)"
+    when the setup's Report page answer is Chat only."""
+    if artifact:
+        return f"artifact: {artifact['slug']} version {artifact['version']}"
+    is_chat_only = isinstance(review, dict) and review.get("reportPage") is False
+    return "artifact: none (chat only)" if is_chat_only else "artifact: none"
+
+
 def run_status(arguments):
     try:
         work = find_work(arguments, allows_earlier_skill=True)
@@ -217,8 +226,7 @@ def run_status(arguments):
     print_session_plan(state, review)
     patches = list_patch_ids(work)
     print(f"patches: {', '.join(patches) or 'none'}; applied: {', '.join(state['applied']) or 'none'}")
-    artifact = state["artifact"]
-    print(f"artifact: {artifact['slug']} version {artifact['version']}" if artifact else "artifact: none")
+    print(format_artifact(state["artifact"], review))
     worktree = state["worktree"]
     if worktree:
         print(f"worktree: {describe_worktree(state, worktree['path'], worktree['baseline'])}")

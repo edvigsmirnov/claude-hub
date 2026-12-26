@@ -101,7 +101,7 @@ class ReviewedFileClassTest(RepositoryTestCase):
         self.git(sub, "commit", "--quiet", "-am", "two")
         self.write("src/app.py", "def run():\n    return 7\n")
         work, state = self.init_review("--base", "HEAD")
-        review = {"task": "Return 7.", "areas": CODE_AREAS, "profile": CODE_PROFILE,
+        review = {"task": "Return 7.", "areas": CODE_AREAS, "profile": CODE_PROFILE, "reportPage": True,
                   "groups": [{"name": "app", "files": ["src/app.py"]}]}
         (work / "review.json").write_text(json.dumps(review))
 

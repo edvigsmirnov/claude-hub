@@ -43,6 +43,7 @@ h2 { font-size: 1.3rem; font-weight: 600; }
 h3 { font-size: 1.05rem; font-weight: 600; }
 h4 { margin: 0; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
 p { margin: 0; max-width: 68ch; }
+h4, p, li { overflow-wrap: anywhere; }
 .mono { font-family: var(--font-mono); font-size: 0.85rem; }
 .muted { color: var(--muted); }
 .eyebrow { font: 500 0.75rem var(--font-mono); text-transform: uppercase; letter-spacing: 0.1em; color: var(--accent); }
@@ -204,25 +205,38 @@ function renderHeader() {
   const highRisk = (data.groups || []).filter((group) => group.risk === "high");
   if (highRisk.length) header.append(makeListBlock(PAGE.highRisk, highRisk.map((group) => group.name + ": " + describeSecondPass(group.secondPass))));
   const excluded = Object.entries((data.coverage && data.coverage.excluded) || {});
-  if (excluded.length) {
-    const block = make("div", "block");
-    const list = make("ul");
-    for (const [path, reason] of excluded) list.append(make("li", null, path + ": " + reason));
-    block.append(make("h4", null, PAGE.notRead), list);
-    header.append(block);
-  }
-  const areaCoverage = data.areaCoverage || [];
-  if (areaCoverage.length) {
-    const titles = Object.fromEntries(SECTIONS);
-    const block = make("div", "block");
-    const list = make("ul");
-    for (const entry of areaCoverage) {
-      list.append(make("li", null, fill(PAGE.judgedArea, { ...entry, area: titles[entry.area] || entry.area })));
-    }
-    block.append(make("h4", null, PAGE.judged), list);
-    header.append(block);
-  }
+  if (excluded.length) header.append(renderNotRead(excluded));
   return header;
+}
+
+function renderNotRead(excluded) {
+  const pathsByReason = new Map();
+  for (const [path, reason] of excluded) {
+    pathsByReason.set(reason, [...(pathsByReason.get(reason) || []), path]);
+  }
+  const block = make("div", "block");
+  const list = make("ul");
+  for (const [reason, paths] of pathsByReason) list.append(renderNotReadReason(reason, paths));
+  block.append(make("h4", null, PAGE.notRead), list);
+  return block;
+}
+
+function renderNotReadReason(reason, paths) {
+  if (paths.length === 1) return make("li", null, paths[0] + ": " + reason);
+  const item = make("li");
+  const files = make("details");
+  const list = make("ul");
+  for (const path of paths) list.append(make("li", null, path));
+  files.append(make("summary", null, fill(PAGE.notReadFiles, { count: paths.length, reason })), list);
+  item.append(files);
+  return item;
+}
+
+function renderAreaCoverage(areaCoverage) {
+  const titles = Object.fromEntries(SECTIONS);
+  return renderTexts(PAGE.judged, areaCoverage.map(
+    (entry) => fill(PAGE.judgedArea, { ...entry, area: titles[entry.area] || entry.area }),
+  ));
 }
 
 function makeListBlock(title, lines, tag) {
@@ -423,6 +437,7 @@ function renderRecord() {
   const record = make("details", "record");
   record.id = "checked";
   record.append(make("summary", null, PAGE.checkedAll));
+  if (data.areaCoverage?.length) record.append(renderAreaCoverage(data.areaCoverage));
   SECTIONS.forEach(([id, title], index) => {
     const content = data.sections[id];
     const area = make("div", "record-area");

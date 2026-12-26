@@ -64,7 +64,8 @@ first:
   action; later in a session it tells the user to type `/hey-review-my-work-fresh-session`.
 - `findings-open`: Fix all, Finish, Start a new review, Help; finding IDs typed in the free-text answer fix only
   those.
-- `fixed`: Start a new review, Show the report link, Finish, Help.
+- `fixed`: Start a new review, Show the report link, Finish, Help. When `status` shows `artifact: none (chat only)`,
+  Publish the report page (`report.md` § Publish) replaces Show the report link.
 - `outdated`: a review recorded by the earlier work skill; Finish, Start a new review, Help.
 
 The words `continue` and `fix <IDs|all>` run § 3 from the next pending step and § 7. When `status` shows
@@ -150,8 +151,9 @@ overview question and run `finish`.
    code, configuration and generated files last; never by path. A file shared by several features may sit in each of
    their groups; its size then counts in each. With more than one session, the review covers every group across
    sessions and never samples to fit one. Every file with a lens sits in a group, or in `excluded` with the reason it
-   is not read (a vendored copy, an empty stub, a part the user left out, an office file without a converter);
-   generated and binary files are never read. `init` marks lock files `lock`; they are never read, only checked
+   is not read (a vendored copy, an empty stub, a part the user left out, an office file without a converter). Files
+   left out for the same cause get the same reason, word for word, since the report shows one line per reason.
+   Generated and binary files are never read. `init` marks lock files `lock`; they are never read, only checked
    against their manifest. A code group that the
    Security threat pass or the Design architecture check marks as high risk gets `"risk": "high"` and a second pass
    (§ 3).
@@ -180,7 +182,8 @@ overview question and run `finish`.
    Prove each problem with a run, a calculation or a quote.                    <work lens only>
    Prove code problems with a run. Prove other problems with a run, a calculation or a quote.   <both>
 9. Write and test each fix in a separate copy. Your files stay untouched until you ask.
-10. Publish a report page and post a numbered summary here.
+10. Publish a report page and post a numbered summary here.                    <Report page: yes>
+    Post a numbered summary here, without a report page.                       <Report page: chat only>
 ```
 
    The **What** line names the target read from the request or the menu, so a wrong reading shows before any work.
@@ -216,6 +219,9 @@ overview question and run `finish`.
    - **Real use**, in a whole review with code when User experience applies: "Use the product like its user does?" Yes
      ("Finds problems no checklist asks for." and "Takes about <time> and <what it needs>."), recommended when the
      product starts here; or Skip (the report says that nobody tried it).
+   - **Report page**, always: "Publish a report page?" Yes (recommended; "A page with the evidence of every finding
+     and what was checked."), or Chat only ("The numbered summary here is the whole report. The page can still be
+     published later.").
    - **Sessions**, when the review has more than one group or session, since a session ends when its context
      fills, whatever the plan says: "The review needs <k> sessions. Start each next one by itself?" I start each
      one (type /hey-review-my-work-fresh-session), or Automatically (each session saves, the plugin clears the
@@ -236,12 +242,13 @@ overview question and run `finish`.
    guessed class to confirm it; `"save": true` for the answer Confirm and save and for a correction the user wants
    kept), `"areas": ["task", ...]`, `"areasSkipped": {"performance": "<reason>"}`, with more than one group
    `"sessions": "manual"` or `"auto"`, after an `earlier review:` line `"earlier": "recheck"` or `"fresh"`, and
-   after the Real use question `"realUse": true` or `false`. Then,
+   after the Real use question `"realUse": true` or `false`, and always `"reportPage": true`, or `false` for Chat
+   only. Then,
    per field without saved criteria, build them, ask their approval and save them (`flows/work.md` § Criteria). Then
    run `mark triage`; it refuses and names each missing part, each field area without an approved criteria file, each
    file with a lens in no group and not excluded, each class guess no `classMoves` glob covers, a move whose glob
    matches no file under review, a missing Sessions answer or `auto` with automatic sessions off, and a missing
-   Earlier review or Real use answer. When it passes, it saves the moves marked `"save"` to
+   Earlier review, Real use or Report page answer. When it passes, it saves the moves marked `"save"` to
    `.claude/review-criteria/classes.json`. Group `n` is the n-th entry; `status` then lists each group's size and
    session and names the next group.
 
@@ -401,13 +408,13 @@ judged file and test check as progress.
 
 Read `${CLAUDE_SKILL_DIR}/report.md` and write `<work>/review.json` by it. Build the page with `build_report.py`;
 it rejects data that breaks the contract with a list of problems: fix the data, never the script. It prints
-`chat numbers:`, the number of each section with findings and of each finding as the page shows them. Publish the page,
-post the chat summary with those numbers (`report.md` § Chat summary), then ask each entry of `questions` through the
-question dialog: options with their consequences, the recommended one first; no question list in chat. With an
-overview, ask its § Saved overview question (`areas/structure.md`) the same way. When `earlierMisses` names a missed
-bug, ask whether later reviews of this project should run the check that would have shown it; on yes, add one line to
-`.claude/review-criteria/earlier-misses.md` in the reviewed project: the date, the bug in a few words, the check. Then
-read the files of that name in the project folders beside this one
+`chat numbers:`, the number of each section with findings and of each finding as the page shows them. Publish the page
+unless `reportPage` is `false`, post the chat summary with those numbers (`report.md` § Chat summary), then ask each
+entry of `questions` through the question dialog: options with their consequences, the recommended one first; no
+question list in chat. With an overview, ask its § Saved overview question (`areas/structure.md`) the same way. When
+`earlierMisses` names a missed bug, ask whether later reviews of this project should run the check that would have shown
+it; on yes, add one line to `.claude/review-criteria/earlier-misses.md` in the reviewed project: the date, the bug in a
+few words, the check. Then read the files of that name in the project folders beside this one
 (`../*/.claude/review-criteria/earlier-misses.md`): when one of them holds the same kind of miss, propose in the chat to
 add the check to the skill's own area file, since a miss in two projects is a gap of the skill and not of a project.
 Leave both questions out when a hey-lets-work task with `Review fixes: auto` runs this review, since a question would
@@ -434,7 +441,7 @@ all open findings, or the IDs typed in the free-text answer. Read `report.md` be
 5. Rerun each fixed finding's proof, and the baseline checks when the code lens has files. Set `status` to `fixed`
    on findings whose proof no longer shows the defect, `skipped` on those the user declined, with `skip`: `kind`
    `wrong` when the user calls the finding wrong, `declined` when they do not want it now, and `reason` in the user's
-   words. Update `verdict`, `summary` and `verification`, rebuild and republish.
+   words. Update `verdict`, `summary` and `verification`, rebuild, and republish a published page.
 6. Report applied IDs, proof and check results and anything left open. Never stage or commit. After `apply all`, ask
    one question: Finish the review (run `finish`; recommended when no finding is left open) or Keep it open. Its
    answer replaces the question the word `finish` asks first.

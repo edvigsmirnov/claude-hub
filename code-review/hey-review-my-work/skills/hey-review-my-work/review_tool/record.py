@@ -466,10 +466,18 @@ def find_real_use_problems(review, state, read_lenses):
     return ["\"realUse\": true or false, the answer to the Real use question"]
 
 
+def find_report_page_problems(review):
+    """Returns the problem of a review that lacks the setup's Report page answer."""
+    if review.get("upgradedTriage") or isinstance(review.get("reportPage"), bool):
+        return []
+    return ["\"reportPage\": true or false, the answer to the Report page question"]
+
+
 def require_triage_record(work, state):
     """Returns review.json as a dict and prints its coverage; raises ReviewError naming every part of the triage
     record that is missing or leaves a file out: task, fields when a file has the work lens, areas, field criteria
-    files, the Sessions, Earlier review and Real use answers, and a group or exclusion for every file with a lens."""
+    files, the Sessions, Earlier review, Real use and Report page answers, and a group or exclusion for every file
+    with a lens."""
     review = load_review(work)
     if review is None:
         raise ReviewError("record the triage in review.json before mark triage")
@@ -488,6 +496,7 @@ def require_triage_record(work, state):
     problems += find_criteria_problems(get_criteria_root(Path(state["root"]), state["root_kind"]), review)
     problems += find_sessions_problems(review, state)
     problems += find_real_use_problems(review, state, read_lenses)
+    problems += find_report_page_problems(review)
     if not isinstance(review.get("overview", False), bool):
         problems.append("\"overview\": true when the overview of how the project is built runs, else leave it out")
     if state.get("earlier") and review.get("earlier") not in EARLIER_ANSWERS:

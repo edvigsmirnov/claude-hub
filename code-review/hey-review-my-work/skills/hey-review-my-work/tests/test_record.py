@@ -56,6 +56,7 @@ class TriageRecordTest(RepositoryTestCase):
             "\"task\": the goal the work is checked against, from the task or the Goal question",
             "\"fields\": the list of fields the other work belongs to, such as [\"level design\"]",
             f"\"areas\": unknown bugs, 3; known: {known}, field-<name>",
+            "\"reportPage\": true or false, the answer to the Report page question",
         ])
         self.assertNotIn("triage", load_steps(work))
 
@@ -64,7 +65,7 @@ class TriageRecordTest(RepositoryTestCase):
         self.write("src/app.py", "def run():\n    return 3\n")
         work, state = self.init_review("--base", "HEAD")
         self.assertEqual([entry["lens"] for entry in state["files"]], ["code"])
-        review = {"task": "Return 3.", "areas": CODE_AREAS, "profile": CODE_PROFILE,
+        review = {"task": "Return 3.", "areas": CODE_AREAS, "profile": CODE_PROFILE, "reportPage": True,
                   "groups": [{"name": "app", "files": ["src/app.py"]}]}
         (work / "review.json").write_text(json.dumps(review))
 
@@ -84,7 +85,7 @@ class TriageRecordTest(RepositoryTestCase):
         ]
         for name, changes, problem in cases:
             with self.subTest(name):
-                review = {"task": "Return 3.", "areas": CODE_AREAS, "profile": CODE_PROFILE,
+                review = {"task": "Return 3.", "areas": CODE_AREAS, "profile": CODE_PROFILE, "reportPage": True,
                           "groups": [{"name": "app", "files": ["src/app.py"]}]}
                 review.update(changes)
                 (work / "review.json").write_text(json.dumps({key: value for key, value in review.items()
@@ -99,7 +100,7 @@ class TriageRecordTest(RepositoryTestCase):
         self.commit("start")
         self.write("src/app.py", "def run():\n    return 3\n")
         work, _state = self.init_review("--base", "HEAD")
-        review = {"task": "Return 3.", "areas": CODE_AREAS, "profile": CODE_PROFILE,
+        review = {"task": "Return 3.", "areas": CODE_AREAS, "profile": CODE_PROFILE, "reportPage": True,
                   "areasSkipped": {"naming": "no new names"}, "groups": [{"name": "app", "files": ["src/app.py"]}]}
         (work / "review.json").write_text(json.dumps(review))
 
@@ -223,6 +224,37 @@ class TriageRecordTest(RepositoryTestCase):
                 self.review("mark", "triage")
 
                 self.assertEqual(load_steps(work), ["triage"])
+
+    def test_mark_triage_refuses_a_review_without_a_report_page_answer(self):
+        for name, answer in (("no answer", None), ("answer in words", "yes")):
+            with self.subTest(case=name):
+                work = self.write_two_group_triage("manual")
+                self.add_triage_fields(work, {"reportPage": answer})
+
+                error = self.read_review_error("mark", "triage")
+
+                self.assertEqual(error.splitlines()[1:], [
+                    "\"reportPage\": true or false, the answer to the Report page question",
+                ])
+
+    def test_mark_triage_accepts_an_upgraded_review_without_a_report_page_answer(self):
+        work = self.write_two_group_triage("manual")
+        self.add_triage_fields(work, {"reportPage": None, "upgradedTriage": True})
+
+        self.review("mark", "triage")
+
+        self.assertEqual(load_steps(work), ["triage"])
+
+    def test_status_names_a_report_for_the_chat_only(self):
+        cases = ((None, "artifact: none"), (True, "artifact: none"), (False, "artifact: none (chat only)"))
+        for answer, line in cases:
+            with self.subTest(answer=answer):
+                work = self.write_two_group_triage("manual")
+                self.add_triage_fields(work, {"reportPage": answer})
+
+                status = self.review("status")
+
+                self.assertEqual([text for text in status.splitlines() if text.startswith("artifact:")], [line])
 
     def test_mark_triage_refuses_an_overview_answer_that_is_no_truth_value(self):
         work = self.write_two_group_triage("manual")
