@@ -57,9 +57,13 @@ finding. Every criterion names its source; `skills/hey-review-my-work/areas/sour
 Three rules list the criteria Claude follows in any project, and the review checks the work against the same
 criteria: `test-standards` for tests, `comment-standards` for comments, `naming-standards` for names. The
 repository's own conventions win where they differ. Claude Code loads the rules at the start of every session, about
-500 tokens of context each. When `writing/writing-standard` is installed, the review also checks every text in its
-scope against that item's `writing-standards` rule: documents, comments, commit messages, the merge request
-description, text shown to users and instructions for models in code. Without that item, those checks are skipped.
+500 tokens of context each.
+
+When `writing/writing-standard` is installed, the review also checks every text in its scope against that item's
+`writing-standards` rule: documents, comments, commit messages, the merge request description, text shown to users and
+instructions for models in code. It checks technical documents, such as READMEs, manuals and architecture documents,
+also against `documentation-standards`. Without that item, the check of how clearly a document is written covers only
+that terms are defined, that nothing misleads and that one term names one thing.
 
 ## How to use
 
@@ -134,10 +138,8 @@ tokens (default `350000`), the setting the `context-guard` plugin uses for its f
 of `~/.claude/settings.json` to change both. The review measures the context itself, so it stops without the
 plugin; installing `context-efficiency/context-guard` adds its note as a second stop signal.
 
-Install `writing/writing-standard` too: the review then checks documents, comments, commit messages, the merge
-request description, text shown to users and instructions for models in code against its `writing-standards`
-rule. Without it, Clarity checks only that terms are defined, that nothing misleads and that one term names one
-thing.
+Install `writing/writing-standard` too, so the review can check texts against its rules, as [What it does](#what-it-does)
+describes.
 
 `/hey-review-my-work-fresh-session` and the plan panel are parts of a mod and need a Claude Code version with mods; without them, or
 when managed settings block skills-directory plugins, use `/clear` and `/hey-review-my-work continue`.

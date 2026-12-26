@@ -43,6 +43,7 @@ One owner per fact two areas share; the other area points to the owner:
 | data keys, ids, units and value ranges the current code reads | the seam pass, filed by effect | Fit with surroundings; Compatibility keeps only version skew |
 | counted terms | Clarity in documents and data labels, User experience in shown text, Naming in identifiers | Clarity skips localization files and shown literals |
 | criteria of `writing-standards` | Comments in comments, User experience in shown text of code and localization files, Clarity in documents and data labels of the work, commit messages, the merge request description and model instructions in code | each text is judged by one of the three |
+| criteria of `documentation-standards` in technical documents | Clarity | Conventions and docs keeps criterion 3, True; Reuse and simplicity keeps a second document for one job and detail its reader does not need |
 | a documented command, path, option or name | Conventions and docs | Evidence keeps claims about results, quality and readiness |
 | consumers of the work | the seam pass for code readers, Compatibility for old versions | Fit with surroundings keeps people, teams and non-code consumers |
 | one way to do one job, known building blocks first | Reuse and simplicity | Design keeps a unit placed in the wrong layer or module |

@@ -267,7 +267,8 @@ field's saved criteria file with `areas/criteria.md` § Applying. The test pass 
 Comments and Naming areas check against the rules `test-standards`, `comment-standards` and `naming-standards`. They
 are in context when installed; read a missing one from `${CLAUDE_SKILL_DIR}/../../rules/<name>.md`. The Comments,
 User experience and Clarity areas also check against the rule `writing-standards` when it is in context, each for
-the texts it owns (`common.md` § Lenses); without it, skip those checks and do not look for the rule.
+the texts it owns (`common.md` § Lenses), and Clarity checks technical documents against `documentation-standards` when
+that is in context; without one of them, skip its checks and do not look for the rule.
 
 When this session wrote the change, review it as someone else's: take the intent from the task and the diff, not
 from memory of writing it, and recheck each assumption the work relies on.
@@ -393,7 +394,8 @@ diff as someone else's change and look for what is wrong with it:
    same cause in this patch and add them to the finding's `also`. A place with another cause is a finding of its own,
    and so is, in a diff review, a place in a part the change did not touch (§ 4, Pattern sweep).
 3. Judge the diff by each area of the review that judges files of its lens (`areas/common.md` § Lenses), and what the
-   fix adds by the rules for its kind: `test-standards`, `comment-standards`, `naming-standards`, `writing-standards`.
+   fix adds by the rules for its kind: `test-standards`, `comment-standards`, `naming-standards`, `writing-standards`,
+   `documentation-standards`.
 4. In code, run the tests of the changed files. A test the fix adds fails without the fix.
 
 Close each gap in the fix, then check the new diff again. The solution's `fixCheck` says which cases ran and what they

@@ -66,6 +66,11 @@ With the rule `writing-standards` in context, check each text against its criter
 names (`SKILL.md` § 1), and name the criterion by number and name (`writing-standards` 3, Result first). Without
 the rule, check the first two items below. The third applies in both cases.
 
+With the rule `documentation-standards` in context, also check each technical document in its scope against its
+criteria, and name the criterion the same way (`documentation-standards` 4, Steps). In a diff review, something a
+document already lacked before the change is `pre-existing` (`common.md` § Origin). Whether a command, path, option, name
+or default is right belongs to Conventions and docs (`documentation-standards` 3, True).
+
 - Jargon, acronyms and key concepts are defined for the audience [ACM General, Essential].
 - Language, tables and visuals are not misleading [ACM General, Essential].
 - One term per concept across the documents and data labels of the work, by counted consistency (`common.md`
