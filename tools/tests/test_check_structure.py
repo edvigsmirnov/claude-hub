@@ -43,6 +43,13 @@ def import_shared_skill_script(root):
     replace(root, f"{SKILL}/run.py", "import helper\n", "import helper\nimport shared_tool\n")
 
 
+def move_helper_into_package(root):
+    """Moves the sample skill's helper.py into the package folder tool/, and makes run.py import it from there."""
+    write(root, f"{SKILL}/tool/__init__.py", "")
+    (root / SKILL / "helper.py").rename(root / SKILL / "tool" / "helper.py")
+    replace(root, f"{SKILL}/run.py", "import helper", "import tool.helper")
+
+
 def add_style_named_like_a_file(root):
     """Gives sample-item a style without a name, so its file name plain is its name, and the shared item a style
     whose frontmatter name is plain."""
@@ -96,6 +103,14 @@ BREAK_CASES = {
     "personal path": (10, lambda root: write(root, f"{SKILL}/notes.md", "See /home/someone/notes.")),
     "third-party import": (11, lambda root: replace(root, f"{SKILL}/run.py", "import json", "import requests")),
     "import from an item requires does not name": (11, import_shared_skill_script),
+    "import of a file inside a package without the package's name": (
+        11,
+        lambda root: (
+            write(root, f"{SKILL}/tool/__init__.py", ""),
+            write(root, f"{SKILL}/tool/reader.py", "NAME = 'reader'\n"),
+            replace(root, f"{SKILL}/run.py", "import json", "import reader"),
+        ),
+    ),
     "copied file": (
         12,
         lambda root: [write(root, f"{part}/data.txt", "x" * 300) for part in (SKILL, f"{SHARED_ITEM}/skills/sample-shared-skill")],
@@ -136,6 +151,21 @@ class CheckStructureTest(unittest.TestCase):
     def test_import_from_an_item_named_in_requires_passes(self):
         import_shared_skill_script(self.root)
         replace(self.root, f"{ITEM}/README.md", "requires: python3", "requires: python3, the sample-shared-item item")
+
+        self.assertEqual(check_structure.check(self.root), [])
+
+    def test_import_of_a_package_from_an_item_named_in_requires_passes(self):
+        import_shared_skill_script(self.root)
+        replace(self.root, f"{ITEM}/README.md", "requires: python3", "requires: python3, the sample-shared-item item")
+        script = self.root / SHARED_ITEM / "skills" / "sample-shared-skill" / "shared_tool.py"
+        package = script.with_suffix("")
+        package.mkdir()
+        script.rename(package / "__init__.py")
+
+        self.assertEqual(check_structure.check(self.root), [])
+
+    def test_import_from_a_package_of_the_same_skill_passes(self):
+        move_helper_into_package(self.root)
 
         self.assertEqual(check_structure.check(self.root), [])
 

@@ -242,8 +242,9 @@ class Checker:
                     yield entry
 
     def list_required_modules(self, item):
-        """Returns the module names of the skill scripts of the other hub items that the item README's requires
-        names; installed, those skills sit beside the item's own, where its scripts import them from."""
+        """Returns the names of the modules and package folders in the skill folders of the other hub items that the
+        item README's requires names; installed, those skills sit beside the item's own, where its scripts import
+        them from."""
         readme = item / "README.md"
         if not readme.is_file():
             return set()
@@ -255,11 +256,14 @@ class Checker:
             for skill in list_entries(required / "skills"):
                 if skill.is_dir():
                     modules |= {path.stem for path in skill.glob("*.py")}
+                    modules |= {path.parent.name for path in skill.glob("*/__init__.py")}
         return modules
 
     def check_python_imports(self, part, required_modules):
         python_files = [path for path in walk_files(part) if path.suffix == ".py"]
-        local_modules = {path.stem for path in python_files}
+        packages = {path.parent for path in python_files if path.name == "__init__.py"}
+        local_modules = {path.name for path in packages if path.parent not in packages}
+        local_modules |= {path.stem for path in python_files if path.parent not in packages}
         allowed = set(sys.stdlib_module_names) | {"__future__"} | local_modules | required_modules
         for path in python_files:
             try:
