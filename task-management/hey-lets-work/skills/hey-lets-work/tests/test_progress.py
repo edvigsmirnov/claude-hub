@@ -203,14 +203,14 @@ class RunCommandTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "signals of POSIX systems")
     def test_interrupted_run_passes_the_last_output_on(self):
+        # sigwait also takes a signal that came before it; a sleep would miss one that arrives just before it starts.
         code = (
-            "import signal, sys, time\n"
-            "def end(*_):\n"
-            "    print('x' * 200000)\n"
-            "    sys.exit(7)\n"
-            "signal.signal(signal.SIGINT, end)\n"
+            "import signal, sys\n"
+            "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})\n"
             "print('up', flush=True)\n"
-            "time.sleep(60)\n"
+            "signal.sigwait({signal.SIGINT})\n"
+            "print('x' * 200000)\n"
+            "sys.exit(7)\n"
         )
         process = subprocess.Popen(
             [sys.executable, str(SCRIPT), "run", "t", "--", sys.executable, "-c", code],
