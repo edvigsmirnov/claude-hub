@@ -135,6 +135,25 @@ class WorktreesTest(RepositoryTestCase):
         self.assertEqual(self.list_worktree_files(worktree), [".gitignore", "src/app.py"])
         self.assertIn("README.md", self.list_worktree_files(self.repo))
 
+    def test_sparse_paths_count_after_and_before_the_option(self):
+        self.init_review("--base", self.base, "--path", "src/app.py")
+        for arguments in (("--sparse", "README.md", "--base"), ("README.md", "--sparse")):
+            with self.subTest(arguments):
+                output = self.review("worktree", "create", *arguments)
+                worktree = Path(output.splitlines()[0].removeprefix("worktree: "))
+                self.assertEqual(self.list_worktree_files(worktree), ["README.md", "src/app.py"])
+                self.review("worktree", "remove")
+
+    def test_sparse_without_paths_is_refused_for_other_actions(self):
+        self.init_review()
+        self.assertIn("--sparse goes with worktree create only",
+                      self.read_review_error("worktree", "reset", "--sparse"))
+
+    def test_worktree_create_refuses_paths_without_sparse(self):
+        self.init_review()
+        self.assertIn("worktree create takes paths only with --sparse",
+                      self.read_review_error("worktree", "create", "README.md"))
+
     def test_sparse_worktree_adds_paths_when_created_again(self):
         self.init_review("--path", "src/app.py")
         worktree = Path(self.review("worktree", "create", "--sparse").splitlines()[0].removeprefix("worktree: "))

@@ -347,14 +347,17 @@ class OtherWorkFixTest(OtherWorkScriptTest):
     def test_git_only_worktree_options_are_refused_in_a_plain_folder(self):
         folder = self.make_plain_folder()
         work, _state = self.init_work(cwd=folder)
-        cases = [("link", ["worktree", "link", "notes.md"]), ("base", ["worktree", "create", "--base"])]
-        for name, args in cases:
+        link_or_base_error = ("error: worktree link and --base need a git repository; outside git, worktree create "
+                              "makes a folder copy\n")
+        sparse_error = "error: --sparse needs a git repository; outside git the folder copy holds the whole folder\n"
+        cases = [("link", ["worktree", "link", "notes.md"], link_or_base_error),
+                 ("base", ["worktree", "create", "--base"], link_or_base_error),
+                 ("sparse", ["worktree", "create", "--sparse"], sparse_error)]
+        for name, args, error in cases:
             with self.subTest(name):
                 result = self.run_review(*args, cwd=folder)
 
-                self.assertEqual((result.returncode, result.stderr), (2, (
-                    "error: worktree link and --base need a git repository; outside git, worktree create makes a "
-                    "folder copy\n")))
+                self.assertEqual((result.returncode, result.stderr), (2, error))
                 self.assertEqual(json.loads((work / "state.json").read_text())["copy"], None)
 
     def test_finish_refuses_unsaved_copy_edits(self):

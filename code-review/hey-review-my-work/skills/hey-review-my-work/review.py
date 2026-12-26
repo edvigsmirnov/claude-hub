@@ -212,16 +212,15 @@ def build_parser():
     )
     worktree.add_argument("action", choices=["create", "reset", "link", "remove"])
     worktree.add_argument("paths", nargs="*", help="link: repository-relative paths to symlink from the user's "
-                                                   "repository; create --sparse: paths to check out besides the "
-                                                   "review's files")
+                                                   "repository")
     worktree.add_argument(
         "--base", action="store_true",
         help="create: also a worktree at the base commit, for checks on both sides; remove clears both",
     )
     worktree.add_argument(
-        "--sparse", action="store_true",
-        help="create: check out only the review's files and the paths given, for a large repository; run again "
-             "with more paths to add them",
+        "--sparse", nargs="*", metavar="PATH",
+        help="create: check out only the review's files and these paths, for a large repository; run again with "
+             "more paths to add them",
     )
     worktree.set_defaults(handler=run_worktree, changes_state=True)
 

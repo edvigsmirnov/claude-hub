@@ -10,6 +10,7 @@ from pathlib import Path
 from review_case import CODE_AREAS, CODE_PROFILE, SCRIPT, OtherWorkScriptTest, OtherWorkTriageBase, RepositoryTestCase
 from review_tool.file_classes import CODE_CLASSES, Classing
 from review_tool.listings.sources import find_words
+from review_tool.runner_settings import tomllib
 from review_tool.source_tests import read_test_files
 
 
@@ -288,6 +289,7 @@ class OtherWorkInitTest(OtherWorkScriptTest):
         self.assertEqual(classes, {"qa/tests/Clock.php": "test", "extra/SmokeCheck.php": "test",
                                    "src/OrderCheck.php": "test", "src/Order.php": "source"})
 
+    @unittest.skipIf(tomllib is None, "Python before 3.11 has no TOML reader")
     def test_cargo_test_target_path_declares_a_test_file(self):
         classes = self.init_classes({
             "engine/Cargo.toml": '[package]\nname = "engine"\n\n[[test]]\nname = "smoke"\npath = "checks/smoke.rs"\n',

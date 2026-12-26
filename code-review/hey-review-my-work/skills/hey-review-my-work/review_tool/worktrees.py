@@ -119,7 +119,7 @@ def set_sparse_paths(path, sparse):
 
 def read_sparse_paths(state, arguments):
     """Returns the paths a sparse worktree checks out: the review's files and the paths given."""
-    given = [normalize_link_path(relative, "sparse path") for relative in arguments.paths]
+    given = [normalize_link_path(relative, "sparse path") for relative in [*arguments.paths, *arguments.sparse]]
     return sorted({entry["path"] for entry in state["files"]} | set(given))
 
 
@@ -353,7 +353,7 @@ def run_worktree(arguments):
     work = find_work(arguments)
     state = load_state(work)
     if state["root_kind"] != "git":
-        if arguments.sparse:
+        if arguments.sparse is not None:
             raise ReviewError("--sparse needs a git repository; outside git the folder copy holds the whole folder")
         run_folder_copy(work, state, arguments)
         return
@@ -361,12 +361,12 @@ def run_worktree(arguments):
     worktree = state["worktree"]
     if arguments.base and arguments.action != "create":
         raise ReviewError("--base goes with worktree create only")
-    if arguments.sparse and arguments.action != "create":
+    if arguments.sparse is not None and arguments.action != "create":
         raise ReviewError("--sparse goes with worktree create only")
     if arguments.action == "create":
-        if arguments.paths and not arguments.sparse:
+        if arguments.paths and arguments.sparse is None:
             raise ReviewError("worktree create takes paths only with --sparse")
-        sparse = read_sparse_paths(state, arguments) if arguments.sparse else None
+        sparse = read_sparse_paths(state, arguments) if arguments.sparse is not None else None
         create_worktrees(work, state, root, arguments.base, sparse)
         return
     if not worktree:
