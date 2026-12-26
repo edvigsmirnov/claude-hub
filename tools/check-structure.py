@@ -32,6 +32,8 @@ PERSONAL_PATH = re.compile(r"(?<![\w.-])(?:/home/[a-z_][\w.-]*/|/Users/[A-Za-z][
 PLUGIN_ROOT_PATH = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\s\"']+)")
 REQUIRED_WORD = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 DUPLICATE_MIN_BYTES = 200
+# Python lists only the modules of its own version, and the hub supports Python 3.10; scripts import these in a try.
+MODULES_NEWER_THAN_PYTHON_3_10 = {"tomllib"}
 
 
 @dataclass(frozen=True)
@@ -264,7 +266,8 @@ class Checker:
         packages = {path.parent for path in python_files if path.name == "__init__.py"}
         local_modules = {path.name for path in packages if path.parent not in packages}
         local_modules |= {path.stem for path in python_files if path.parent not in packages}
-        allowed = set(sys.stdlib_module_names) | {"__future__"} | local_modules | required_modules
+        standard_modules = set(sys.stdlib_module_names) | MODULES_NEWER_THAN_PYTHON_3_10 | {"__future__"}
+        allowed = standard_modules | local_modules | required_modules
         for path in python_files:
             try:
                 tree = ast.parse(path.read_text(encoding="utf-8"))

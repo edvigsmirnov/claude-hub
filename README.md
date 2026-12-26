@@ -52,7 +52,8 @@ An output style applies only in sessions where the user picks it, with `/output-
    `tools/run-tests.py` finds the folder on its own.
 4. Run `python3 tools/check-structure.py` (layout, names, READMEs, tests present) and
    `python3 tools/run-tests.py` (all test suites, several processes at once; add an item folder to run only its
-   suites). For a plugin with a mod, also run `claude plugin test <plugin folder>`.
+   suites). Run the tests with `python3.10` too, the oldest version the hub supports. For a plugin with a mod, also run
+   `claude plugin test <plugin folder>`.
 5. Open a pull request.
 
 ## Rules

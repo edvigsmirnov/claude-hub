@@ -136,6 +136,11 @@ class CheckStructureTest(unittest.TestCase):
         self.assertTrue((self.root / ITEM / "plugins").is_dir())
         self.assertEqual(check_structure.check(self.root), [])
 
+    def test_import_of_a_standard_module_newer_than_python_3_10_passes(self):
+        guarded_import = "try:\n    import tomllib\nexcept ImportError:\n    tomllib = None"
+        replace(self.root, f"{SKILL}/run.py", "import json", guarded_import)
+        self.assertEqual(check_structure.check(self.root), [])
+
     def test_rule_paths_forms_pass(self):
         for form in ('paths: "src/**/*.py, tests/**"\n', 'paths: ["src/**/*.py", "tests/**"]\n', "paths: src/**\n"):
             with self.subTest(form):
