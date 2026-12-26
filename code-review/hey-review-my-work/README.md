@@ -14,7 +14,8 @@ are proven by a command: a failing test, a reproducing script, a build or lint e
 for design and code-quality findings, a counted code search. Findings in documents, data, designs and research are
 proven by a command run on the work, a calculation from the work's own numbers, or a quote or capture with its
 position, each against a criterion that names its source. Each finding comes with a fix verified in a separate
-worktree or folder copy and saved as a patch that fix mode applies on request.
+worktree or folder copy, tried on cases next to the reported one, reviewed by the same criteria as the change, and saved
+as a patch that fix mode applies on request.
 
 Every file gets the checks that fit it. Code is checked for what the change does (task fit, correctness), for
 qualities that apply only when the change has what they check (security, performance, compatibility, user

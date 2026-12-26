@@ -79,6 +79,7 @@ files. A finding of a code area:
   "solutions": [{ "title": "Keep the refresh token on 401",
     "reason": "Why this fix: what it reuses, what it costs, why not the obvious alternative.",
     "code": "unified diff", "verified": "Applied in worktree; expire.mjs prints 'renewed'.",
+    "fixCheck": "A revoked token also ends in a login. The admin client had the same fault and is fixed too.",
     "patch": "fixes/B1.patch" }]
 }
 ```
@@ -95,7 +96,8 @@ A finding of a work area names its criterion and may point at any place (a scene
   "criterion": { "name": "Unit cap per wave", "source": "docs/budget.md § Waves" },
   "proof": { "method": "calculation", "command": "data/level 1.json:3 units", "output": "46 - 40 = 6 over the cap" },
   "solutions": [{ "title": "Lower wave 3 to 40 units", "reason": "Why this fix.",
-    "verified": "Applied in the copy; the sum is 40.", "patch": "fixes/R1.patch" }]
+    "verified": "Applied in the copy; the sum is 40.",
+    "fixCheck": "Waves 2 and 4 stay under the cap, and no text names the old count.", "patch": "fixes/R1.patch" }]
 }
 ```
 
@@ -126,6 +128,8 @@ Rules the build enforces:
   | with the overview | also `simplicity`: `severalSolutions`, `unneededParts` |
   | whole | also `correctness`: `faultTracing`; `conventions`: `freshStart`; `tests`: `wholeSuite`; `ux`: `realUse` |
 
+- A solution with a `patch` has a `fixCheck`: the cases next to the reported one that ran and what they showed, the
+  other places with the fault, and the gaps closed (`SKILL.md` § 5), or `Not run: <reason>`.
 - `causes` groups findings that one change would have prevented: `cause`, `prevention` and the ids of two or more
   `findings`. With two or more findings it is required, `[]` when no two share a cause. The page shows it above the
   table of findings; each finding keeps its own fix. To find a cause, ask of each finding what let it happen, and group
@@ -158,9 +162,9 @@ When the user writes in a language other than English, write every text of `revi
 `"language"` to its code (`"de"`), and add `"labels"` with the page texts translated: `build_report.py --labels`
 prints the English defaults by group (`page`, `sections`, `severities`, `verdicts`, `verdictsWithoutCode`,
 `proofLabels`, `proofExceptions`, `origins`, `statuses`, `profile`); a group or key left out stays English, and each
-`{name}` placeholder must stay. `Not run:` at the start of `verified` and of a mutation `result`, `Ran:` and
-`Not run:` at the start of a group's `secondPass`, and the mutation results `caught` and `survived`, are fixed
-keywords: keep them in English, the text after them in the user's language; the page shows them through the labels.
+`{name}` placeholder must stay. `Not run:` at the start of `verified`, of `fixCheck` and of a mutation `result`,
+`Ran:` and `Not run:` at the start of a group's `secondPass`, and the mutation results `caught` and `survived`, are
+fixed keywords: keep them in English, the text after them in the user's language; the page shows them through the labels.
 
 ## Build
 

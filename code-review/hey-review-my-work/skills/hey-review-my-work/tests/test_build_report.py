@@ -121,6 +121,7 @@ GERMAN = {
                          "{notRun} nicht ausgeführt",
             "caught": "erkannt",
             "notRun": "Nicht ausgeführt: {reason}",
+            "fixNotChecked": "Nicht weiter geprüft: {reason}",
             "depthRun": "Ausgeführt: {text}",
             "next": "Weiter:",
             "nextFix": "Beheben: {command} all oder {command} {ids}",
@@ -425,6 +426,15 @@ INVALID_CASES = [
     ("not run without reason",
      lambda data: data["sections"]["correctness"]["findings"][0]["solutions"][0].update(verified="Not run"),
      "write 'Not run: <reason>'"),
+    ("patch without fix check",
+     lambda data: data["sections"]["correctness"]["findings"][0]["solutions"][0].update(patch="fixes/B1.patch"),
+     "solutions[0].fixCheck: a solution with a patch says which cases next to the reported one were tried"),
+    ("empty fix check",
+     lambda data: data["sections"]["correctness"]["findings"][0]["solutions"][0].update(fixCheck=" "),
+     "solutions[0].fixCheck: missing text"),
+    ("fix check not run without reason",
+     lambda data: data["sections"]["correctness"]["findings"][0]["solutions"][0].update(fixCheck="Not run:"),
+     "solutions[0].fixCheck: write 'Not run: <reason>'"),
     ("missing patch file",
      lambda data: data["sections"]["correctness"]["findings"][0]["solutions"][0].update(patch="fixes/B1.patch"),
      "no file fixes/B1.patch"),
@@ -543,12 +553,13 @@ class ValidateTest(unittest.TestCase):
         data["summary"] = "First sentence. Second sentence ends without a stop"
         self.assertEqual(build_report.validate(data, self.folder), [])
 
-    def test_existing_patch_and_not_run_reason_pass(self):
+    def test_existing_patch_and_not_run_reasons_pass(self):
         data = make_valid_review()
         (self.folder / "fixes").mkdir()
         (self.folder / "fixes" / "B1.patch").write_text("diff\n")
         solution = data["sections"]["correctness"]["findings"][0]["solutions"][0]
-        solution.update(patch="fixes/B1.patch", verified="Not run: needs the device build.")
+        solution.update(patch="fixes/B1.patch", verified="Not run: needs the device build.",
+                        fixCheck="Not run: needs the device build.")
         self.assertEqual(build_report.validate(data, self.folder), [])
 
     def test_pre_existing_should_fix_allows_ship(self):
@@ -993,6 +1004,7 @@ class GermanRenderTest(unittest.TestCase):
         report = re.search(r'<main id="report">.*?</main>', self.dom, re.DOTALL).group(0)
         self.assertIn(": Nicht ausgeführt: needs the staging database</li>", report)
         self.assertIn('class="verified not-run">Nicht ausgeführt: the build checks the string.</p>', report)
+        self.assertIn('class="verified not-run">Nicht weiter geprüft: nothing reads the string.</p>', report)
         self.assertNotIn("Not run:", report)
 
     def test_ran_keyword_of_second_pass_renders_as_label(self):
@@ -1018,7 +1030,12 @@ class RenderTest(unittest.TestCase):
         data["areaCoverage"] = [
             {"area": "correctness", "judged": 4, "total": 4}, {"area": "naming", "judged": 3, "total": 4},
         ]
+        data["profile"] = {"kinds": ["feature"], "emergency": False, "stage": "unreleased", "field": "brownfield",
+                           "greenfieldPaths": []}
         cls.dom = render_dom(data)
+
+    def test_profile_line_leaves_out_an_empty_list_of_greenfield_paths(self):
+        self.assertIn("<h4>Review profile</h4><p>feature, unreleased code, brownfield</p>", self.dom)
 
     def test_test_map_and_criteria_render(self):
         self.assertIn("<h4>Test map: 2 tested, 1 untested, 0 without tests of their kind</h4>", self.dom)
@@ -1054,8 +1071,14 @@ class RenderTest(unittest.TestCase):
         self.assertIn("<summary>Evidence</summary>", evidence)
         self.assertIn("token=stale-0042", evidence)
         self.assertIn("Verified: Applied in worktree", evidence)
+        self.assertIn("Also checked: A session without a cache entry", evidence)
         self.assertIn("Patch: fixes/B1.patch", evidence)
         self.assertNotIn("token=stale-0042", card.replace(evidence, ""))
+
+    def test_evidence_of_solution_without_fix_check_ends_after_verified(self):
+        card = re.search(r'id="D1">.*?</article>', self.dom, re.DOTALL).group(0)
+        blocks = re.findall(r'<p class="verified[^>]*>[^<]*</p>(.*?)</div>', card)
+        self.assertEqual(blocks, ["", ""])
 
     def test_evidence_names_each_fix_option(self):
         card = re.search(r'id="D1">.*?</article>', self.dom, re.DOTALL).group(0)

@@ -358,8 +358,9 @@ included, ignored ones (installed dependencies) left out; outside git it makes a
 unedited worktree to the current state and makes a missing one again. In a repository too large to check out whole
 (a game client with its binary assets), and when the proofs need no full build, use `worktree create --sparse
 [<path> ...]`: it checks out only the review's files and the paths given, and run again with more paths it adds
-them. For each `blocker` and `should-fix` finding: edit the worktree or copy, rerun the proof there, then `patch
-save <ID>`, which writes `<work>/fixes/<ID>.patch` and resets the worktree or copy. Two fixes that change the same
+them. For each `blocker` and `should-fix` finding: edit the worktree or copy, rerun the proof there, run the
+fix check below, then `patch save <ID>`, which writes `<work>/fixes/<ID>.patch` and resets the worktree or copy.
+Two fixes that change the same
 or neighbouring lines conflict when applied one after the other, so `patch save` and `mark fixes` refuse them: save
 both as one patch of the first finding, as the refusal says, and point the second finding's solution `patch` at it;
 `apply` takes it for both. A fix is checked with the other findings' defects still in place, and one of them can
@@ -372,6 +373,25 @@ may use `Not run:` when the build checks it. Linked dependencies, servers and he
 Fixes; serialized content data: `flows/work.md` § Fixes. Run `worktree remove` when all fixes are saved (it removes
 the base worktree too), then `mark fixes`. `patch save` refuses while a group is not marked: mark each group as soon
 as its findings are saved, since the plan panel counts a part as done only then.
+
+**Fix check**, before each `patch save`, also for a `nit` and for a fix an earlier session left in the worktree. The
+finding's proof shows only that the reported case is gone, and a fix is new work that nobody has reviewed. Read its
+diff as someone else's change and look for what is wrong with it:
+
+1. Try cases next to the reported one, chosen from the fixed text and its callers and run in the worktree or copy:
+   both sides of each boundary the fix adds or moves, the smallest and largest value the contract or a caller allows,
+   empty and one, the error path, and the state after an early end. In other work, recompute or reread what depends on
+   the changed value or passage.
+2. Search the whole repository or work for other callers and places that reach the same fault. Fix those with the
+   same cause in this patch and add them to the finding's `also`. A place with another cause is a finding of its own,
+   and so is, in a diff review, a place in a part the change did not touch (§ 4, Pattern sweep).
+3. Judge the diff by each area of the review that judges files of its lens (`areas/common.md` § Lenses), and what the
+   fix adds by the rules for its kind: `test-standards`, `comment-standards`, `naming-standards`, `writing-standards`.
+4. In code, run the tests of the changed files. A test the fix adds fails without the fix.
+
+Close each gap in the fix, then check the new diff again. The solution's `fixCheck` says which cases ran and what they
+showed, which places the search found, and which gaps were closed, or `Not run: <reason>`; `build_report.py` refuses a
+solution with a patch and no `fixCheck`.
 
 A context-size note during a long step, such as this one, ends the session after the fix or check in hand is saved,
 by the stop of § 3 step 5: the next session goes on inside the step, and `handoff` counts each saved fix, finding,
@@ -407,10 +427,10 @@ all open findings, or the IDs typed in the free-text answer. Read `report.md` be
 3. `apply <IDs>` or `apply all` applies the saved patches to the user's files in ID order and lists applied and
    failed IDs. It skips patches already applied and merges a patch whose context an earlier fix changed; a patch
    that conflicts is reported and left out. In a merge-request review the request head must be checked out. Fix a
-   failed patch, or a finding without a patch, by hand.
+   failed patch, or a finding without a patch, by hand, and run the fix check of § 5 on that change.
 4. A change the user asks for beyond the findings (often an answered question) gets a proof like a patch: the same
    check before and after, and the before run twice when its output can vary, so the difference stands above that
-   noise.
+   noise. The fix check of § 5 covers it too.
 5. Rerun each fixed finding's proof, and the baseline checks when the code lens has files. Set `status` to `fixed`
    on findings whose proof no longer shows the defect, `skipped` on those the user declined, with `skip`: `kind`
    `wrong` when the user calls the finding wrong, `declined` when they do not want it now, and `reason` in the user's

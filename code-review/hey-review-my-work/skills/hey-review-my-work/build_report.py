@@ -101,6 +101,8 @@ PAGE_TEXTS = {
     "reason": "Why this fix",
     "patch": "Patch: {file}",
     "verified": "Verified: {text}",
+    "fixCheck": "Also checked: {text}",
+    "fixNotChecked": "Not checked further: {reason}",
     "notRun": "Not run: {reason}",
     "doesNotApply": "Does not apply: {reason}",
     "noFindingsIn": "No findings in: {areas}",
@@ -346,6 +348,13 @@ def list_proof_methods(section):
     return methods
 
 
+def check_run_record(problems, record, where):
+    """Checks a text that says what ran, or 'Not run:' with the reason."""
+    require_text(problems, record, where)
+    if has_text(record) and NOT_RUN.match(record) and not NOT_RUN_WITH_REASON.match(record):
+        problems.append(f"{where}: write 'Not run: <reason>'")
+
+
 def check_solution(problems, solution, where, base_folder):
     if not isinstance(solution, dict):
         problems.append(f"{where}: must be an object")
@@ -354,11 +363,13 @@ def check_solution(problems, solution, where, base_folder):
     check_sentences(problems, solution.get("reason"), f"{where}.reason")
     if "detail" in solution:
         problems.append(f"{where}.detail: replaced by reason, which says why this fix was chosen")
-    verified = solution.get("verified")
-    require_text(problems, verified, f"{where}.verified")
-    if has_text(verified) and NOT_RUN.match(verified) and not NOT_RUN_WITH_REASON.match(verified):
-        problems.append(f"{where}.verified: write 'Not run: <reason>'")
+    check_run_record(problems, solution.get("verified"), f"{where}.verified")
     patch = solution.get("patch")
+    if "fixCheck" in solution:
+        check_run_record(problems, solution["fixCheck"], f"{where}.fixCheck")
+    elif patch is not None:
+        problems.append(f"{where}.fixCheck: a solution with a patch says which cases next to the reported one were "
+                        "tried and what they showed, or 'Not run: <reason>'")
     if patch is not None:
         if not has_text(patch):
             problems.append(f"{where}.patch: missing text")

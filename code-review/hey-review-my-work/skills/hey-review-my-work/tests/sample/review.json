@@ -54,7 +54,8 @@
           "solutions": [
             {"title": "Refresh the cache entry", "reason": "The cache already has a refresh call that reloads one entry. Clearing the whole cache would also drop other users' sessions.",
              "code": "@@ -88 +88 @@\n-  return cache.get(id);\n+  return cache.refresh(id);",
-             "verified": "Applied in worktree; probe prints token=fresh-0043.", "patch": "fixes/B1.patch"}
+             "verified": "Applied in worktree; probe prints token=fresh-0043.",
+             "fixCheck": "A session without a cache entry and one that expired twice get a fresh token too.", "patch": "fixes/B1.patch"}
           ]
         },
         {
@@ -66,7 +67,8 @@
           "impact": "Someone searching the logs for refresh misses these lines.",
           "proof": {"method": "run", "command": "npm run dev -- --log debug", "output": "renew: session 42"},
           "solutions": [{"title": "Rename the log label", "reason": "The label is the only place that uses the old word.",
-                         "verified": "Not run: the build checks the string."}]
+                         "verified": "Not run: the build checks the string.",
+                         "fixCheck": "Not run: nothing reads the string."}]
         }
       ]
     },

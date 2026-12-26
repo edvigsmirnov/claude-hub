@@ -58,7 +58,7 @@ Each changed hunk, in this order; each item has a missing form as well as a wron
    domain produces, cleanup on the error path, a reset, an update of every cache, index or derived value fed by
    the changed data) and the code that does it [ODC missing; An]. A switch or match over a value set the change
    extends or reads handles every value, and its default rejects unknown values [CWE-478; C++ ES.79].
-8. Fix check, when the change fixes a bug: every path that reaches the fault is covered (other callers, the same
+8. Fix coverage, when the change fixes a bug: every path that reaches the fault is covered (other callers, the same
    pattern elsewhere), and the fix's new conditions pass item 3 [Yin; An].
 9. Broken callers of a changed signature or meaning (return value, null or empty meaning, units, errors thrown)
    [ODC Interface].

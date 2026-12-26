@@ -30,7 +30,7 @@ holds its own added checks.
 
 | Kind | Requirement source | First in the pass |
 |---|---|---|
-| `fix` | the bug report: steps, expected and actual result; with none, the task text and the commit message | reproduction (Task fit 4), then the fix check (Correctness 8) |
+| `fix` | the bug report: steps, expected and actual result; with none, the task text and the commit message | reproduction (Task fit 4), then the fix coverage (Correctness 8) |
 | `feature` | the task and its acceptance criteria | the Design architecture check (Design 7) |
 | `refactor` | "observable behaviour unchanged" plus the stated structural goal; an unclear goal goes to `questions` | the preservation proof (Task fit 6) |
 | `dependency` | the reason for the change (a fixed vulnerability, a needed API, a platform requirement) | the changelog between the versions and its call sites |
@@ -102,7 +102,7 @@ lines, which are leads (`common.md` § Leads), and a warning present on the base
 - Run `later-fixes` and record `earlierMisses` (`areas/correctness.md` § Results), so that the checks it names run in
   every group. Outside git, or in a repository without commits, it is "Not checked: there is no commit history."
 - Run the kind's first check (§ Profile, kind table): for a fix, the reproduction on base and head, then the fix
-  check; for a refactor, the preservation proof; for a dependency change, its changelog against the call sites; for
+  coverage; for a refactor, the preservation proof; for a dependency change, its changelog against the call sites; for
   a configuration change, the value domain and its consumers.
 - A change spanning many directories gets the security threat pass over all groups now, not with the first group.
 - For kind `feature`, a change with a feature's footprint (new modules or entry points) or a whole review, run the
