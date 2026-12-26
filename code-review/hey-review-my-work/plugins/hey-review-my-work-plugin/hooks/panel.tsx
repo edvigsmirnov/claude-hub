@@ -11,6 +11,7 @@ const MAX_DISMISSED_REVIEWS = 20
 const STEP_NAMES: Record<string, string> = {
   triage: 'Setup',
   baseline: 'Starting checks',
+  overview: 'How the project is built',
   seams: 'Check between parts',
   tests: 'Test check',
   fixes: 'Fixes',

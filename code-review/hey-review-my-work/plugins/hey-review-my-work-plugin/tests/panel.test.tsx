@@ -20,6 +20,7 @@ const PLAN = {
   steps: [
     { id: 'triage', state: 'done' },
     { id: 'baseline', state: 'done' },
+    { id: 'overview', state: 'done' },
     { id: 'group-1', number: 1, name: 'Orders', state: 'done', candidates: 12 },
     { id: 'group-2', number: 2, name: 'Stock', state: 'begun', sessionsAhead: 0 },
     { id: 'group-3', number: 3, name: 'Prices', state: 'now', sessionsAhead: 0, activity: 'proving', since: START_SECONDS - 720, stepSince: START_SECONDS - 1800 },
@@ -122,6 +123,8 @@ for (const surface of ['terminal', 'desktop']) {
       'Setup',
       '✓',
       'Starting checks',
+      '✓',
+      'How the project is built',
       '✓',
       '1 Orders',
       '12 checked',
