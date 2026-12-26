@@ -76,6 +76,8 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
   (`claude/s/<digits>/scratchpad`). A probe project's plugins load only after its trust dialog, whose default
   answer is "No, exit". `claude -p` refuses writes to `.claude/tasks/` even with allow rules for it, so a headless
   trial of a skill cannot save task files; judge it by its reply and its tool calls.
+- `claude -p` takes every word between `--add-dir` and the next option as a folder, the prompt too (Claude Code
+  2.1.358): put the prompt right after `-p`.
 - A plugin's `bin/` folder goes after the system folders on the Bash tool `PATH` (Claude Code 2.1.339), so it
   cannot replace a system tool such as `pkill`.
 - A script that a hook or another skill starts with `python3 -I` does not find a module beside it; it adds its own
@@ -89,6 +91,8 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
     UserPromptSubmit never shows in the tab.
   - Tests run from inside a Claude Code session inherit `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID`; tests that read
     them unset them in setup.
+    A script that runs `review.py` on a sample repository drops all `CLAUDE*` variables: with them, a command such as
+    `worktree remove` acts on the review the session holds in another repository when it holds none in the sample.
 - Host facts probed on Claude Code 2.1.348:
   - The desktop app runs each chat as its own `claude --input-format stream-json` process and keeps it running
     after the user moves to another chat; process liveness says nothing about whether a chat is in use.
