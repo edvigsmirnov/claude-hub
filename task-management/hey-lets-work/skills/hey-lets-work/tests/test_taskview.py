@@ -2393,8 +2393,9 @@ class GateTest(TaskFolderTest):
         self.claude_dir = self.root / "claude config"
         script = self.claude_dir / "skills" / "hey-review-my-work" / "review.py"
         script.parent.mkdir(parents=True)
-        for name in (script.name, "structure.py"):
-            shutil.copy2(HUB_REVIEW_SCRIPT.with_name(name), script.with_name(name))
+        shutil.copy2(HUB_REVIEW_SCRIPT, script)
+        shutil.copytree(HUB_REVIEW_SCRIPT.with_name("review_tool"), script.with_name("review_tool"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.claude_dir)
         os.environ.pop("CONTEXT_GUARD_FIRST_WARNING", None)
         self.init_git("dev")

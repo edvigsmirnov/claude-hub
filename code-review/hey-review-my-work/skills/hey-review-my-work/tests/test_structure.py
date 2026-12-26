@@ -1,4 +1,4 @@
-"""Tests for structure.py: python3 -m unittest discover -s tests"""
+"""Tests for review_tool/listings/structure.py: python3 -m unittest discover -s tests"""
 import posixpath
 import sys
 import unittest
@@ -6,12 +6,12 @@ from pathlib import Path
 
 SKILL_FOLDER = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL_FOLDER))
-import review  # noqa: E402
-import structure  # noqa: E402
+from review_tool.listings import structure  # noqa: E402
+from review_tool.listings.scanner import make_scanner  # noqa: E402
 
 
 def split_lines(path, text):
-    scanner = review.make_scanner(path)
+    scanner = make_scanner(path)
     for number, line in enumerate(text.split("\n"), 1):
         code, _holds_comment = scanner.scan_line(line)
         yield structure.SourceLine(number, code, list(scanner.literals))

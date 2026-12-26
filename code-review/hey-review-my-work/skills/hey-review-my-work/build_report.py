@@ -14,11 +14,14 @@ import re
 import sys
 from pathlib import Path
 
-from review import (
-    AREAS, FIELD_AREA_PREFIX, LENS_NAMES, SECOND_PASS, ReviewError, get_area_coverage, get_coverage,
-    get_field_area_id, get_field_letters, has_legacy_ids, list_group_files, list_problem_paths, list_read_lenses,
-    load_state, read_file_lenses,
+from review_tool.criteria import get_field_area_id, get_field_letters
+from review_tool.errors import ReviewError
+from review_tool.file_classes import LENS_NAMES
+from review_tool.record import (
+    AREAS, get_area_coverage, get_coverage, has_legacy_ids, list_group_files, list_read_lenses, read_file_lenses,
 )
+from review_tool.steps import SECOND_PASS
+from review_tool.work_folder import FIELD_AREA_PREFIX, list_problem_paths, load_state
 
 SEVERITIES = {"blocker": "Blocker", "should-fix": "Should fix", "nit": "Minor"}
 VERDICTS = {"ship": "Ready to merge", "fix-first": "Fix before merge", "rework": "Needs rework"}

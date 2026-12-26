@@ -1,8 +1,8 @@
 # General areas
 
 The five areas that judge work-lens files (documents, content data, pictures), whatever the field; Clarity also
-judges the texts its trigger adds (`common.md` § Lenses). Their place in report order is in `review.py`'s area
-list. A finding id is the area letter and a number (`L1`). Task fit
+judges the texts its trigger adds (`common.md` § Lenses). Their place in report order is in the area
+list of `review_tool/record.py`. A finding id is the area letter and a number (`L1`). Task fit
 (`task.md`) and Reuse and simplicity (`simplicity.md`) judge both lenses and have their own files. Each field the
 work belongs to adds one area after all others, `field-<name>` with two or three letters from the field name
 (`field-level-design`, `LD1`), holding the field's approved criteria (`criteria.md`). Rules for all areas:

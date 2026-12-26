@@ -14,9 +14,11 @@ sys.path.insert(0, str(SKILL_FOLDER))
 sys.dont_write_bytecode = True
 
 import build_report  # noqa: E402
-import review  # noqa: E402
+from review_tool.criteria import get_field_area_id, get_field_letters  # noqa: E402
+from review_tool.patches import AREA_LETTERS  # noqa: E402
+from review_tool.record import AREA_BY_ID, list_lens_areas  # noqa: E402
 
-CODE_AREAS = review.list_lens_areas("code")
+CODE_AREAS = list_lens_areas("code")
 
 
 def make_finding(finding_id, severity="should-fix", **changes):
@@ -140,7 +142,7 @@ CODE_FILES = [
 README_FILE = {"path": "README.md", "class": "prose", "lens": "work"}
 
 
-WORK_ONLY_AREAS = [area for area in review.list_lens_areas("work") if "code" not in area["lenses"]]
+WORK_ONLY_AREAS = [area for area in list_lens_areas("work") if "code" not in area["lenses"]]
 
 
 def add_work_parts(data):
@@ -632,7 +634,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(build_report.validate([1, 2]), ["review data must be a JSON object"])
 
     def test_section_letters_follow_group_order(self):
-        self.assertEqual(review.AREA_LETTERS, "TABREXPKFUDSVLQCN")
+        self.assertEqual(AREA_LETTERS, "TABREXPKFUDSVLQCN")
         self.assertEqual("".join(section["letter"] for section in CODE_AREAS), "TBXPKUDSVQCN")
 
     def test_code_proof_passes_with_section_exception_at_its_severity_cap(self):
@@ -938,7 +940,7 @@ class CommandTest(unittest.TestCase):
         result = self.run_script("--labels")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), build_report.DEFAULT_LABELS)
-        self.assertEqual(set(build_report.DEFAULT_LABELS["sections"]), set(review.AREA_BY_ID))
+        self.assertEqual(set(build_report.DEFAULT_LABELS["sections"]), set(AREA_BY_ID))
 
     def test_sorting_keeps_input_file_order(self):
         original = make_valid_review()
@@ -1437,7 +1439,7 @@ def make_work_finding(finding_id, severity="should-fix", **changes):
 
 def make_valid_work_review():
     sections = {area["id"]: {"checked": [f"{area['title']} checked."], "findings": []}
-                for area in review.list_lens_areas("work")}
+                for area in list_lens_areas("work")}
     sections["research"] = {"applies": False, "reason": "The work is level data, not research."}
     sections[FIELD_ID] = {"checked": ["Wave sizes against the budget."], "findings": [],
                           "criteria": [{"name": "Unit cap per wave", "result": "one wave over the cap"}]}
@@ -1644,14 +1646,14 @@ class FieldAreaTest(unittest.TestCase):
                  ("economy", "field-economy")]
         for field, expected in cases:
             with self.subTest(field):
-                self.assertEqual(review.get_field_area_id(field), expected)
+                self.assertEqual(get_field_area_id(field), expected)
 
     def test_field_letters_are_initials_or_first_two_letters(self):
         cases = [("Level design", "LD"), ("UI / UX texts", "UUT"), ("economy", "EC"), ("one two three four", "OTT"),
                  ("Экономика", "")]
         for field, expected in cases:
             with self.subTest(field):
-                self.assertEqual(review.get_field_letters(field), expected)
+                self.assertEqual(get_field_letters(field), expected)
 
 
 class WorkCommandTest(unittest.TestCase):
