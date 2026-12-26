@@ -76,6 +76,20 @@ Most frequent in past reviews first [Aghajani], then style and consistency [Goog
    editor-written scene or prefab) is checked for behaviour by its owning section, not regenerated. Generated and
    vendored files are not checked for style.
 
+## Results
+
+`sections.conventions.results`, in a whole review:
+
+- `freshStart`: can a new colleague get from a clone to a running product with the documented steps alone [GitHub
+  scripts]? Clone the head into an empty folder of the session's own temp folder, since the user's checkout holds
+  installed packages, caches and local settings that hide a missing step. Follow the README word for word up to the
+  first run and the first test run; of several documented ways, take the one for developers and name the others as not
+  checked. Entries name the steps done with their time, the step where it stopped, and each thing that was needed and
+  not written down. A wrong or missing step is a finding of scan 2. Keep installs inside the clone (a virtual
+  environment, a local package folder, a container). A step that changes the user's machine, needs an account or a
+  licence, or takes long and was not agreed in the setup is not run: go up to it and end with "Not checked: <the rest
+  and the reason>". When the review includes uncommitted files, copy them over the clone and say so.
+
 ## Leads
 
 `removed-names` (scan 1), `co-change` doc partners (scan 2), the configured formatters and linters on base

@@ -35,6 +35,37 @@ def make_finding(finding_id, severity="should-fix", **changes):
     return finding
 
 
+def make_structure():
+    return {
+        "needs": ["Sixty frames a second on a phone."],
+        "asItIs": ["`src/app` holds one folder per system."],
+        "fromScratch": ["One folder per system, with content by thing."],
+        "options": {"changes": ["Add a prop", "Add a wall", "Add a room"], "rows": [
+            {"name": "Now: by system", "costs": ["1 folder", "2 lists", "no home yet"]},
+            {"name": "By feature", "costs": ["1 folder", "2 lists", "1 folder"]},
+            {"name": "By asset type", "costs": ["4 folders", "3 folders", "5 folders"]},
+        ]},
+        "names": ["`Game/Game` repeats its name."],
+        "verdicts": [
+            {"part": "Systems", "verdict": "keep", "reason": "No circle is possible."},
+            {"part": "Builders", "verdict": "change-now", "reason": "The compiler never reads them.",
+             "firstStep": "Move the sound builder.", "files": 6},
+            {"part": "Rooms", "verdict": "change-when", "when": "the second room comes",
+             "reason": "A room has no home.", "firstStep": "Make the room folder.", "files": 2},
+        ],
+    }
+
+
+def add_whole_review_parts(data):
+    """Adds the structure overview and the results only a whole review records."""
+    data["structure"] = make_structure()
+    results = {"correctness": ["faultTracing"], "ux": ["realUse"], "simplicity": ["severalSolutions", "unneededParts"],
+               "conventions": ["freshStart"], "tests": ["wholeSuite"]}
+    for section, keys in results.items():
+        data["sections"][section].setdefault("results", {}).update({key: ["Not checked: no time."] for key in keys})
+    return data
+
+
 def make_valid_review():
     sections = {
         section["id"]: {"checked": [f"{section['title']} checked."], "findings": []}
@@ -43,6 +74,11 @@ def make_valid_review():
     for section in CODE_AREAS:
         if section["depth"]:
             sections[section["id"]]["depth"] = {"run": "review.py copies ran on every group."}
+    sections["design"]["results"] = {
+        "largeClasses": ["`Cart` has one job."], "misplacedMethods": ["None found in the changed files."],
+        "circles": ["None."], "coupling": ["`Cart` has four users, and none reads its fields."],
+    }
+    sections["correctness"]["results"] = {"earlierMisses": ["Not checked: no earlier review covered these files."]}
     sections["security"] = {"applies": False, "reason": "No input, network or file handling changed."}
     sections["tests"].update(testCount=12, mutations=[
         {"group": "Session cache", "change": "src/app.py:3 returns early", "command": "make test",
@@ -56,6 +92,7 @@ def make_valid_review():
         "summary": "One fixed blocker.",
         "range": "origin/main...feature",
         "verdict": "ship",
+        "causes": [],
         "sections": sections,
         "questions": ["Keep the old endpoint?"],
         "verification": [{"command": "make test", "result": "12 passed"}],
@@ -278,6 +315,71 @@ INVALID_CASES = [
      "profile.greenfieldPaths: only with field brownfield"),
     ("greenfield paths not a list", lambda data: data["profile"].update(greenfieldPaths="src/new/"),
      "profile.greenfieldPaths: must be a list of paths"),
+    ("no design results", lambda data: data["sections"]["design"].pop("results"),
+     "sections.design.results: record largeClasses, misplacedMethods, circles, coupling"),
+    ("design results without circles", lambda data: data["sections"]["design"]["results"].pop("circles"),
+     "sections.design.results.circles: must be a non-empty list of texts"),
+    ("no result for earlier misses", lambda data: data["sections"]["correctness"].pop("results"),
+     "sections.correctness.results: record earlierMisses"),
+    ("unknown result", lambda data: data["sections"]["design"]["results"].update(smells=["None."]),
+     "sections.design.results.smells: unknown result; known: largeClasses, misplacedMethods, circles, coupling"),
+    ("result in a section that records none", lambda data: data["sections"]["naming"].update(results={"a": ["b"]}),
+     "sections.naming.results: not in this section"),
+    ("overview without its results", lambda data: data.update(structure=make_structure()),
+     "sections.simplicity.results: record severalSolutions, unneededParts"),
+    ("no causes for several findings", lambda data: data.pop("causes"),
+     "causes: list the causes several findings share, or [] when there is none"),
+    ("cause of one finding", lambda data: data.update(causes=[
+        {"cause": "No shared check.", "prevention": "Add one.", "findings": ["B1"]}]),
+     "causes[0].findings: name 2 or more findings by their ids"),
+    ("cause that names one finding twice", lambda data: data.update(causes=[
+        {"cause": "No shared check.", "prevention": "Add one.", "findings": ["B1", "B1"]}]),
+     "causes[0].findings: name 2 or more findings by their ids"),
+    ("cause with a finding instead of its id", lambda data: data.update(causes=[
+        {"cause": "No shared check.", "prevention": "Add one.", "findings": [{"id": "B1"}, "D1"]}]),
+     "causes[0].findings: name 2 or more findings by their ids"),
+    ("cause of an unknown finding", lambda data: data.update(causes=[
+        {"cause": "No shared check.", "prevention": "Add one.", "findings": ["B1", "B9"]}]),
+     "causes[0].findings: no finding B9"),
+    ("cause without its prevention", lambda data: data.update(causes=[
+        {"cause": "No shared check.", "findings": ["B1", "D1"]}]),
+     "causes[0].prevention: missing text"),
+    ("planned structure missing", lambda data: data.update(overview=True),
+     "structure: the triage planned the overview; add it, or applies false with the reason"),
+    ("structure not an object", lambda data: data.update(structure="fine"), "structure: must be an object"),
+    ("structure left out without reason", lambda data: data.update(structure={"applies": False}),
+     "structure.reason: missing text"),
+    ("structure without a from-scratch design", lambda data: data.update(structure={**make_structure(),
+                                                                                    "fromScratch": []}),
+     "structure.fromScratch: must be a non-empty list of texts"),
+    ("structure with two changes", lambda data: data.update(structure={**make_structure(), "options": {
+        **make_structure()["options"], "changes": ["Add a prop", "Add a wall"]}}),
+     "structure.options.changes: name 3 likely changes"),
+    ("structure with one alternative", lambda data: data.update(structure={**make_structure(), "options": {
+        **make_structure()["options"], "rows": make_structure()["options"]["rows"][:2]}}),
+     "structure.options.rows: compare the present structure with 2 or more others"),
+    ("structure option without a cost", lambda data: data.update(structure={**make_structure(), "options": {
+        **make_structure()["options"],
+        "rows": [*make_structure()["options"]["rows"], {"name": "Flat", "costs": ["1", "2", " "]}]}}),
+     "structure.options.rows[3].costs: say what each of the 3 changes touches"),
+    ("structure option with a long cost", lambda data: data.update(structure={**make_structure(), "options": {
+        **make_structure()["options"],
+        "rows": [*make_structure()["options"]["rows"], {"name": "Flat", "costs": ["1", "2", "word " * 26]}]}}),
+     "structure.options.rows[3].costs[2]: sentence of 26 words, at most 25: 'word word word word word word ...'"),
+    ("structure verdict on a long part", lambda data: data.update(structure={**make_structure(), "verdicts": [
+        {"part": "word " * 26, "verdict": "keep", "reason": "It works."}]}),
+     "structure.verdicts[0].part: sentence of 26 words, at most 25: 'word word word word word word ...'"),
+    ("structure without verdicts", lambda data: data.update(structure={**make_structure(), "verdicts": []}),
+     "structure.verdicts: give each part its verdict"),
+    ("unknown structure verdict", lambda data: data.update(structure={**make_structure(), "verdicts": [
+        {"part": "Systems", "verdict": "good", "reason": "It works."}]}),
+     "structure.verdicts[0].verdict: must be one of keep, change-now, change-when, trade-off"),
+    ("structure change without file count", lambda data: data.update(structure={**make_structure(), "verdicts": [
+        {"part": "Builders", "verdict": "change-now", "reason": "Unseen.", "firstStep": "Move one.", "files": 0}]}),
+     "structure.verdicts[0].files: count the files to move or edit"),
+    ("structure change without its event", lambda data: data.update(structure={**make_structure(), "verdicts": [
+        {"part": "Rooms", "verdict": "change-when", "reason": "No home.", "firstStep": "Make one.", "files": 1}]}),
+     "structure.verdicts[0].when: missing text"),
     ("no depth", lambda data: data["sections"]["design"].pop("depth"),
      "sections.design.depth: record what ran in run and what was only read in read"),
     ("depth without run", lambda data: data["sections"]["design"].update(depth={"read": "Only read."}),
@@ -382,6 +484,33 @@ class ValidateTest(unittest.TestCase):
 
     def test_valid_review_has_no_problems(self):
         self.assertEqual(build_report.validate(make_valid_review(), self.folder), [])
+
+    def test_review_with_the_structure_overview_has_no_problems(self):
+        self.assertEqual([], build_report.validate(add_whole_review_parts(make_valid_review()), self.folder))
+
+    def test_whole_review_needs_the_results_only_it_records(self):
+        write_state(self.folder, mode="whole", test_map=TEST_MAP)
+        data = add_whole_review_parts(add_test_map(make_valid_review()))
+        data["sections"]["design"]["findings"] = []
+        data["sections"]["conventions"].pop("results")
+        data["sections"]["correctness"]["results"].pop("faultTracing")
+
+        self.assertEqual(build_report.validate(data, self.folder), [
+            "sections.correctness.results.faultTracing: must be a non-empty list of texts",
+            "sections.conventions.results: record freshStart",
+        ])
+
+    def test_whole_review_needs_the_structure_overview_or_a_reason(self):
+        data = make_valid_review()
+        context = {"mode": "whole", "lenses": ["code"], "upgraded": False}
+        missing = "structure: a whole review of code holds the overview, or applies false with the reason"
+        cases = {"missing": (None, [missing]), "left out": ({"applies": False, "reason": "One script."}, []),
+                 "present": (make_structure(), [])}
+        for name, (structure, expected) in cases.items():
+            with self.subTest(name):
+                problems = []
+                build_report.check_structure(problems, {**data, "structure": structure}, context)
+                self.assertEqual(expected, problems)
 
     def test_triage_fields_are_optional(self):
         data = make_valid_review()
@@ -570,6 +699,7 @@ class ValidateTest(unittest.TestCase):
     def test_pre_existing_origin_is_refused_in_whole_review(self):
         write_state(self.folder, mode="whole", test_map=TEST_MAP)
         data = add_test_map(make_valid_review())
+        add_whole_review_parts(data)
         self.assertEqual(build_report.validate(data, self.folder),
                          ["sections.design.findings[0].origin: a whole review has no pre-existing findings"])
         write_state(self.folder, mode="diff", test_map=TEST_MAP)
@@ -596,6 +726,7 @@ class ValidateTest(unittest.TestCase):
         data["upgradedTriage"] = True
         data.pop("profile")
         data["sections"]["design"].pop("depth")
+        data["sections"]["design"].pop("results")
         data["sections"]["correctness"]["findings"][0]["status"] = "skipped"
         self.assertEqual(build_report.validate(data, self.folder), [])
 
@@ -607,7 +738,7 @@ class ValidateTest(unittest.TestCase):
 
 class AreaFilesTest(unittest.TestCase):
     AREAS = SKILL_FOLDER / "areas"
-    LAYOUT = ["Owns", "Applies", "Model", "Scan", "Leads", "Proof", "Severity", "Per profile", "Stated limits", "Work"]
+    LAYOUT = ["Owns", "Applies", "Model", "Scan", "Results", "Leads", "Proof", "Severity", "Per profile", "Stated limits", "Work"]
 
     def read_area(self, name):
         path = self.AREAS / f"{name}.md"
@@ -902,7 +1033,7 @@ class RenderTest(unittest.TestCase):
 
     def test_only_sections_with_findings_render_as_sections(self):
         sections = re.findall(r'<section class="review" id="([a-z]+)">', self.dom)
-        self.assertEqual(sections, ["task", "correctness", "design", "questions"])
+        self.assertEqual(sections, ["causes", "task", "correctness", "design", "questions"])
         self.assertIn('<p class="empty" id="no-findings">No findings in: 3. Security, '
                       "4. Performance and resources (Does not apply: No loop, query or cache size changed.), "
                       "5. Compatibility (Does not apply: No public route, stored format or setting changed.), "
@@ -994,6 +1125,46 @@ class RenderTest(unittest.TestCase):
     def test_page_ends_with_next_line(self):
         self.assertIn('<p class="next"><strong>Next: </strong>Fix: /hey-review-my-work-fix all or '
                       '/hey-review-my-work-fix T1 D1; Questions: 1 open, listed above</p></main>', self.dom)
+
+
+@unittest.skipIf(CHROME is None, "no Chrome or Chromium on PATH")
+class StructureRenderTest(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dom = render_dom({**read_sample(), "structure": make_structure()})
+        cls.report = re.search(r'<main id="report">.*?</main>', cls.dom, re.DOTALL).group(0)
+
+    def test_overview_stands_before_the_table_of_findings(self):
+        self.assertLess(self.report.index("<h2>How the project is built</h2>"), self.report.index('href="#correctness"'))
+
+    def test_options_render_as_a_table_with_one_column_per_change(self):
+        self.assertIn("<th>Structure</th><th>Add a prop</th><th>Add a wall</th><th>Add a room</th>", self.report)
+        self.assertIn("<td>Now: by system</td><td>1 folder</td><td>2 lists</td><td>no home yet</td>", self.report)
+
+    def test_verdicts_name_the_event_the_first_step_and_the_files(self):
+        self.assertIn("<strong>Keep: </strong><span>Systems. No circle is possible.</span>", self.report)
+        self.assertIn('<strong>Change when the second room comes: </strong><span>Rooms. A room has no home.</span>'
+                      '<p class="muted">Files to move or edit: 2. First step: Make the room folder.</p>', self.report)
+
+    def test_shared_causes_stand_before_the_table_with_their_findings(self):
+        cause = ('<li><span>Each client has its own list of kinds.</span><p class="muted">Prevents them all: Keep one '
+                 'list.</p><p class="muted">Findings: T1, B1</p></li>')
+        self.assertIn(cause, self.report)
+        self.assertLess(self.report.index("<h2>Shared causes</h2>"), self.report.index('href="#correctness"'))
+
+    def test_code_names_in_a_change_and_an_event_render_as_code(self):
+        structure = make_structure()
+        structure["options"]["changes"][0] = "Add a `Prop`"
+        structure["verdicts"][2]["when"] = "`Room` gets a second user"
+
+        dom = render_dom({**read_sample(), "structure": structure})
+
+        self.assertIn("<th>Add a <code>Prop</code></th>", dom)
+        self.assertIn("<strong>Change when <code>Room</code> gets a second user: </strong>", dom)
+
+    def test_design_results_render_in_the_record(self):
+        self.assertIn("<h4>Large classes</h4><ul><li><code>SessionCache</code> has one job.</li></ul>", self.report)
 
 
 MATRIX_WIDTH_PROBE = """<script>
@@ -1281,6 +1452,7 @@ def make_valid_work_review():
         "range": "main...feature",
         "task": "Make level 1 harder.",
         "verdict": "ship",
+        "causes": [],
         "fields": [FIELD],
         "areas": areas,
         "groups": [{"name": "Level 1", "files": files, "judged": {area: files for area in areas}}],

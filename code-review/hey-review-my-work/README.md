@@ -23,6 +23,20 @@ Other work is checked for task fit, research adequacy, robustness, evidence, fit
 simplicity, and clarity. A file can get both: a README is read as a document and checked against the code it names.
 A review with code only shows the code sections alone.
 
+A review of a whole project, a new project or a feature with its own folder also shows how the project is built: the
+structure as it is, the one Claude would choose from scratch, two or more other structures compared on three likely
+next changes, and what to keep or change for each part. "Review the structure" runs this part alone and answers in the
+chat. The overview can be saved in the project's `.claude/review-criteria/structure.md`, and later reviews then check
+only what moved away from it.
+
+Every report names causes that several findings share, with the change that would have prevented them. A review of code
+also names the bugs fixed after an earlier review that overlooked them. The checks that would have shown such bugs can
+be saved in the project's `.claude/review-criteria/earlier-misses.md`, and later reviews run them. A review with the
+overview also lists jobs the code does in several ways, and asks about parts that serve no stated goal. A review of a
+whole project also follows the setup steps in a fresh clone, forces failures to see whether the log shows their cause,
+and judges the test suite as one thing. When you choose it in the setup, it also uses the product like its user does. A
+check that did not run is listed as "Not checked" with its reason.
+
 Each field the work belongs to (level design, game economy, localization, ...) gets its own criteria, built from the
 field's own sources and from the project's docs. You approve them before the review uses them; they are saved in the
 project's `.claude/review-criteria/<field>.md`, and the next review of the field reuses them and only adds to them. A
@@ -60,10 +74,10 @@ description, text shown to users and instructions for models in code. Without th
 | `/hey-review-my-work take` | Take over a review another session holds. |
 | `/hey-review-my-work help [topic]` | Show the help page or a topic: areas, fields, sessions. |
 
-`[target]` names what to review in words: "my branch", "the uncommitted changes", "all code", "docs/design", "the
-whole project", "MR 42"; add "task: PROJ-101" to check the change against what its ticket asks. `[IDs]` are finding
-IDs such as `B1 D2`, or `all`; without them the fix command asks. "since a1b2c3d" reviews from exactly that commit,
-with no merge base. The script's `estimate` command sizes a review of code and other work without starting one;
+`[target]` names what to review in words: "my branch", "the uncommitted changes", "all code", "docs/design", "the whole
+project", "the structure", "MR 42"; add "task: PROJ-101" to check the change against what its ticket asks. `[IDs]` are
+finding IDs such as `B1 D2`, or `all`; without them the fix command asks. "since a1b2c3d" reviews from exactly that
+commit, with no merge base. The script's `estimate` command sizes a review of code and other work without starting one;
 hey-lets-work review gates use it.
 
 Optional tools:

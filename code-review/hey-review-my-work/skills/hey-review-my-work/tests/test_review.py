@@ -1263,13 +1263,80 @@ class ReviewScriptTest(ScriptTestCase):
                 self.assertEqual(error, f"error: mark {step} comes after {missing}; finish and mark them first\n")
                 self.assertEqual(load_steps(work), steps)
 
+    def test_planned_overview_comes_before_the_groups(self):
+        work = self.write_marked_review({"areas": ["correctness"], "overview": True}, ["triage", "baseline"])
+
+        error = self.read_review_error("now", "group-1", "reading")
+
+        self.assertEqual(error, "error: mark group-1 comes after overview; finish and mark them first\n")
+        states = self.read_step_states(work)
+        self.assertEqual((states["overview"], states["group-1"]), ("now", "ahead"))
+        self.assertIn("\noverview: planned\n", self.review("status"))
+
+    def test_mark_overview_refuses_until_the_review_holds_it(self):
+        steps = ["triage", "baseline"]
+        fields = {"areas": ["correctness"], "overview": True}
+        work = self.write_marked_review(fields, steps)
+
+        error = self.read_review_error("mark", "overview")
+
+        self.assertEqual(error, "error: save the overview as \"structure\" in review.json before mark overview\n")
+        self.assertEqual(load_steps(work), steps)
+
+    def test_mark_overview_records_an_overview_the_review_holds(self):
+        structure = {"applies": False, "reason": "The project is one file."}
+        fields = {"areas": ["correctness"], "overview": True, "structure": structure}
+        work = self.write_marked_review(fields, ["triage", "baseline"])
+
+        self.review("mark", "overview")
+
+        self.assertEqual(load_steps(work), ["triage", "baseline", "overview"])
+        self.assertEqual(self.read_step_states(work)["group-1"], "now")
+
+    def add_triage_fields(self, work, fields):
+        review = json.loads((work / "review.json").read_text())
+        (work / "review.json").write_text(json.dumps({**review, **fields}))
+
+    def test_mark_triage_refuses_a_whole_review_with_user_experience_without_a_real_use_answer(self):
+        for name, answer in (("no answer", {}), ("answer in words", {"realUse": "yes"})):
+            with self.subTest(case=name):
+                work = self.write_two_group_triage("manual")
+                self.add_triage_fields(work, {"areas": [*TRIAGE_PARTS["areas"], "ux"], **answer})
+
+                error = self.read_review_error("mark", "triage")
+
+                self.assertEqual(error.splitlines()[1:], [
+                    "\"realUse\": true or false, the answer to the Real use question",
+                ])
+
+    def test_mark_triage_accepts_either_real_use_answer(self):
+        for answer in (True, False):
+            with self.subTest(answer=answer):
+                work = self.write_two_group_triage("manual")
+                self.add_triage_fields(work, {"areas": [*TRIAGE_PARTS["areas"], "ux"], "realUse": answer})
+
+                self.review("mark", "triage")
+
+                self.assertEqual(load_steps(work), ["triage"])
+
+    def test_mark_triage_refuses_an_overview_answer_that_is_no_truth_value(self):
+        work = self.write_two_group_triage("manual")
+        review = json.loads((work / "review.json").read_text())
+        (work / "review.json").write_text(json.dumps({**review, "overview": "yes"}))
+
+        error = self.read_review_error("mark", "triage")
+
+        self.assertEqual(error.splitlines()[1:], [
+            "\"overview\": true when the overview of how the project is built runs, else leave it out",
+        ])
+
     def test_mark_refuses_an_unknown_step(self):
         work = self.write_marked_review({"areas": ["correctness"]}, ["triage"])
 
         error = self.read_review_error("mark", "code")
 
-        self.assertEqual(error, "error: unknown step code; steps: triage, baseline, group-N, seams, tests, fixes, "
-                                "report\n")
+        self.assertEqual(error, "error: unknown step code; steps: triage, baseline, overview, group-N, seams, tests, "
+                                "fixes, report\n")
         self.assertEqual(load_steps(work), ["triage"])
 
     def write_two_group_triage(self, sessions_answer=None):
@@ -3728,6 +3795,37 @@ class ReviewScriptTest(ScriptTestCase):
             "src/calc.py", "def sum_items(items):\n    return sum(items)\n\n\ndef keep_me():\n    return sum_items([])\n",
         )
 
+    def test_listing_names_a_language_it_found_nothing_in_as_not_checked(self):
+        self.commit_files({"src/view.erl": "start() -> ok.\n", "src/old.erl": "stop() -> ok.\n"})
+        self.write("src/view.erl", "% view\nstart() -> error.\n")
+        (self.repo / "src/old.erl").unlink()
+        self.init_review("--base", "HEAD", "--path", "src")
+        cases = {
+            ("new-names",): ["not checked: no declared name found in 2 files .erl"],
+            ("new-names", "--nearby"): ["not checked: no function found in 2 files .erl"],
+            ("removed-names",): ["not checked: no declared name found in 2 files .erl"],
+            ("comments",): ["not checked: no comment found in 2 files .erl"],
+            ("comments", "--nearby"): ["not checked: no function found in 2 files .erl",
+                                       "not checked: no comment found in 2 files .erl"],
+            ("comments", "--stale-names"): ["not checked: no declared name found in 2 files .erl",
+                                            "not checked: no comment found in 2 files .erl"],
+        }
+        for arguments, expected in cases.items():
+            with self.subTest(" ".join(arguments)):
+                output = self.review(*arguments).splitlines()
+                self.assertEqual(expected, [line for line in output if line.startswith("not checked")])
+
+    def test_listing_of_a_language_it_knows_reports_zero_without_a_not_checked_line(self):
+        self.commit_files({"src/main.py": "print(1)\n", "src/tool.rb": "def run\nend\n", "src/data.json": "{}\n"})
+        self.write("src/main.py", "print(2)\n")
+        self.write("src/tool.rb", "def run\n  1\nend\n")
+        self.init_review("--base", "HEAD", "--path", "src/main.py", "--path", "src/tool.rb")
+
+        output = self.review("new-names") + self.review("comments")
+
+        self.assertIn("new names: 0 declared on added lines", output)
+        self.assertNotIn("not checked", output)
+
     def test_removed_names_lists_declarations_gone_from_head_code_with_docs_and_config_hits(self):
         self.commit_renamed_function()
         self.init_review("--base", "HEAD")
@@ -4219,143 +4317,121 @@ class ReviewScriptTest(ScriptTestCase):
         self.assertIn("  src/b.py -> src/a.py  shared 5, degree 43 %", output)
         self.assertEqual(len(output), 3)
 
+    def finish_read_review(self, *arguments, created="2026-01-01T00:00:00"):
+        """Finishes a review started at the created time whose one group was read; returns its archive folder."""
+        work, state = self.init_review(*arguments)
+        groups = [{"name": "all", "files": [entry["path"] for entry in state["files"]]}]
+        (work / "review.json").write_text(json.dumps({"groups": groups}))
+        write_steps(work, ["triage", "baseline", "group-1"])
+        state_path = work / "state.json"
+        state_path.write_text(json.dumps({**json.loads(state_path.read_text()), "created": created}))
+        self.review("finish")
+        archive = work.parent / "_done" / work.name
+        self.assertTrue(archive.is_dir(), "finish archived no review")
+        return archive
+
+    def test_later_fixes_lists_commits_after_the_review_that_covered_the_file(self):
+        self.commit("start")
+        self.finish_read_review("--whole")
+        self.write("src/app.py", "def run():\n    return 3\n")
+        self.commit("fix: return the right number")
+        self.write("src/later.py", "LATER = 1\n")
+        self.commit("fix a crash in the new file")
+        self.write("src/app.py", "def run():\n    return 4\n")
+        self.write("tests/test_app.py", "from app import run  # noqa\n")
+        self.commit("feat: return more")
+        self.init_review("--whole")
+
+        output = re.sub(r"[0-9a-f]{7}  \d{4}-\d\d-\d\d", "ID", self.review("later-fixes"))
+
+        self.assertEqual(output.splitlines(), [
+            "later fixes: 1 fixes and 1 other commits changed files after the review that covered them "
+            "(6 of 7 files covered)",
+            "fixes:",
+            "  ID  fix: return the right number  src/app.py",
+            "other commits:",
+            "  ID  feat: return more  src/app.py (+1 more)",
+        ])
+
+    def test_later_fixes_counts_from_the_newest_review_of_each_file(self):
+        self.commit("start")
+        self.finish_read_review("--whole")
+        self.write("src/app.py", "def run():\n    return 3\n")
+        self.commit("fix: the first miss")
+        self.finish_read_review("--whole", "--path", "src/app.py", created="2026-01-02T00:00:00")
+        self.write("src/app.py", "def run():\n    return 4\n")
+        self.commit("fix: the second miss")
+        self.init_review("--whole")
+
+        output = self.review("later-fixes")
+
+        self.assertIn("fix: the second miss", output)
+        self.assertNotIn("fix: the first miss", output)
+
+    def test_later_fixes_without_an_archived_review_says_not_checked(self):
+        self.init_review("--whole")
+
+        self.assertEqual(self.review("later-fixes"),
+                         "later fixes: not checked, no archived review covered these files\n")
+
+    def test_later_fixes_names_files_whose_review_commit_is_gone(self):
+        self.commit("start")
+        state_path = self.finish_read_review("--whole") / "state.json"
+        state = json.loads(state_path.read_text())
+        state_path.write_text(json.dumps({**state, "head": "0123456789" * 4}))
+        self.init_review("--whole")
+
+        self.assertEqual(self.review("later-fixes").splitlines()[1:], [
+            "not checked: 6 files, whose review started from a commit this repository no longer has",
+        ])
+
+    def test_later_fixes_skips_a_review_that_read_no_file(self):
+        self.commit("start")
+        self.finish_read_review("--whole")
+        self.write("src/app.py", "def run():\n    return 3\n")
+        self.commit("fix: return the right number")
+        self.init_review("--whole")
+        self.init_review("--whole")
+
+        self.assertIn("  fix: return the right number  src/app.py", self.review("later-fixes"))
+
+    def test_later_fixes_follows_a_file_renamed_after_the_fix(self):
+        self.commit("start")
+        self.finish_read_review("--whole")
+        self.write("src/app.py", "def run():\n    return 3\n")
+        self.commit("fix: return the right number")
+        for old, new in (("src/app.py", "src/main.py"), ("src/main.py", "src/start.py")):
+            self.git(self.repo, "mv", old, new)
+            self.commit(f"misc: move {old}")
+        self.init_review("--whole")
+
+        self.assertIn("  fix: return the right number  src/start.py", self.review("later-fixes"))
+
+    def test_later_fixes_leaves_out_reviewed_commits_a_rebase_copied(self):
+        self.commit("start")
+        self.git(self.repo, "checkout", "--quiet", "-b", "reviewed")
+        self.write("src/app.py", "def run():\n    return 3\n")
+        self.commit("fix: the reviewed change")
+        self.finish_read_review("--whole")
+        self.git(self.repo, "checkout", "--quiet", "-b", "moved", "HEAD~1")
+        self.write("src/other.py", "OTHER = 1\n")
+        self.commit("feat: other")
+        self.git(self.repo, "cherry-pick", "reviewed")
+        self.write("src/app.py", "def run():\n    return 4\n")
+        self.commit("fix: the later change")
+        self.init_review("--whole")
+
+        output = self.review("later-fixes")
+
+        self.assertIn("fix: the later change", output)
+        self.assertNotIn("fix: the reviewed change", output)
+
     def commit_files(self, files):
         for relative, content in files.items():
             self.write(relative, content)
         self.commit("fixture")
 
-    def read_dependency_edges(self, output):
-        edges = {}
-        for line in output.splitlines():
-            if line.startswith("  ") and "  " in line.strip():
-                edge, details = line.strip().split("  ", 1)
-                edges[edge] = details
-        return edges
-
-    def test_new_imports_maps_each_language_pattern_to_its_module(self):
-        self.commit_files({
-            "application/controllers/Shop.php": "<?php\n",
-            "application/models/shop/Offer_model.php": "<?php\n",
-            "application/helpers/url_helper.php": "<?php\n",
-            "application/libraries/Pay.php": "<?php\n",
-            "app/Models/UserModel.php": "<?php\nnamespace App\\Models;\n",
-            "java/com/acme/data/Repo.java": "package com.acme.data;\n",
-            "java/com/acme/web/Ctl.java": "package com.acme.web;\n",
-            "kt/data/Store.kt": "package acme.data\n",
-            "kt/ui/Screen.kt": "package acme.ui\n",
-            "py/shared/tool.py": "TOOL = 1\n",
-            "py/pkg/__init__.py": "",
-            "py/pkg/mod.py": "",
-            "go.mod": "module example.com/app\n",
-            "svc/store/store.go": "package store\n",
-            "svc/api/handler.go": "package api\n",
-            "rs/Cargo.toml": "[package]\n",
-            "rs/src/proto/mod.rs": "",
-            "rs/src/net/client.rs": "",
-            "web/lib/util.ts": "export const a = 1;\n",
-            "web/src/local.ts": "",
-            "web/src/view.ts": "export {};\n",
-        })
-        self.write("application/controllers/Shop.php", (
-            "<?php\nuse App\\Models\\UserModel;\n"
-            "require_once APPPATH . 'libraries/Pay.php';\n"
-            "require_once __DIR__ . '/../libraries/Pay.php';\n"
-            "$this->load->model('shop/offer_model');\n"
-            "$this->load->helper('url');\n"
-            "$users = model('UserModel');\n"
-        ))
-        self.write("java/com/acme/web/Ctl.java", "package com.acme.web;\nimport com.acme.data.Repo;\n")
-        self.write("kt/ui/Screen.kt", "package acme.ui\nimport acme.data.Store\n")
-        self.write("py/pkg/mod.py", "from ..shared import tool\nimport os, json\n")
-        self.write("svc/api/handler.go", (
-            "package api\nimport (\n\t\"fmt\"\n\t\"example.com/app/svc/store\"\n)\n"
-            "func status() string {\n\treturn \"ok\"\n}\n"
-        ))
-        self.write("rs/src/net/client.rs", "use crate::proto::Message;\nuse serde::Serialize;\n")
-        self.write("web/src/view.ts", (
-            "import { a } from '../lib/util';\nimport React from 'react';\nconst local = require('./local');\n"
-        ))
-        self.init_review("--base", "HEAD")
-
-        output = self.review("new-imports")
-
-        self.assertEqual(
-            output.splitlines()[0], "new dependencies: 18 (1 inside one module, not listed), in 15 module edges",
-        )
-        edges = self.read_dependency_edges(output)
-        self.assertEqual(set(edges), {
-            "application/controllers -> app/Models",
-            "application/controllers -> application/libraries",
-            "application/controllers -> application/models/shop",
-            "application/controllers -> application/helpers",
-            "java/com/acme/web -> java/com/acme/data",
-            "kt/ui -> kt/data",
-            "py/pkg -> py/shared",
-            "py/pkg -> os (external)",
-            "py/pkg -> json (external)",
-            "rs/src/net -> rs/src/proto",
-            "rs/src/net -> serde (external)",
-            "svc/api -> fmt (external)",
-            "svc/api -> svc/store",
-            "web/src -> web/lib",
-            "web/src -> react (external)",
-        })
-        self.assertEqual(
-            edges["application/controllers -> app/Models"],
-            "base: 0 forward, 0 back; I - -> -  application/controllers/Shop.php:2 (+1 more)",
-        )
-        self.assertTrue(edges["application/controllers -> application/libraries"].endswith("Shop.php:3 (+1 more)"))
-        self.assertEqual(edges["svc/api -> fmt (external)"], "base: 0 forward  svc/api/handler.go:3")
-
-    def test_new_imports_resolves_typescript_js_specifiers_to_their_sources(self):
-        self.commit_files({
-            "lib/b.ts": "export const b = 1;\n",
-            "src/c.mts": "export const c = 1;\n",
-            "src/d.d.ts": "export declare const d: number;\n",
-            "src/a.ts": "",
-        })
-        self.write("src/a.ts", (
-            "import { b } from '../lib/b.js';\n"
-            "import { c } from './c.mjs';\n"
-            "import { d } from './d.js';\n"
-        ))
-        self.init_review("--base", "HEAD")
-
-        output = self.review("new-imports")
-
-        self.assertEqual(output.splitlines(), [
-            "new dependencies: 3 (2 inside one module, not listed), in 1 module edges",
-            "  src -> lib  base: 0 forward, 0 back; I 0.00 -> -  src/a.ts:1",
-            "new module cycles: 0",
-        ])
-
-    def test_new_imports_skips_imports_inside_comments_and_docstrings(self):
-        self.commit_files({
-            "web/lib/y.ts": "export default 1;\n",
-            "web/lib/z.ts": "// import view from '../src/view';\nexport default 2;\n",
-            "web/src/view.ts": "",
-            "py/pkg/mod.py": "",
-        })
-        self.write("web/src/view.ts", (
-            "/**\n"
-            "Example:\n"
-            "import x from '../lib/y';\n"
-            "*/\n"
-            "import z from '../lib/z';\n"
-        ))
-        self.write("py/pkg/mod.py", '"""Usage:\n\nimport os\n"""\nimport json\n')
-        self.init_review("--base", "HEAD")
-
-        output = self.review("new-imports")
-
-        self.assertEqual(output.splitlines(), [
-            "new dependencies: 2 (0 inside one module, not listed), in 2 module edges",
-            "  py/pkg -> json (external)  base: 0 forward  py/pkg/mod.py:5",
-            "  web/src -> web/lib  base: 0 forward, 0 back; I - -> -  web/src/view.ts:5",
-            "new module cycles: 0",
-        ])
-
-    def test_new_imports_counts_base_edges_and_reports_new_cycle(self):
+    def test_structure_lists_links_a_change_adds_with_base_counts_and_new_circles(self):
         self.commit_files({
             "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\npublic class Service { Helper helper; }\n",
             "game/Util/Helper.cs": "namespace Game.Util;\npublic class Helper {}\n",
@@ -4365,190 +4441,133 @@ class ReviewScriptTest(ScriptTestCase):
         ))
         self.init_review("--base", "HEAD")
 
-        output = self.review("new-imports")
+        output = self.review("structure")
 
         self.assertEqual(output.splitlines(), [
-            "new dependencies: 3 (1 inside one module, not listed), in 2 module edges",
-            "  game/Util -> System.Linq (external)  base: 0 forward  game/Util/Helper.cs:2",
+            "new links: 1 (0 inside one folder, not listed), in 1 folder edges",
             "  game/Util -> game/Core  base: 0 forward, 1 back; I 0.00 -> 1.00  game/Util/Helper.cs:4",
-            "new module cycles: 1",
+            "new outside imports: 1",
+            "  System.Linq  game/Util/Helper.cs:2",
+            "new circles of folders: 1",
             "  game/Util -> game/Core -> game/Util",
+            "    game/Util -> game/Core  game/Util/Helper.cs:4",
+            "    game/Core -> game/Util  game/Core/Service.cs:3",
+            "new circles of files: 1",
+            "  game/Util/Helper.cs -> game/Core/Service.cs -> game/Util/Helper.cs",
+            "    game/Util/Helper.cs -> game/Core/Service.cs  game/Util/Helper.cs:4",
+            "    game/Core/Service.cs -> game/Util/Helper.cs  game/Core/Service.cs:3",
+            "read: .cs 2 files, 2 linked; .py 4 files, 2 linked",
         ])
 
-    def test_new_imports_reports_no_cycle_the_base_already_had(self):
-        self.commit_files({
-            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\npublic class Service { Helper helper; }\n",
-            "game/Util/Helper.cs": "using Game.Core;\nnamespace Game.Util;\npublic class Helper { Service first; }\n",
-        })
-        self.write("game/Util/Helper.cs", (
-            "using Game.Core;\nusing static Game.Core.Service;\nnamespace Game.Util;\n"
-            "public class Helper { Service first; }\n"
-        ))
+    def test_structure_reports_no_circle_when_the_change_deletes_the_way_back(self):
+        self.commit_files({"core/service.py": "import util.helper\n", "util/helper.py": ""})
+        self.write("core/service.py", "")
+        self.write("util/helper.py", "import core.service\n")
         self.init_review("--base", "HEAD")
 
-        output = self.review("new-imports")
+        output = self.review("structure").splitlines()
 
-        self.assertIn("  game/Util -> game/Core  base: 1 forward, 1 back", output)
-        self.assertEqual(output.splitlines()[-1], "new module cycles: 0")
+        self.assertIn("  util -> core  base: 0 forward, 1 back; I 0.00 -> 1.00  util/helper.py:1", output)
+        self.assertIn("new circles of folders: 0", output)
+        self.assertIn("new circles of files: 0", output)
 
-    def test_new_imports_reports_no_cycle_when_change_deletes_the_way_back(self):
-        self.commit_files({
-            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\npublic class Service { Helper helper; }\n",
-            "game/Util/Helper.cs": "namespace Game.Util;\npublic class Helper {}\n",
-        })
-        self.write("game/Core/Service.cs", "namespace Game.Core;\npublic class Service {}\n")
-        self.write("game/Util/Helper.cs",
-                   "using Game.Core;\nnamespace Game.Util;\npublic class Helper { Service service; }\n")
+    def test_structure_counts_no_link_of_a_renamed_file_as_new(self):
+        body = "import util.helper\n\n\ndef serve(request):\n    return util.helper.clean(request)\n"
+        self.commit_files({"core/service.py": body, "util/helper.py": ""})
+        (self.repo / "core/service.py").unlink()
+        self.write("core/server.py", body)
+        self.git(self.repo, "add", "-A", "core")
         self.init_review("--base", "HEAD")
 
-        output = self.review("new-imports")
+        self.assertEqual(self.review("structure").splitlines()[0],
+                         "new links: 0 (0 inside one folder, not listed), in 0 folder edges")
 
-        self.assertIn("  game/Util -> game/Core  base: 0 forward, 1 back", output)
-        self.assertEqual(output.splitlines()[-1], "new module cycles: 0")
+    def test_structure_of_a_merge_request_compares_the_pushed_head_with_its_base(self):
+        self.commit_files({"core/service.py": "", "util/helper.py": ""})
+        self.git(self.repo, "push", "--quiet", "--force", "origin", "feature:main")
+        self.write("core/service.py", "import util.helper\n")
+        self.commit("use the helper")
+        self.git(self.repo, "push", "--quiet", "origin", "feature:refs/merge-requests/7/head")
+        self.write("core/service.py", "")
+        self.init_review("--mr", "7")
 
-    def test_new_imports_in_whole_review_lists_all_dependency_lines(self):
+        self.assertIn("  core -> util  base: 0 forward, 0 back; I - -> -  core/service.py:1",
+                      self.review("structure").splitlines())
+
+    def test_structure_of_a_whole_review_describes_the_tree(self):
         self.commit_files({
-            "game/Core/Service.cs": "using Game.Util;\nnamespace Game.Core;\npublic class Service { Helper helper; }\n",
-            "game/Util/Helper.cs": "using Game.Core;\nnamespace Game.Util;\npublic class Helper { Service service; }\n",
-            "game/Util/Extra.cs": "using Game.Util;\nnamespace Game.Util;\npublic class Extra { Helper helper; }\n",
+            "core/service.py": "import util.helper\nimport requests\n",
+            "util/helper.py": "import core.service\nimport util.text\n",
+            "util/text.py": "",
+            "lua/a.lua": "local x = 1\n",
+            "lua/b.lua": "local y = 1\n",
         })
         self.init_review("--whole")
 
-        output = self.review("new-imports")
+        output = self.review("structure")
 
         self.assertEqual(output.splitlines(), [
-            "dependencies: 6 (3 inside one module, not listed), in 3 module edges",
-            "  tests -> src  lines: 1 forward, 0 back; I 1.00 -> 0.00  tests/test_app.py:1",
-            "  game/Core -> game/Util  lines: 1 forward, 1 back; I 0.50 -> 0.50  game/Core/Service.cs:3",
-            "  game/Util -> game/Core  lines: 1 forward, 1 back; I 0.50 -> 0.50  game/Util/Helper.cs:3",
-            "module cycles: 1",
-            "  game/Core -> game/Util -> game/Core",
+            "structure: 9 files, 11 lines, 4 links",
+            "read: .py 7 files, 5 linked",
+            "not checked: no link found in 2 files .lua",
+            "folders: 5, by lines",
+            "  src: 3 files, 4 lines",
+            "  core: 1 files, 2 lines",
+            "  lua: 2 files, 2 lines",
+            "  util: 2 files, 2 lines",
+            "  tests: 1 files, 1 lines",
+            "largest files:",
+            "  core/service.py: 2 lines",
+            "  src/app.py: 2 lines",
+            "  util/helper.py: 2 lines",
+            "  lua/a.lua: 1 lines",
+            "  lua/b.lua: 1 lines",
+            "  src/extra file.py: 1 lines",
+            "  src/new mod.py: 1 lines",
+            "  tests/test_app.py: 1 lines",
+            "  util/text.py: 0 lines",
+            "files that 8 or more use and that use 8 or more: 0",
+            "files used from 4 or more other folders: 0",
+            "links between folders: 3",
+            "  core -> util  links: 1 forward, 1 back; I 0.50 -> 0.50  core/service.py:1",
+            "  tests -> src  links: 1 forward, 0 back; I 1.00 -> 0.00  tests/test_app.py:1",
+            "  util -> core  links: 1 forward, 1 back; I 0.50 -> 0.50  util/helper.py:1",
+            "folders that use each other: 1",
+            "  core <-> util  1 forward core/service.py:1, 1 back util/helper.py:1",
+            "circles of folders: 1",
+            "  2 folders: core, util",
+            "    core -> util  core/service.py:1",
+            "    util -> core  util/helper.py:1",
+            "circles of files: 1",
+            "  2 files: core/service.py, util/helper.py",
+            "    core/service.py -> util/helper.py  core/service.py:1",
+            "    util/helper.py -> core/service.py  util/helper.py:1",
         ])
 
-    def test_new_imports_links_csharp_type_uses_to_their_declaring_folders(self):
+    def test_structure_reads_no_data_file_as_code(self):
         self.commit_files({
-            "A/Foo.cs": "namespace N\n{\n    public class Foo {}\n}\n",
-            "C/G.cs": "public static class G {}\n",
-            "D/X.cs": "namespace N2;\npublic class X {}\n",
-            "E/Y.cs": "namespace N2;\npublic struct Y {}\n",
-            "B/Bar.cs": "namespace N;\npublic class Bar {}\n",
-        })
-        self.write("B/Bar.cs", (
-            "using N2;\n"
-            "namespace N;\n"
-            "public class Bar\n"
-            "{\n"
-            "    // X is not used here\n"
-            "    private Foo foo = new Foo();\n"
-            "    private Y y;\n"
-            "    public void Run() { G.Call(); }\n"
-            "}\n"
-        ))
-        self.init_review("--base", "HEAD")
-
-        output = self.review("new-imports")
-
-        self.assertEqual(output.splitlines(), [
-            "new dependencies: 4 (1 inside one module, not listed), in 3 module edges",
-            "  B -> A  base: 0 forward, 0 back; I - -> -  B/Bar.cs:6",
-            "  B -> E  base: 0 forward, 0 back; I - -> -  B/Bar.cs:7",
-            "  B -> C  base: 0 forward, 0 back; I - -> -  B/Bar.cs:8",
-            "new module cycles: 0",
-        ])
-
-    def test_new_imports_lists_csharp_using_only_for_namespace_outside_tree(self):
-        self.commit_files({
-            "A/Foo.cs": "namespace N;\npublic class Foo {}\n",
-            "B/Bar.cs": "namespace M;\npublic class Bar {}\n",
-        })
-        self.write("B/Bar.cs", "using N;\nusing UnityEngine;\nnamespace M;\npublic class Bar {}\n")
-        self.init_review("--base", "HEAD")
-
-        output = self.review("new-imports")
-
-        self.assertEqual(output.splitlines(), [
-            "new dependencies: 1 (0 inside one module, not listed), in 1 module edges",
-            "  B -> UnityEngine (external)  base: 0 forward  B/Bar.cs:2",
-            "new module cycles: 0",
-        ])
-
-    def test_new_imports_counts_csharp_type_name_of_several_folders_as_ambiguous(self):
-        self.commit_files({
-            "P/Item.cs": "public class Item {}\n",
-            "Q/Item.cs": "public class Item {}\n",
-            "B/Bar.cs": "public class Bar {}\n",
-        })
-        self.write("B/Bar.cs", "public class Bar\n{\n    private Item item;\n}\n")
-        self.init_review("--base", "HEAD")
-
-        output = self.review("new-imports")
-
-        self.assertEqual(output.splitlines(), [
-            "new dependencies: 1 (1 inside one module, not listed), in 0 module edges; "
-            "C# type names declared in several folders, not listed: 1",
-            "new module cycles: 0",
-        ])
-
-    def test_new_imports_resolves_csharp_type_in_enclosing_namespace_before_global_one(self):
-        self.commit_files({
-            "A/Foo.cs": "namespace N;\npublic class Foo {}\n",
-            "G/Foo.cs": "public class Foo {}\n",
-            "B/Bar.cs": "namespace N.Sub;\npublic class Bar {}\n",
-        })
-        self.write("B/Bar.cs", "namespace N.Sub;\npublic class Bar {}\npublic class Baz : Foo {}\n")
-        self.init_review("--base", "HEAD")
-
-        edges = self.read_dependency_edges(self.review("new-imports"))
-
-        self.assertEqual(edges, {"B -> A": "base: 0 forward, 0 back; I - -> -  B/Bar.cs:3"})
-
-    def test_new_imports_resolves_namespace_qualified_csharp_type_without_using(self):
-        self.commit_files({
-            "D/X.cs": "namespace N2;\npublic class Y {}\n",
-            "E/Y.cs": "namespace N3;\npublic class Y {}\n",
-            "B/Bar.cs": "public class Bar {}\n",
-        })
-        self.write("B/Bar.cs", "public class Bar {}\npublic class Baz : N3.Y {}\n")
-        self.init_review("--base", "HEAD")
-
-        edges = self.read_dependency_edges(self.review("new-imports"))
-
-        self.assertEqual(edges, {"B -> E": "base: 0 forward, 0 back; I - -> -  B/Bar.cs:2"})
-
-    def test_new_imports_links_csharp_delegate_type_to_its_folder(self):
-        self.commit_files({
-            "A/Events.cs": "namespace N;\npublic delegate void Done(int code);\n",
-            "B/Bar.cs": "namespace N;\npublic class Bar {}\n",
-        })
-        self.write("B/Bar.cs", "namespace N;\npublic class Bar {}\npublic class Baz { public Done done; }\n")
-        self.init_review("--base", "HEAD")
-
-        edges = self.read_dependency_edges(self.review("new-imports"))
-
-        self.assertEqual(edges, {"B -> A": "base: 0 forward, 0 back; I - -> -  B/Bar.cs:3"})
-
-    def test_new_imports_counts_csharp_type_uses_the_base_already_had(self):
-        self.commit_files({
-            "A/Foo.cs": "namespace N;\npublic class Foo {}\n",
-            "B/Bar.cs": "namespace N;\npublic class Bar { Foo first; }\n",
-        })
-        self.write("B/Bar.cs", "namespace N;\npublic class Bar { Foo first; }\npublic class Baz { Foo second; }\n")
-        self.init_review("--base", "HEAD")
-
-        edges = self.read_dependency_edges(self.review("new-imports"))
-
-        self.assertEqual(edges, {"B -> A": "base: 1 forward, 0 back; I 1.00 -> 0.00  B/Bar.cs:3"})
-
-    def test_new_imports_in_whole_review_lists_csharp_type_uses(self):
-        self.commit_files({
-            "A/Foo.cs": "namespace N;\npublic class Foo {}\n",
-            "B/Bar.cs": "namespace N;\npublic class Bar { Foo first; }\n",
+            "sounds/step.ogg": "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n",
+            "tests/answers/search.json": '{"items": []}\n',
+            "input/actions.inputactions": '{\n    "maps": []\n}\n',
+            "fixes/app.patch":"--- a/src/app.py\n+++ b/src/app.py\n",
         })
         self.init_review("--whole")
 
-        edges = self.read_dependency_edges(self.review("new-imports"))
+        self.assertEqual(self.review("structure").splitlines()[1:3], [
+            "read: .py 4 files, 2 linked", "folders: 2, by lines",
+        ])
 
-        self.assertEqual(edges["B -> A"], "lines: 1 forward, 0 back; I 1.00 -> 0.00  B/Bar.cs:2")
+    def test_script_runs_in_isolated_mode(self):
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), "--help"], cwd=self.repo, capture_output=True,
+                                text=True, check=False)
+
+        self.assertEqual((0, ""), (result.returncode, result.stderr))
+
+    def test_structure_refuses_edges_when_the_review_is_not_whole(self):
+        self.write("src/app.py", "CHANGED = 1\n")
+        self.init_review("--base", "HEAD")
+
+        self.assertIn("--edges is for a whole review", self.read_review_error("structure", "--edges"))
 
     def test_user_output_settings_change_no_listing_or_patch(self):
         self.commit_files({
@@ -4580,10 +4599,8 @@ class ReviewScriptTest(ScriptTestCase):
                         "removed names: 1 of 2 declared on deleted lines",
                         "  compute_total  function  src/calc.py:1  renamed to sum_items",
                     ])
-                    self.assertEqual(self.review("new-imports").splitlines(), [
-                        "new dependencies: 1 (1 inside one module, not listed), in 0 module edges",
-                        "new module cycles: 0",
-                    ])
+                    self.assertEqual(self.review("structure").splitlines()[0],
+                                     "new links: 1 (1 inside one folder, not listed), in 0 folder edges")
                     worktree = Path(self.review("worktree", "create").split("worktree: ", 1)[1].strip())
                     self.write("src/calc.py", fixed, folder=worktree)
                     self.review("patch", "save", "B1")
@@ -5783,7 +5800,8 @@ class OtherWorkTriageTest(OtherWorkTriageBase):
         result = self.mark("code")
 
         self.assertEqual(result.stderr,
-                         "error: unknown step code; steps: triage, baseline, group-N, seams, tests, fixes, report\n")
+                         "error: unknown step code; steps: triage, baseline, overview, group-N, seams, tests, fixes, "
+                         "report\n")
 
     def test_recorded_report_page_shows_in_status(self):
         self.write_review()
@@ -6766,6 +6784,18 @@ class CriteriaCommandTest(OtherWorkScriptTest):
             ".claude/review-criteria/economy.md: economy, not approved, 0 criteria; 6 problems, shown by: criteria "
             ".claude/review-criteria/economy.md",
             f"{LEVEL_DESIGN_PATH}: level design, approved 2026-12-20, 1 criterion",
+        ])
+
+    def test_list_names_files_without_field_criteria_by_their_content(self):
+        self.write(self.repo, ".claude/review-criteria/structure.md", "# Structure\n\nDate: 2026-12-26\n")
+        self.write(self.repo, ".claude/review-criteria/earlier-misses.md", "- 2026-12-26: empty cart; order it.\n")
+
+        result = self.run_review("criteria")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "checks from earlier misses: .claude/review-criteria/earlier-misses.md",
+            "saved overview: .claude/review-criteria/structure.md",
         ])
 
     def test_list_names_one_problem_in_the_singular(self):

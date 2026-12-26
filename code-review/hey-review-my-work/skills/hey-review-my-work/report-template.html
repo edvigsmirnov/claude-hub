@@ -64,6 +64,10 @@ table.matrix { border-collapse: collapse; width: 100%; font-variant-numeric: tab
 .matrix .zero { color: var(--line); }
 .matrix .n-blocker { color: var(--blocker); font-weight: 600; }
 .matrix .n-should-fix { color: var(--should); font-weight: 600; }
+table.costs { min-width: 40rem; }
+table.costs th, table.costs td:first-child { white-space: normal; }
+.verdict-list { margin: 0; padding-left: 18px; display: grid; gap: 10px; }
+.verdict-list p { max-width: none; }
 .matrix caption { text-align: left; padding-bottom: 6px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
 
 .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -432,6 +436,7 @@ function renderRecord() {
     for (const item of content.checked) list.append(make("li", null, item));
     checked.append(list);
     area.append(checked);
+    for (const [key, texts] of Object.entries(content.results || {})) area.append(renderTexts(PAGE[key], texts));
     if (content.depth) area.append(...renderDepth(id, content.depth));
     if (content.mutations) area.append(renderMutations(content));
     if (content.testMap) area.append(renderTestMap(content.testMap));
@@ -490,6 +495,87 @@ function renderMutations(content) {
   return block;
 }
 
+function renderCauses(causes) {
+  const section = make("section", "review");
+  section.id = "causes";
+  const head = make("div", "section-head");
+  head.append(make("h2", null, PAGE.causes));
+  const list = make("ul", "verdict-list");
+  for (const cause of causes) {
+    const line = make("li");
+    line.append(makeProse("span", null, cause.cause));
+    line.append(makeProse("p", "muted", fill(PAGE.causePrevention, { prevention: cause.prevention })));
+    line.append(make("p", "muted", fill(PAGE.causeFindings, { ids: cause.findings.join(", ") })));
+    list.append(line);
+  }
+  section.append(head, list);
+  return section;
+}
+
+function renderTexts(title, texts) {
+  const block = make("div", "checked");
+  const list = make("ul");
+  for (const text of texts) list.append(makeProse("li", null, text));
+  block.append(make("h4", null, title), list);
+  return block;
+}
+
+function renderStructureOptions(options) {
+  const wrap = make("div", "matrix-wrap");
+  const table = make("table", "matrix costs");
+  const headRow = make("tr");
+  for (const title of [PAGE.structureOption, ...options.changes]) headRow.append(makeProse("th", null, title));
+  const head = make("thead");
+  head.append(headRow);
+  const body = make("tbody");
+  for (const option of options.rows) {
+    const row = make("tr");
+    for (const text of [option.name, ...option.costs]) row.append(makeProse("td", null, text));
+    body.append(row);
+  }
+  table.append(make("caption", null, PAGE.structureOptions), head, body);
+  wrap.append(table);
+  return wrap;
+}
+
+function renderStructureVerdicts(verdicts) {
+  const labels = {
+    "keep": PAGE.verdictKeep, "change-now": PAGE.verdictChangeNow, "change-when": PAGE.verdictChangeWhen,
+    "trade-off": PAGE.verdictTradeOff,
+  };
+  const block = make("div", "checked");
+  const list = make("ul", "verdict-list");
+  for (const item of verdicts) {
+    const line = make("li");
+    line.append(makeProse("strong", null, fill(labels[item.verdict], { event: item.when }) + ": "));
+    line.append(makeProse("span", null, item.part + ". " + item.reason));
+    if (item.firstStep) {
+      line.append(makeProse("p", "muted", fill(PAGE.structureFirstStep, { step: item.firstStep, files: item.files })));
+    }
+    list.append(line);
+  }
+  block.append(make("h4", null, PAGE.structureVerdicts), list);
+  return block;
+}
+
+function renderStructure(structure) {
+  const section = make("section", "review");
+  section.id = "structure";
+  const head = make("div", "section-head");
+  head.append(make("h2", null, PAGE.structure));
+  section.append(head);
+  if (structure.applies === false) {
+    section.append(make("p", "empty", fill(PAGE.doesNotApply, { reason: structure.reason })));
+    return section;
+  }
+  section.append(
+    renderTexts(PAGE.structureNeeds, structure.needs), renderTexts(PAGE.structureAsItIs, structure.asItIs),
+    renderTexts(PAGE.structureFromScratch, structure.fromScratch), renderStructureOptions(structure.options),
+    renderTexts(PAGE.structureNames, structure.names), renderStructureVerdicts(structure.verdicts),
+  );
+  return section;
+}
+
 function renderOpenPoints(id, title, points) {
   const section = make("section", "review");
   section.id = id;
@@ -515,7 +601,10 @@ function renderLog() {
   return record;
 }
 
-root.append(renderHeader(), renderMatrix(), renderFilters());
+root.append(renderHeader());
+if (data.structure) root.append(renderStructure(data.structure));
+if (data.causes && data.causes.length) root.append(renderCauses(data.causes));
+root.append(renderMatrix(), renderFilters());
 SECTIONS.forEach(([id, title], index) => {
   if (hasFindings(id)) root.append(renderSection(id, title, index));
 });

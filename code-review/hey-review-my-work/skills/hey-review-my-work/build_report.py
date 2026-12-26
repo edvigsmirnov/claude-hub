@@ -130,6 +130,33 @@ PAGE_TEXTS = {
     "qualifiedReviewer": "A qualified reviewer is advised.",
     "skippedWrong": "Skipped as wrong: {reason}",
     "skippedDeclined": "Skipped: {reason}",
+    "structure": "How the project is built",
+    "structureNeeds": "What it needs most",
+    "structureAsItIs": "As it is",
+    "structureFromScratch": "Designed from scratch",
+    "structureOptions": "What three likely changes would touch",
+    "structureOption": "Structure",
+    "structureNames": "Names of files and folders",
+    "structureVerdicts": "What to do with each part",
+    "verdictKeep": "Keep",
+    "verdictChangeNow": "Change now",
+    "verdictChangeWhen": "Change when {event}",
+    "verdictTradeOff": "Trade-off, leave",
+    "structureFirstStep": "Files to move or edit: {files}. First step: {step}",
+    "largeClasses": "Large classes",
+    "misplacedMethods": "Methods that belong in another class",
+    "circles": "Folders or files that use each other in a circle",
+    "coupling": "Parts that depend strongly on each other",
+    "earlierMisses": "Bugs fixed since the last review that it had missed",
+    "faultTracing": "Whether a log or message shows the cause of a failure",
+    "realUse": "Main tasks tried in the running app",
+    "severalSolutions": "Tasks solved in several ways",
+    "unneededParts": "Parts the goal does not need",
+    "freshStart": "Start from a clean copy with the documented steps",
+    "wholeSuite": "The test suite as a whole",
+    "causes": "Shared causes",
+    "causePrevention": "Prevents them all: {prevention}",
+    "causeFindings": "Findings: {ids}",
 }
 DEFAULT_LABELS = {
     "page": PAGE_TEXTS,
@@ -160,6 +187,23 @@ SUMMARY_MAX_SENTENCES = 2
 MUTATION_RESULTS = ("caught", "survived")
 TEST_MAP_STATUSES = ("tested", "untested", "no-test-kind")
 SEVERITY_ORDER = list(SEVERITIES)
+# The parts of the structure overview that are lists of texts, in page order around the options table.
+STRUCTURE_TEXT_KEYS = ("needs", "asItIs", "fromScratch", "names")
+STRUCTURE_CHANGES = 3
+# The present structure and two or more others.
+STRUCTURE_MIN_OPTIONS = 3
+STRUCTURE_VERDICTS = ("keep", "change-now", "change-when", "trade-off")
+# What a section records in a review that reads code, also when nothing was found: "code" in every such review,
+# "overview" in one that holds the structure overview, "whole" in a whole review.
+SECTION_RESULTS = {
+    "correctness": {"code": ("earlierMisses",), "whole": ("faultTracing",)},
+    "ux": {"whole": ("realUse",)},
+    "design": {"code": ("largeClasses", "misplacedMethods", "circles", "coupling")},
+    "simplicity": {"overview": ("severalSolutions", "unneededParts")},
+    "conventions": {"whole": ("freshStart",)},
+    "tests": {"whole": ("wholeSuite",)},
+}
+CAUSE_MIN_FINDINGS = 2
 # Correctness records depth only when its concurrency model applies, so it may but need not.
 DEPTH_OPTIONAL_IDS = {"correctness"}
 DEPTH_IDS = [area["id"] for area in AREAS if area["depth"] or area["id"] in DEPTH_OPTIONAL_IDS]
@@ -490,6 +534,128 @@ def check_depth(problems, section, content, where, context):
         require_text(problems, depth["read"], f"{where}.read")
 
 
+def check_text_list(problems, texts, where):
+    if not isinstance(texts, list) or not texts:
+        problems.append(f"{where}: must be a non-empty list of texts")
+        return
+    for index, text in enumerate(texts):
+        check_sentences(problems, text, f"{where}[{index}]")
+
+
+def list_needed_results(section_id, context):
+    """Returns the keys of SECTION_RESULTS this review has to record in the section."""
+    if "code" not in context["lenses"] or context["upgraded"]:
+        return []
+    applies = {"code": True, "overview": context["hasOverview"], "whole": context["mode"] == "whole"}
+    return [key for reviews, keys in SECTION_RESULTS.get(section_id, {}).items() if applies[reviews] for key in keys]
+
+
+def check_results(problems, section_id, results, where, context):
+    """Checks that a section says what it found for each result this review needs, also when it found nothing."""
+    needed = list_needed_results(section_id, context)
+    if results is None:
+        if needed:
+            problems.append(f"{where}: record {', '.join(needed)}")
+        return
+    known = [key for keys in SECTION_RESULTS.get(section_id, {}).values() for key in keys]
+    if not isinstance(results, dict) or not known:
+        problems.append(f"{where}: " + (f"must be an object of {', '.join(known)}" if known else "not in this section"))
+        return
+    for key in known:
+        if key in results or key in needed:
+            check_text_list(problems, results.get(key), f"{where}.{key}")
+    for extra in sorted(set(results) - set(known)):
+        problems.append(f"{where}.{extra}: unknown result; known: {', '.join(known)}")
+
+
+def check_causes(problems, data, finding_ids, context):
+    """Checks the causes that several findings share; an empty list says that no two findings share one."""
+    causes = data.get("causes")
+    if causes is None:
+        if len(finding_ids) >= CAUSE_MIN_FINDINGS and not context["upgraded"]:
+            problems.append("causes: list the causes several findings share, or [] when there is none")
+        return
+    if not isinstance(causes, list):
+        problems.append("causes: must be a list")
+        return
+    for index, cause in enumerate(causes):
+        cause, where = cause if isinstance(cause, dict) else {}, f"causes[{index}]"
+        check_sentences(problems, cause.get("cause"), f"{where}.cause")
+        check_sentences(problems, cause.get("prevention"), f"{where}.prevention")
+        ids = cause.get("findings")
+        if not isinstance(ids, list) or not all(isinstance(finding_id, str) for finding_id in ids) \
+                or len(set(ids)) < CAUSE_MIN_FINDINGS:
+            problems.append(f"{where}.findings: name {CAUSE_MIN_FINDINGS} or more findings by their ids")
+            continue
+        unknown = [finding_id for finding_id in ids if finding_id not in finding_ids]
+        if unknown:
+            problems.append(f"{where}.findings: no finding {', '.join(unknown)}")
+
+
+def check_structure_options(problems, options, where):
+    """Checks the table of structures against likely changes: one cost per change in each row."""
+    options = options if isinstance(options, dict) else {}
+    changes, rows = options.get("changes"), options.get("rows")
+    if not isinstance(changes, list) or len(changes) != STRUCTURE_CHANGES or not all(map(has_text, changes)):
+        problems.append(f"{where}.changes: name {STRUCTURE_CHANGES} likely changes")
+    else:
+        check_text_list(problems, changes, f"{where}.changes")
+    if not isinstance(rows, list) or len(rows) < STRUCTURE_MIN_OPTIONS:
+        problems.append(f"{where}.rows: compare the present structure with {STRUCTURE_MIN_OPTIONS - 1} or more others")
+        return
+    for index, row in enumerate(rows):
+        row = row if isinstance(row, dict) else {}
+        check_sentences(problems, row.get("name"), f"{where}.rows[{index}].name")
+        costs = row.get("costs")
+        if not isinstance(costs, list) or len(costs) != STRUCTURE_CHANGES or not all(map(has_text, costs)):
+            problems.append(f"{where}.rows[{index}].costs: say what each of the {STRUCTURE_CHANGES} changes touches")
+        else:
+            check_text_list(problems, costs, f"{where}.rows[{index}].costs")
+
+
+def check_structure_verdict(problems, item, where):
+    item = item if isinstance(item, dict) else {}
+    check_sentences(problems, item.get("part"), f"{where}.part")
+    check_sentences(problems, item.get("reason"), f"{where}.reason")
+    verdict = item.get("verdict")
+    if verdict not in STRUCTURE_VERDICTS:
+        problems.append(f"{where}.verdict: must be one of {', '.join(STRUCTURE_VERDICTS)}")
+    if verdict in ("change-now", "change-when"):
+        check_sentences(problems, item.get("firstStep"), f"{where}.firstStep")
+        files = item.get("files")
+        if not isinstance(files, int) or isinstance(files, bool) or files < 1:
+            problems.append(f"{where}.files: count the files to move or edit")
+    if verdict == "change-when":
+        check_sentences(problems, item.get("when"), f"{where}.when")
+
+
+def check_structure(problems, data, context):
+    """Checks the structure overview, which a whole review of code, and one whose triage planned it, holds or leaves
+    out with a reason."""
+    structure = data.get("structure")
+    if structure is None:
+        if data.get("overview") is True:
+            problems.append("structure: the triage planned the overview; add it, or applies false with the reason")
+        elif context["mode"] == "whole" and "code" in context["lenses"] and not context["upgraded"]:
+            problems.append("structure: a whole review of code holds the overview, or applies false with the reason")
+        return
+    if not isinstance(structure, dict):
+        problems.append("structure: must be an object")
+        return
+    if structure.get("applies", True) is False:
+        require_text(problems, structure.get("reason"), "structure.reason")
+        return
+    for key in STRUCTURE_TEXT_KEYS:
+        check_text_list(problems, structure.get(key), f"structure.{key}")
+    check_structure_options(problems, structure.get("options"), "structure.options")
+    verdicts = structure.get("verdicts")
+    if not isinstance(verdicts, list) or not verdicts:
+        problems.append("structure.verdicts: give each part its verdict")
+        return
+    for index, item in enumerate(verdicts):
+        check_structure_verdict(problems, item, f"structure.verdicts[{index}]")
+
+
 def check_field_criteria(problems, criteria, where):
     """Checks a field section's list of its criteria, each with the result of applying it."""
     if not isinstance(criteria, list) or not criteria:
@@ -533,6 +699,7 @@ def check_section(problems, section, content, seen_ids, base_folder, context):
     if field and "criteria" not in content:
         problems.append(f"{where}.criteria: list each criterion of the field's saved file with its result")
     check_depth(problems, section, content, f"{where}.depth", context)
+    check_results(problems, section["id"], content.get("results"), f"{where}.results", context)
     for index, finding in enumerate(findings):
         check_finding(problems, finding, f"{where}.findings[{index}]", section, seen_ids, base_folder, context)
 
@@ -936,9 +1103,12 @@ def validate(data, base_folder=None):
     check_judgement(problems, data, lenses)
     sections = get_sections(data, lenses, problems)
     file_lenses = read_file_lenses(state["files"], data)[0] if "files" in state else None
+    structure = data.get("structure")
     context = {"upgraded": upgraded is True, "mode": state.get("mode"), "lenses": lenses, "fileLenses": file_lenses,
-               "optional": describe_optional_areas(sections, lenses)}
+               "optional": describe_optional_areas(sections, lenses),
+               "hasOverview": isinstance(structure, dict) and structure.get("applies", True) is not False}
     known = [section["id"] for section in sections]
+    check_structure(problems, data, context)
     check_areas(problems, data, sections, context)
     check_groups(problems, data, known)
     check_profile(problems, data, lenses)
@@ -951,6 +1121,7 @@ def validate(data, base_folder=None):
     seen_ids = set()
     for section in sections:
         check_section(problems, section, contents.get(section["id"]), seen_ids, base_folder, context)
+    check_causes(problems, data, seen_ids, context)
     for extra in sorted(set(contents) - set(known)):
         problems.append(f"sections.{extra}: unknown section; known: {', '.join(known)}")
     if "tests" in known:

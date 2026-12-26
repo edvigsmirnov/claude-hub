@@ -72,6 +72,25 @@ Each changed hunk, in this order; each item has a missing form as well as a wron
     dependency:analyze].
 12. Concurrency: `areas/concurrency.md`, when the model applies.
 
+## Results
+
+`sections.correctness.results`, also when nothing was found:
+
+- `earlierMisses`, in every review: a bug fixed after an earlier review covered its file shows what a review
+  overlooks. Run `later-fixes` and open its commits, at most ten, the fixes first; name how many stay unopened. An entry
+  says what the bug was, why the review missed it (no check for it, a check that was skipped, a state nobody reached, a
+  part only read) and which check would have shown it [SRE postmortems]. Then search the files under review for the same
+  pattern: a hit is a candidate. No miss: a commit that only stores work the review saw uncommitted, or that fixes what
+  the review reported. Also run each check in `.claude/review-criteria/earlier-misses.md`, when the project has it. Two
+  fixed texts: "No bug was fixed since the last review." and, when no review covered the files,
+  "Not checked: no earlier review covered these files."
+- `faultTracing`, in a whole review: can the people who run the product find the cause of a failure afterwards? Force two
+  or three failures a user would report (§ Proof, fault injection), then read only what the product leaves behind: its
+  log, exit message or error report. An entry names the failure and whether that record says when, where, for whom and
+  what [OWASP Logging], and whether the lines of one request or session can be told from the others [Microsoft
+  observability]. A failure that leaves no record is a finding here, a record without the needed values belongs to
+  Conventions and docs 7, and a secret or personal data in it to Security 6.
+
 ## Leads
 
 The repository's analysers and type checkers on base and head, compared with `new-warnings` (only warnings new on

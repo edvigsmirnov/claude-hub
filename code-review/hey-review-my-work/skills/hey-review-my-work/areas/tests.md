@@ -84,6 +84,21 @@ Adequacy first, then reliability, then the reading criteria [Google; Luo]:
     explained by a behaviour change the task asks for; an unexplained one is a finding (weakened test) or a Task
     fit Extra (changed behaviour), by what it hides [Google ch. 12].
 
+## Results
+
+`sections.tests.results`, in a whole review:
+
+- `wholeSuite`: the suite judged as one thing, in three entries.
+  - The mix: count the tests by size: small (one process, no files, network or waits), medium (one machine) and large
+    (the whole product, or several machines), and say which parts of the product each size covers. Compare with about
+    80, 15 and 5 percent, and name an ice cream cone (many large tests, few others) or an hourglass (many small and
+    large ones, few between) [Google suite]. The project's kind may justify another mix; the counts alone are no
+    finding.
+  - The time: the full run and its slowest tests, from the baseline run. It is a finding only against a budget the
+    repository states.
+  - The main task: the test that runs the product's main task from its entry point to the result a user sees. With none,
+    where the repository has a way to run it, that is a finding of scan 1.
+
 ## Leads
 
 `test-map` (scan 2), `mutate` (scan 3), ast-grep for scans 4 and 7, a coverage report when one exists.

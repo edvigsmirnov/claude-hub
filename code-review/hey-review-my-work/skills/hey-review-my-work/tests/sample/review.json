@@ -18,6 +18,9 @@
     {"command": "npm test", "result": "84 passed"},
     {"command": "python3 probe_session.py", "result": "stale token reproduced before the fix, fresh after"}
   ],
+  "causes": [
+    {"cause": "Each client has its own list of kinds.", "prevention": "Keep one list.", "findings": ["T1", "B1"]}
+  ],
   "sections": {
     "task": {
       "checked": ["Refresh runs before expiry for web and API clients."],
@@ -39,6 +42,7 @@
     },
     "correctness": {
       "checked": ["Token refresh, cache invalidation, logout."],
+      "results": {"earlierMisses": ["Not checked: no earlier review covered these files."]},
       "findings": [
         {
           "id": "B1", "severity": "blocker", "origin": "change", "status": "fixed",
@@ -84,6 +88,12 @@
     "design": {
       "checked": ["Session and cache responsibilities."],
       "depth": {"run": "review.py structure listed the cache's callers."},
+      "results": {
+        "largeClasses": ["`SessionCache` has one job."],
+        "misplacedMethods": ["The expiry check works on token data only, which is finding D1."],
+        "circles": ["None between folders or files."],
+        "coupling": ["`SessionCache` has three users, and none reads its map."]
+      },
       "findings": [
         {
           "id": "D1", "severity": "should-fix", "origin": "pre-existing",

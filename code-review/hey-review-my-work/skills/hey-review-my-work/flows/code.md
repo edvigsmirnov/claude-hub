@@ -92,17 +92,36 @@ lines, which are leads (`common.md` § Leads), and a warning present on the base
 
 ## Before the first group
 
-- Run `new-imports`, `co-change` and `removed-names` (diff and merge-request reviews; a whole review runs the first
+- When `overview` is true, run `now overview`, build the overview by `areas/structure.md`, save it as `structure` in
+  `review.json` and run `mark overview`. It comes before the listings below and the decision sources, since both show
+  the present structure, and before the Design architecture check, which rests on it.
+- Run `structure`, `co-change` and `removed-names` (diff and merge-request reviews; a whole review runs the first
   two) and keep their output in `candidates.md` as leads for Correctness, Design, Reuse and simplicity, and
   Conventions and docs. Word listings search source, test and docs files up to 2 MB and say how many files they
   left out.
+- Run `later-fixes` and record `earlierMisses` (`areas/correctness.md` § Results), so that the checks it names run in
+  every group. Outside git, or in a repository without commits, it is "Not checked: there is no commit history."
 - Run the kind's first check (§ Profile, kind table): for a fix, the reproduction on base and head, then the fix
   check; for a refactor, the preservation proof; for a dependency change, its changelog against the call sites; for
   a configuration change, the value domain and its consumers.
 - A change spanning many directories gets the security threat pass over all groups now, not with the first group.
 - For kind `feature`, a change with a feature's footprint (new modules or entry points) or a whole review, run the
-  Design architecture check over all groups, from outlines, `new-imports` and call graphs rather than full reads; a
+  Design architecture check over all groups, from outlines, `structure` and call graphs rather than full reads; a
   structural finding can make detailed ones moot.
+
+## Whole review
+
+A whole review also judges the project as one thing. Each check fills one result of its area (§ Results of the area
+file), and none of them runs in a diff review, which has to stay quick:
+
+| Result | When |
+|---|---|
+| `freshStart` (`areas/conventions.md`) | with the baseline checks, since both build and run the tests |
+| `faultTracing` (`areas/correctness.md`) | after the last group, before the seam pass |
+| `realUse` (`areas/ux.md`), when `realUse` in the triage record is true | after `faultTracing` |
+| `wholeSuite` (`areas/tests.md`) | in the test pass |
+
+A check that cannot run here gives "Not checked: <reason>", never an empty result.
 
 ## Reading
 
@@ -133,7 +152,8 @@ merge its candidates before proving. Record `groups[n-1].secondPass` as `Ran: <w
    next command that uses the worktree.
 3. Check the test files of the groups against the `test-standards` rule. Run the scans and the repeated and
    shuffled runs from `areas/tests.md`, and record `criteria`.
-4. Prove the findings (`SKILL.md` § 4) and save them.
+4. In a whole review, record `wholeSuite` (`areas/tests.md` § Results).
+5. Prove the findings (`SKILL.md` § 4) and save them.
 
 ## Fixes
 

@@ -21,8 +21,9 @@ Commands (run inside the reviewed repository or folder):
                       review another session holds; that session no longer sees it)
   tree-key
   mark STEP [--candidates C --proofs P]
-                     (steps in order: triage, baseline, group-N in any order, seams, tests when the tests area
-                      applies, fixes, report; each refuses before the steps ahead of it are marked.
+                     (steps in order: triage, baseline, overview when the triage planned it, group-N in any order,
+                      seams, tests when the tests area applies, fixes, report; each refuses before the steps ahead
+                      of it are marked. mark overview refuses while review.json has no "structure".
                       mark triage refuses while the triage record lacks a part or a file with a lens is in no
                       group and not excluded; mark group-N needs the candidates noted and proofs run, refuses
                       while an area other than tests lacks a file of group N whose lens it judges in
@@ -54,8 +55,10 @@ Commands (run inside the reviewed repository or folder):
                       review, by category: code, task, doc, inline; directive and license only counted unless
                       --all. --nearby: unchanged units in and directly above changed functions. --stale-names:
                       comments that still name removed or renamed names or removed string literals)
-  new-imports        (dependency lines the change adds: source and target module, base edge counts both ways,
-                      instability of both ends, new module cycles; a whole review lists all dependency lines)
+  structure [--edges]  (links between files, found by path, import and type name in any language: the ones the change
+                      adds by folder, with base counts both ways and the instability of both ends, new outside
+                      imports and new circles; a whole review lists folders, large and central files, folder links
+                      and circles. "not checked" names a language where no link was found)
   removed-names [--data]  (identifiers on deleted lines that the head's source and test files no longer contain,
                       with the new name of a renamed one and the docs and config that still name them; --data:
                       data files too)
@@ -64,8 +67,13 @@ Commands (run inside the reviewed repository or folder):
                       message without numbers and line text; kept on added lines or in changed files)
   copies [--group N] [--renamed]  (added runs of 5+ code lines equal to code elsewhere in the head source and
                       test files, whitespace and comments ignored; a whole review compares each file of group N)
+  later-fixes        (commits that changed a file after the newest archived review that covered it, fixes by their
+                      subject first: bugs that review may have missed)
   co-change [--since DATE]  (history partners of each changed file: at least 5 shared commits and 30 % degree,
                       marked touched or untouched by the change; a whole review lists partners only)
+
+new-names, comments, removed-names and structure print "not checked: no <item> found in <n> files <suffix>" for a
+language they have no rules for when its files show no item at all.
 
 --work DIR before the command picks a work folder. The default is the newest review of this checkout; inside a
 Claude Code session, the newest one of this checkout the session holds, else the review it holds in another folder,
@@ -99,6 +107,10 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
+
+# python3 -I, which hooks and hey-lets-work use, leaves the script's own folder out of the import path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import structure  # noqa: E402
 
 try:
     import tomllib
@@ -164,6 +176,9 @@ FINDING_ID = re.compile(r"^([A-Z]{1,3})([0-9]+)$")
 FIELD_AREA_PREFIX = "field-"
 # Saved field criteria, one file per field in the reviewed project (areas/criteria.md § Saved criteria).
 CRITERIA_FOLDER = ".claude/review-criteria"
+# The files in the criteria folder that hold no field criteria: the structure overview (areas/structure.md § Saved
+# overview) and the checks that would have shown the bugs earlier reviews missed (areas/correctness.md § Results).
+OTHER_CRITERIA_FILES = {"structure.md": "saved overview", "earlier-misses.md": "checks from earlier misses"}
 # The project's saved class rules, written by mark triage from the triage's class moves marked "save". It lives in
 # the criteria folder, so the tree key leaves it out and saving rules does not read as a change since init.
 CLASS_RULES_FILE = f"{CRITERIA_FOLDER}/classes.json"
@@ -195,10 +210,6 @@ KEPT_GIT_VARIABLES = {
     "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT", "GIT_CEILING_DIRECTORIES",
 }
 KEPT_GIT_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
-# git grep has no plumbing form, so the settings that change its output format are pinned.
-GREP_PINNED = [
-    "-c", "grep.lineNumber=false", "-c", "grep.column=false", "-c", "grep.fullName=false", "-c", "color.grep=never",
-]
 # Control characters and the lone surrogates that stand for bytes that are not UTF-8.
 PATH_CHARACTERS_TO_ESCAPE = re.compile("[\x00-\x1f\x7f\udc80-\udcff]")
 C_ESCAPES = {"\a": "\\a", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\v": "\\v", "\f": "\\f", "\r": "\\r",
@@ -235,9 +246,10 @@ INDEX_COPY_NAME = re.compile(r"^review-index-([0-9]+)-")
 MUTATION_RECORD = "mutation-active.json"
 # Names the work base in the common git dir and the cache folder under ~/.cache.
 SKILL_NAME = "hey-review-my-work"
-# The steps of a review in order; the reading groups come after baseline, and tests only when the tests area
-# applies. A review without code-lens files marks baseline without running one.
-STEPS_BEFORE_GROUPS = ("triage", "baseline")
+# The steps of a review in order, with the reading groups between the two lists. overview belongs only to a review
+# whose triage planned it, and tests only to one whose tests area applies. A review without code-lens files marks
+# baseline without running one.
+STEPS_BEFORE_GROUPS = ("triage", "baseline", "overview")
 STEPS_AFTER_GROUPS = ("seams", "tests", "fixes", "report")
 # What a session does in a reading group, in the usual order; only a high-risk group gets a second reading.
 ACTIVITIES = ("reading", "second-reading", "proving")
@@ -305,6 +317,10 @@ CO_CHANGE_MIN_SHARED_SHORT = 3
 CO_CHANGE_SHORT_HISTORY = 200
 CO_CHANGE_MIN_DEGREE = 30
 CO_CHANGE_MAX_FILES = 30
+# A commit subject that says it repairs something, in any of the usual formats.
+FIX_SUBJECT = re.compile(r"\b(?:fix(?:es|ed)?|bugfix|hotfix|bugs?|regression|crash(?:es)?|revert)\b", re.IGNORECASE)
+LISTED_OTHER_COMMITS = 20
+LaterCommit = collections.namedtuple("LaterCommit", "id seconds date subject paths")
 
 LOCK_FILES = {
     "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "cargo.lock", "poetry.lock", "composer.lock",
@@ -524,61 +540,7 @@ CALL_OPENING = re.compile(r"\w\(")
 CODE_PUNCTUATION = re.compile(r"[=(){}\[\];<>+*/&|]")
 COPY_MIN_LINES = 5
 COPY_MIN_DISTINCTIVE_LINES = 3
-# Import and namespace lines repeat across files by necessity, so copies skips them (PMD CPD's --ignore-usings).
-COPY_SKIPPED_DEPENDENCY_KINDS = {"namespace", "python", "script", "go"}
-PACKAGE_LINE = re.compile(r"^\s*(?:namespace|package)\s+[\w.\\]+\s*[;{]?\s*$")
 SCRIPT_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
-DependencyRule = collections.namedtuple("DependencyRule", "suffixes pattern kind option")
-DeclarationRule = collections.namedtuple("DeclarationRule", "suffixes pattern separator")
-CSHARP_USING = re.compile(r"^\s*(?:global\s+)?using\s+(?:static\s+)?(?:\w+\s*=\s*)?([\w.]+)\s*;")
-CSHARP_USING_NAMESPACE = re.compile(r"^\s*(?:global\s+)?using\s+([\w.]+)\s*;")
-CSHARP_NAMESPACE = re.compile(r"^\s*namespace\s+([\w.]+)")
-DEPENDENCY_RULES = [
-    DependencyRule((".cs",), CSHARP_USING, "namespace", "."),
-    DependencyRule((".java", ".kt", ".kts"), re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+)"), "namespace", "."),
-    DependencyRule((".php",), re.compile(r"^\s*use\s+(?:function\s+|const\s+)?\\?(\w+(?:\\\w+)+)"), "namespace", "\\"),
-    DependencyRule((".php",), re.compile(
-        r"\b(?:require|include)(?:_once)?\b[^'\"]*['\"]([^'\"]+\.php)['\"]"), "path", ("", "")),
-    DependencyRule((".php",), re.compile(r"->load->model\(\s*['\"]([^'\"]+)['\"]"), "loader", ("models/", "")),
-    DependencyRule((".php",), re.compile(r"->load->library\(\s*['\"]([^'\"]+)['\"]"), "loader", ("libraries/", "")),
-    DependencyRule((".php",), re.compile(
-        r"->load->helper\(\s*['\"]([^'\"]+)['\"]"), "loader", ("helpers/", "_helper")),
-    DependencyRule((".php",), re.compile(r"(?<![>\w$])model\(\s*['\"]([^'\"\\]+)['\"]"), "loader", ("Models/", "")),
-    DependencyRule((".php",), re.compile(
-        r"(?<![>\w$])model\(\s*['\"]\\*(\w+(?:\\+\w+)+)['\"]"), "namespace", "\\"),
-    DependencyRule(SCRIPT_SUFFIXES, re.compile(
-        r"^\s*import\s+(?:[^'\"]*?\bfrom\s*)?['\"]([^'\"]+)['\"]"), "script", None),
-    DependencyRule(SCRIPT_SUFFIXES, re.compile(
-        r"^\s*(?:export\s[^'\"]*?|\}\s*)from\s*['\"]([^'\"]+)['\"]"), "script", None),
-    DependencyRule(SCRIPT_SUFFIXES, re.compile(r"\b(?:require|import)\(\s*['\"]([^'\"]+)['\"]\s*\)"), "script", None),
-    DependencyRule((".py",), re.compile(r"^\s*from\s+(\.*[\w.]*)\s+import\b"), "python", None),
-    DependencyRule((".py",), re.compile(r"^\s*import\s+([\w.]+(?:\s*,\s*[\w.]+)*)"), "python", None),
-    DependencyRule((".go",), re.compile(
-        r"^\s*(?:import\s+)?(?:(?!return\b|case\b)[\w.]+\s+)?\"([^\"]+)\"\s*$"), "go", None),
-    DependencyRule((".rs",), re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(?:::)?([\w:]+)"), "rust", None),
-    DependencyRule((".c", ".h", ".cc", ".cpp", ".hpp"), re.compile(
-        r"^\s*#\s*include\s*\"([^\"]+)\""), "path", ("", "")),
-]
-DECLARATION_RULES = [
-    DeclarationRule((".cs",), CSHARP_NAMESPACE, "."),
-    DeclarationRule((".java", ".kt", ".kts"), re.compile(r"^\s*package\s+([\w.]+)"), "."),
-    DeclarationRule((".php",), re.compile(r"^\s*namespace\s+\\?([\w\\]+)\s*[;{]"), "\\"),
-    DeclarationRule(("go.mod",), re.compile(r"^\s*module\s+(\S+)"), None),
-]
-DEPENDENCY_LINE_FILTER = (
-    r"import|using|use[[:space:]]|require|include|from|package|namespace|module|model\(|load->"
-    r'|^[[:space:]]*([[:alnum:]_.]+[[:space:]]+)?"[^"]+"[[:space:]]*$'
-)
-# DEPENDENCY_LINE_FILTER for the code text of a scanned line, where string literals are empty.
-DEPENDENCY_CODE_FILTER = re.compile(
-    r"import|using|use\s|require|include|from|package|namespace|module|model\(|load->"
-    r'|^\s*([\w.]+\s+)?""\s*$'
-)
-RESOLVED_EXTENSIONS = ("", ".py", ".php", ".rs", ".go", ".h", ".hpp", *SCRIPT_SUFFIXES, ".mts", ".cts")
-# TypeScript resolves an import of a compiled `.js` name to its source file (module resolution "node16").
-SCRIPT_SOURCE_SUFFIXES = {
-    ".js": (".ts", ".tsx", ".d.ts"), ".jsx": (".tsx",), ".mjs": (".mts", ".d.mts"), ".cjs": (".cts", ".d.cts"),
-}
 MARKUP_SUFFIXES = (".html", ".htm", ".xml", ".xaml", ".vue", ".svelte")
 # How a language writes comments and strings, in the shape of tokei's languages.json. quotes close on their own
 # line; spanning_quotes may run over lines; raw_quotes run over lines and know no escapes. form names the string
@@ -705,6 +667,12 @@ DATA_SUFFIXES = {
     ".asset", ".prefab", ".unity", ".mat", ".anim", ".controller", ".playable", ".lighting", ".shadergraph",
     ".terrainlayer", ".overridecontroller", ".rendertexture", ".asmdef", ".svg", ".fbx", ".dat",
 }
+# What the structure listing leaves out of the code classes: files that hold no program text.
+STRUCTURE_SKIPPED_SUFFIXES = {
+    *DATA_SUFFIXES, *(CONFIG_SUFFIXES - {".gradle"}), *DOC_SUFFIXES, *CONVERTED_SUFFIXES, ".meta", ".html", ".htm",
+    ".patch", ".diff", ".cache", ".up2date",
+}
+NON_PROGRAM_START = re.compile(r"\s*(?:\{\s*[\"}]|%YAML|<\?xml|version https://git-lfs)")
 
 
 class ReviewError(Exception):
@@ -3499,6 +3467,8 @@ def print_triage_record(review):
     for key in ("fields", "areas"):
         if isinstance(review.get(key), list) and review[key]:
             print(f"{key}: {', '.join(map(str, review[key]))}")
+    if review.get("overview") is True:
+        print("overview: planned")
     criteria_files = review.get("criteriaFiles")
     if isinstance(criteria_files, dict) and criteria_files:
         print("criteria files: " + ", ".join(f"{field} {path}" for field, path in criteria_files.items()))
@@ -4004,7 +3974,7 @@ def describe_progress(work):
     done_groups = [number for number, *_rest in planned if f"group-{number}" in state["steps"]]
     session = get_session_number(list_done_group_sessions(state, done_groups)[1])
     records = state.get("groups") or {}
-    steps = [{"id": name} for name in STEPS_BEFORE_GROUPS]
+    steps = [{"id": name} for name in list_steps_before_groups(review)]
     for number, name, _tokens, group_session in planned:
         step = {"id": f"group-{number}", "number": number, "name": name}
         if number in done_groups:
@@ -4204,10 +4174,20 @@ def find_sessions_problems(review, state):
     return []
 
 
+def find_real_use_problems(review, state, read_lenses):
+    """Returns the problem of a whole review that judges User experience of code but lacks the setup's Real use
+    answer."""
+    areas = review.get("areas") if isinstance(review.get("areas"), list) else []
+    is_asked = state["mode"] == "whole" and "code" in read_lenses and "ux" in areas and not review.get("upgradedTriage")
+    if not is_asked or isinstance(review.get("realUse"), bool):
+        return []
+    return ["\"realUse\": true or false, the answer to the Real use question"]
+
+
 def require_triage_record(work, state):
     """Returns review.json as a dict and prints its coverage; raises ReviewError naming every part of the triage
     record that is missing or leaves a file out: task, fields when a file has the work lens, areas, field criteria
-    files, the Sessions and Earlier review answers, and a group or exclusion for every file with a lens."""
+    files, the Sessions, Earlier review and Real use answers, and a group or exclusion for every file with a lens."""
     review = load_review(work)
     if review is None:
         raise ReviewError("record the triage in review.json before mark triage")
@@ -4221,9 +4201,13 @@ def require_triage_record(work, state):
     has_fields = isinstance(fields, list) and all(isinstance(field, str) and field.strip() for field in fields)
     if "work" in lenses.values() and not has_fields:
         problems.append("\"fields\": the list of fields the other work belongs to, such as [\"level design\"]")
-    problems += find_area_problems(review, list_read_lenses(state["files"], review))
+    read_lenses = list_read_lenses(state["files"], review)
+    problems += find_area_problems(review, read_lenses)
     problems += find_criteria_problems(get_criteria_root(Path(state["root"]), state["root_kind"]), review)
     problems += find_sessions_problems(review, state)
+    problems += find_real_use_problems(review, state, read_lenses)
+    if not isinstance(review.get("overview", False), bool):
+        problems.append("\"overview\": true when the overview of how the project is built runs, else leave it out")
     if state.get("earlier") and review.get("earlier") not in EARLIER_ANSWERS:
         problems.append("\"earlier\": \"fresh\" or \"recheck\", the answer to the Earlier review question; init "
                         "found an earlier review of this code with open findings")
@@ -4402,6 +4386,9 @@ def run_criteria(arguments):
     for path in paths:
         # From another worktree the full path, so that "criteria <path>" opens the saved file.
         relative = f"{CRITERIA_FOLDER}/{path.name}" if criteria_root == root else str(path)
+        if path.name in OTHER_CRITERIA_FILES:
+            print(f"{OTHER_CRITERIA_FILES[path.name]}: {relative}")
+            continue
         header, criteria, problems = check_criteria(path.read_text(encoding="utf-8", errors="replace"))
         line = f"{relative}: {describe_criteria(header, criteria)}"
         if problems:
@@ -4459,11 +4446,16 @@ def has_test_pass(review):
     return "tests" in areas and "tests" not in skipped and not is_marked_not_applying
 
 
+def list_steps_before_groups(review):
+    return [name for name in STEPS_BEFORE_GROUPS if name != "overview" or review.get("overview") is True]
+
+
 def require_earlier_steps(work, state, step):
     """Raises ReviewError for an unknown step, or naming the steps that must be marked before it: triage, baseline,
-    then every reading group in any order, seams, tests when the tests area applies, fixes and report."""
+    overview when the triage planned it, then every reading group in any order, seams, tests when the tests area
+    applies, fixes and report."""
     if GROUP_STEP.match(step):
-        needed = list(STEPS_BEFORE_GROUPS)
+        needed = list_steps_before_groups(load_triage(work, f"mark {step}"))
     elif step in STEPS_BEFORE_GROUPS:
         needed = list(STEPS_BEFORE_GROUPS[:STEPS_BEFORE_GROUPS.index(step)])
     elif step in STEPS_AFTER_GROUPS:
@@ -4472,7 +4464,7 @@ def require_earlier_steps(work, state, step):
         groups = [f"group-{number}" for number in range(1, group_count + 1)]
         closing = [name for name in STEPS_AFTER_GROUPS[:STEPS_AFTER_GROUPS.index(step)]
                    if name != "tests" or has_test_pass(review)]
-        needed = [*STEPS_BEFORE_GROUPS, *groups, *closing]
+        needed = [*list_steps_before_groups(review), *groups, *closing]
     else:
         raise ReviewError(f"unknown step {step}; steps: {', '.join(STEPS_BEFORE_GROUPS)}, group-N, "
                           f"{', '.join(STEPS_AFTER_GROUPS)}")
@@ -4535,6 +4527,11 @@ def build_group_record(state, review, number, counts):
     }
 
 
+def require_overview(work):
+    if not isinstance(load_triage(work, "mark overview").get("structure"), dict):
+        raise ReviewError("save the overview as \"structure\" in review.json before mark overview")
+
+
 def run_mark(arguments):
     work = find_work(arguments)
     state = load_state(work)
@@ -4551,6 +4548,8 @@ def run_mark(arguments):
     if step == "triage":
         require_triage_record(work, state)
         record_context_point(state, step, read_session_context_tokens())
+    elif step == "overview":
+        require_overview(work)
     elif step == "fixes":
         require_patches_apart(work)
     elif group_step:
@@ -5979,14 +5978,6 @@ def list_listing_paths(work, state, group_number):
     return [path for path in paths if path in group_files]
 
 
-def run_git_grep(root, *arguments, env=None):
-    """Returns the output lines of git grep; no match gives no lines, a failure raises ReviewError."""
-    result = run_git(root, *GREP_PINNED, "grep", "--no-color", *arguments, env=env, check=False)
-    if result.returncode > 1:
-        raise ReviewError(f"git grep failed: {result.stderr.decode('utf-8', 'replace').strip()}")
-    return result.stdout.decode("utf-8", "surrogateescape").split("\n")
-
-
 def get_head_tree(state, env):
     """Returns the tree of the reviewed state: the pushed head of a merge request, else the snapshot index in env."""
     if state["mode"] == "mr":
@@ -7218,6 +7209,47 @@ def print_over_size(left_out):
     print_left_out({label: count for label, count in left_out.items() if label == OVER_SIZE_LABEL})
 
 
+def print_unchecked_languages(state, paths, env, subject, known_suffixes, find_items):
+    """Prints a "not checked" line per file suffix whose files, read whole, show none of the items a listing looks
+    for: its zero would say that the scan does not know the language, not that the files hold none.
+
+    known_suffixes are those the scan has rules for. find_items(path, text) returns the items of one file. A file the
+    change deletes is read in the base.
+    """
+    root = Path(state["root"])
+    renames = get_rename_sources(state)
+    counts, found_suffixes = collections.Counter(), set()
+    for path in paths:
+        suffix = posixpath.splitext(path)[1].lower()
+        if suffix in known_suffixes or suffix in found_suffixes:
+            continue
+        text = read_head_text(state, path)
+        if text is None and state["mode"] != "whole":
+            text = read_blob_text(root, f"{state['base']}:{renames.get(path, path)}", env)
+        if not text or not is_program_text(path, text):
+            continue
+        counts[suffix] += 1
+        if find_items(path, text):
+            found_suffixes.add(suffix)
+    for suffix in sorted(counts.keys() - found_suffixes):
+        print(f"not checked: no {subject} found in {counts[suffix]} files {suffix or 'without a suffix'}")
+
+
+def print_unchecked_names(state, paths, env):
+    print_unchecked_languages(
+        state, paths, env, "declared name", LANGUAGE_BY_SUFFIX.keys(),
+        lambda path, text: list(list_declared_names(path, scan_source_lines(path, text))),
+    )
+
+
+def print_unchecked_comments(state, paths, env):
+    print_unchecked_languages(state, paths, env, "comment", SOURCE_SYNTAX.keys(), list_comment_units)
+
+
+def print_unchecked_functions(state, paths, env):
+    print_unchecked_languages(state, paths, env, "function", LANGUAGE_BY_SUFFIX.keys(), find_function_extents)
+
+
 def run_new_names(arguments):
     work = find_work(arguments)
     state = load_state(work)
@@ -7229,6 +7261,7 @@ def run_new_names(arguments):
     with open_review_index(state) as env:
         if arguments.nearby:
             print_changed_functions(list_changed_functions(state, paths, env))
+            print_unchecked_functions(state, paths, env)
             return
         if state["mode"] == "whole":
             declared = find_declared_names(state, paths)
@@ -7244,6 +7277,7 @@ def run_new_names(arguments):
         for (name, kind), places in declared.items():
             print(f"  {name}  {kind}{format_uses(kind, uses.get(name, (0, 0)))}  {format_places(places)}")
         print_over_size(head_left_out)
+        print_unchecked_names(state, paths, None)
         return
     names = {name for name, _kind in declared}
     base_places, left_out = find_words(Path(state["root"]), state["base"], names, classing)
@@ -7254,6 +7288,7 @@ def run_new_names(arguments):
         print(f"  {name}  {kind}  {mark}{format_uses(kind, uses.get(name, (0, 0)))}  {format_places(places)}")
     print_renamed(renamed, {path: old for path, old in get_rename_sources(state).items() if path in paths})
     print_left_out(left_out)
+    print_unchecked_names(state, paths, None)
 
 
 def list_comment_units(path, text, hash_bracket_is_attribute=True):
@@ -7462,10 +7497,13 @@ def run_comments(arguments):
         if arguments.stale_names:
             classing = create_review_classing(work, state)
             print_stale_names(*find_stale_names(state, paths, env, classing))
+            print_unchecked_names(state, paths, env)
         elif arguments.nearby:
             print_nearby_comments(state, paths, env)
+            print_unchecked_functions(state, paths, env)
         else:
             print_comment_units(state, paths, find_comment_units(state, paths, env), arguments.all)
+        print_unchecked_comments(state, paths, env)
 
 
 def format_places(places):
@@ -7503,6 +7541,7 @@ def run_removed_names(arguments):
         still_named = f"  still in docs, config or data: {format_places(references)}" if references else ""
         print(f"  {name}  {kind}  {format_places(places)}{new_name}{still_named}")
     print_left_out(left_out)
+    print_unchecked_names(state, paths, None)
 
 
 def to_review_path(path, roots):
@@ -7721,16 +7760,13 @@ def list_code_lines(state, path, text, folder_answers, renamed):
     A line is distinctive with 3 or more words or 12 or more code characters without whitespace, so runs of braces
     and "break;" do not make a copy. words are the code's word tokens as bytes, for the quick check of a file.
     """
-    name = posixpath.basename(path)
-    import_patterns = [rule.pattern for rule in DEPENDENCY_RULES
-                       if rule.kind in COPY_SKIPPED_DEPENDENCY_KINDS and name.endswith(rule.suffixes)]
     scanner = make_scanner(path, reads_hash_bracket_as_attribute(state, path, folder_answers))
     lines = []
     for number, line in enumerate(text.split("\n"), 1):
         code, _holds_comment = scanner.scan_line(line)
         code_characters = len("".join(code.split()))
-        is_import = any(pattern.search(line) for pattern in import_patterns)
-        if not code_characters or is_import or PACKAGE_LINE.match(code):
+        # Imports repeat across files by necessity (PMD CPD's --ignore-usings).
+        if not code_characters or structure.is_import_line(code):
             continue
         words = frozenset(code.encode("utf-8", "surrogateescape").translate(NON_WORD_TO_SPACE).split())
         is_distinctive = len(WORD_TOKEN.findall(code)) >= 3 or code_characters >= 12
@@ -7841,240 +7877,6 @@ def get_folder(path):
     return posixpath.dirname(path) or "."
 
 
-def mark_external(name):
-    return f"{name} (external)"
-
-
-def is_external(module):
-    return module.endswith(" (external)")
-
-
-def is_path_suffix(path, tail):
-    return path == tail or path.endswith("/" + tail)
-
-
-def group_by_lowercase_name(paths):
-    groups = {}
-    for path in sorted(paths):
-        groups.setdefault(posixpath.basename(path).lower(), []).append(path)
-    return groups
-
-
-class DependencyLayout:
-    """Files, folders and declared namespaces of one tree, used to map a dependency target to its module folder."""
-
-    def __init__(self, paths, declarations):
-        self.files = set(paths)
-        self.folders = {"."}
-        for path in self.files:
-            folder = get_folder(path)
-            while folder not in self.folders:
-                self.folders.add(folder)
-                folder = get_folder(folder)
-        self.files_by_name = group_by_lowercase_name(self.files)
-        self.folders_by_name = group_by_lowercase_name(self.folders - {"."})
-        self.namespace_folders = {}
-        self.go_modules = {}
-        for (kind, name, folder), _count in collections.Counter(sorted(declarations)).most_common():
-            owners = self.go_modules if kind == "go" else self.namespace_folders
-            owners.setdefault(name, folder)
-
-    def find_exact(self, path):
-        path = posixpath.normpath(path)
-        if path == ".." or path.startswith("../"):
-            return None
-        for extension in RESOLVED_EXTENSIONS:
-            if path + extension in self.files:
-                return get_folder(path + extension)
-        return path if path in self.folders else None
-
-    def find_script_source(self, path):
-        """Returns the folder of the TypeScript source a compiled name such as `lib/b.js` stands for, or None."""
-        stem, suffix = posixpath.splitext(posixpath.normpath(path))
-        for source_suffix in SCRIPT_SOURCE_SUFFIXES.get(suffix, ()):
-            if stem + source_suffix in self.files:
-                return get_folder(stem + source_suffix)
-        return None
-
-    def find_by_suffix(self, path):
-        tail = posixpath.normpath(re.sub(r"^(\.\.?/)+", "", path)).lower()
-        name = posixpath.basename(tail)
-        for extension in RESOLVED_EXTENSIONS:
-            for candidate in self.files_by_name.get(name + extension, []):
-                if is_path_suffix(candidate.lower(), tail + extension):
-                    return get_folder(candidate)
-        for candidate in self.folders_by_name.get(name, []):
-            if is_path_suffix(candidate.lower(), tail):
-                return candidate
-        return None
-
-    def find_nearest_folder(self, path):
-        path = posixpath.normpath(path)
-        while path not in self.folders:
-            path = get_folder(path)
-        return path
-
-
-def find_longest_prefix(segments, find):
-    """Returns the module of the longest leading run of segments that find resolves, or None."""
-    for count in range(len(segments), 0, -1):
-        module = find("/".join(segments[:count]))
-        if module:
-            return module
-    return None
-
-
-def find_crate_source(layout, folder):
-    crate = folder
-    while crate != "." and posixpath.join(crate, "Cargo.toml") not in layout.files:
-        crate = get_folder(crate)
-    source = posixpath.normpath(posixpath.join(crate, "src"))
-    return source if source in layout.folders else crate
-
-
-def resolve_rust_target(layout, target, source_path):
-    segments = [segment for segment in target.split("::") if segment]
-    folder = get_folder(source_path)
-    if segments[0] == "crate":
-        start = find_crate_source(layout, folder)
-    elif segments[0] in ("self", "super"):
-        stem = posixpath.splitext(posixpath.basename(source_path))[0]
-        own = folder if stem in ("mod", "lib", "main") else posixpath.join(folder, stem)
-        start = own if segments[0] == "self" else get_folder(own)
-    else:
-        return mark_external(segments[0])
-    module = find_longest_prefix(segments[1:], lambda part: layout.find_exact(posixpath.join(start, part)))
-    return module or layout.find_nearest_folder(start)
-
-
-def resolve_python_target(layout, target, source_path):
-    rest = target.lstrip(".")
-    dots = len(target) - len(rest)
-    segments = [segment for segment in rest.split(".") if segment]
-    if not dots:
-        found = find_longest_prefix(segments, lambda part: layout.find_exact(part) or layout.find_by_suffix(part))
-        return found or mark_external(segments[0])
-    start = get_folder(source_path)
-    for _level in range(dots - 1):
-        start = get_folder(start)
-    module = find_longest_prefix(segments, lambda part: layout.find_exact(posixpath.join(start, part)))
-    return module or start
-
-
-def resolve_go_target(layout, target):
-    for module_path, folder in sorted(layout.go_modules.items(), key=lambda item: -len(item[0])):
-        if target == module_path or target.startswith(module_path + "/"):
-            return posixpath.normpath(posixpath.join(folder, target[len(module_path):].lstrip("/")))
-    return mark_external(target)
-
-
-def resolve_dependency(layout, rule, target, source_path):
-    """Returns the module of a dependency target: a folder of the tree, or "<name> (external)"."""
-    folder = get_folder(source_path)
-    if rule.kind == "namespace":
-        segments = [segment for segment in target.split(rule.option) if segment]
-        for count in range(len(segments), 0, -1):
-            module = layout.namespace_folders.get(".".join(segments[:count]))
-            if module:
-                return module
-        return mark_external(rule.option.join(segments))
-    if rule.kind == "path":
-        target = target.lstrip("/")
-        found = layout.find_exact(posixpath.join(folder, target)) or layout.find_exact(target)
-        return found or layout.find_by_suffix(target) or mark_external(target)
-    if rule.kind == "loader":
-        prefix, suffix = rule.option
-        return layout.find_by_suffix(prefix + target + suffix) or mark_external(target)
-    if rule.kind == "script":
-        if target.startswith("."):
-            path = posixpath.join(folder, target)
-            return layout.find_exact(path) or layout.find_script_source(path) or mark_external(target)
-        parts = target.split("/")
-        return mark_external("/".join(parts[:2]) if target.startswith("@") else parts[0])
-    if rule.kind == "python":
-        return resolve_python_target(layout, target, source_path)
-    if rule.kind == "go":
-        return resolve_go_target(layout, target)
-    return resolve_rust_target(layout, target, source_path)
-
-
-def has_dependency_rules(path):
-    name = posixpath.basename(path)
-    return any(name.endswith(rule.suffixes) for rule in DEPENDENCY_RULES + DECLARATION_RULES)
-
-
-def read_declarations(path, text):
-    name = posixpath.basename(path)
-    for rule in DECLARATION_RULES:
-        match = rule.pattern.match(text) if name.endswith(rule.suffixes) else None
-        if not match:
-            continue
-        if rule.separator is None:
-            yield "go", match.group(1), get_folder(path)
-        else:
-            yield "namespace", match.group(1).replace(rule.separator, ".").strip("."), get_folder(path)
-
-
-def read_dependency_targets(path, text):
-    name = posixpath.basename(path)
-    for rule in DEPENDENCY_RULES:
-        if not name.endswith(rule.suffixes):
-            continue
-        for match in rule.pattern.finditer(text):
-            for target in match.group(1).split(","):
-                if target.strip():
-                    yield rule, target.strip()
-
-
-def build_dependency_layout(paths, lines):
-    declarations = [found for path, _number, text in lines for found in read_declarations(path, text)]
-    return DependencyLayout(paths, declarations)
-
-
-def collect_dependency_edges(layout, lines, type_uses=None):
-    """Returns {(source module, target module): ["path:line", ...]} and the count of dependencies inside one module.
-
-    type_uses, a CSharpTypeUses, adds its type uses as dependencies. A C# `using` of a namespace the tree declares
-    adds none: a C# file depends on the types it names, which type_uses holds, and such a namespace may also hold
-    types of an outside library.
-    """
-    dependencies = []
-    for path, line_number, text in lines:
-        for rule, target in read_dependency_targets(path, text):
-            module = resolve_dependency(layout, rule, target, path)
-            if rule.pattern is CSHARP_USING and CSHARP_USING_NAMESPACE.match(text) and not is_external(module):
-                continue
-            dependencies.append((path, line_number, module))
-    if type_uses:
-        dependencies.extend(type_uses.uses)
-    edges = {}
-    inside = 0
-    for path, line_number, module in dependencies:
-        source = get_folder(path)
-        if module == source:
-            inside += 1
-        else:
-            edges.setdefault((source, module), []).append(f"{path}:{line_number}")
-    return edges, inside
-
-
-def count_dependency_edges(edges):
-    return collections.Counter({edge: len(places) for edge, places in edges.items()})
-
-
-def select_dependency_lines(path, text, scanned_lines, numbers=None):
-    """Returns the (path, line, text) lines whose code may hold a dependency, among numbers when given.
-
-    The code of a scanned line has no comments and empty string literals, so an import inside a comment or a
-    docstring is left out; the line's text, which keeps the import's string, is what the rules read.
-    """
-    text_lines = text.split("\n")
-    return [
-        (path, number, text_lines[number - 1]) for number, code, _holds_comment in scanned_lines
-        if (numbers is None or number in numbers) and DEPENDENCY_CODE_FILTER.search(code)
-    ]
-
-
 def list_tree_objects(root, commit):
     """Returns {path: object id} of every entry of the commit tree."""
     listing = run_git(root, "ls-tree", "-r", "-z", commit).stdout.decode("utf-8", "surrogateescape")
@@ -8085,380 +7887,78 @@ def list_tree_objects(root, commit):
     return object_ids
 
 
-def read_base_dependency_lines(root, commit):
-    """Returns every file path of the commit tree and the (path, line, text) lines that may hold a dependency."""
-    object_ids = list_tree_objects(root, commit)
-    suffixes = sorted({suffix for rule in DEPENDENCY_RULES + DECLARATION_RULES for suffix in rule.suffixes})
-    found = run_git_grep(
-        root, "-I", "-n", "--null", "-E", "-e", DEPENDENCY_LINE_FILTER, commit, "--",
-        *(f"*{suffix}" for suffix in suffixes),
-    )
-    hit_numbers = {}
-    for line in found:
-        parts = line.split("\0", 2)
-        if len(parts) == 3:
-            hit_numbers.setdefault(parts[0].removeprefix(f"{commit}:"), set()).add(int(parts[1]))
-    blobs = [(object_ids[path], path) for path in sorted(hit_numbers) if path in object_ids]
-    lines = []
-    for path, content in stream_blobs(root, blobs):
-        text = decode_source_line(content)
-        lines.extend(select_dependency_lines(path, text, scan_source_lines(path, text), hit_numbers[path]))
-    return list(object_ids), lines
+def is_program_text(path, text):
+    """Tells whether a file of a code class holds program text: not data by its suffix, JSON or YAML by its start, nor
+    the pointer Git LFS stores in place of a large file."""
+    suffix = posixpath.splitext(path)[1].lower()
+    return suffix not in STRUCTURE_SKIPPED_SUFFIXES and not NON_PROGRAM_START.match(text)
 
 
-def read_changed_dependency_lines(state, paths):
-    """Returns the added and the deleted (path, line, text) lines of the given changed files, and the numbers of
-    all their added and deleted lines as {path: (added numbers, deleted numbers)}.
+def read_source_file(state, path, text, suffixes, folder_answers):
+    """Returns the structure.FileReferences of a source file, with the PHP version of its project."""
+    scanner = make_scanner(path, reads_hash_bracket_as_attribute(state, path, folder_answers))
 
-    Each side's file is scanned whole, so a line keeps the comment and string state of the lines above it.
-    """
+    def split_lines():
+        for number, line in enumerate(text.split("\n"), 1):
+            code, _holds_comment = scanner.scan_line(line)
+            yield structure.SourceLine(number, code, scanner.literals)
+
+    return structure.read_file_references(path, split_lines(), suffixes)
+
+
+def read_program_texts(sources):
+    texts = ((path, decode_source_line(content)) for path, content in sources)
+    return {path: text for path, text in texts if is_program_text(path, text)}
+
+
+def build_structure_tree(files, line_counts, classing):
+    test_paths = {path for path in line_counts if classing.classify(path).name == "test"}
+    return structure.Tree(structure.find_links(files), line_counts, test_paths)
+
+
+def read_structure_trees(state, env, classing):
+    """Returns the structure.Tree of the reviewed state and, unless the review is whole, that of its base."""
     root = Path(state["root"])
-    added, deleted = [], []
-    changed_numbers = {}
-    renames = get_rename_sources(state)
-    php_folder_answers = {}
-    index = open_snapshot_index(root) if state["mode"] == "diff" else contextlib.nullcontext()
-    with index as env:
-        for path in paths:
-            diff = read_line_diff(root, state["mode"], state["base"], state["head"], path, env, renames.get(path))
-            added_numbers = {number for number, _line in list_diff_lines(diff, "+")}
-            deleted_numbers = {number for number, _line in list_diff_lines(diff, "-")}
-            changed_numbers[path] = (added_numbers, deleted_numbers)
-            if added_numbers:
-                text = read_head_text(state, path) or ""
-                scanned = scan_head_lines(state, path, text, php_folder_answers)
-                added.extend(select_dependency_lines(path, text, scanned, added_numbers))
-            if deleted_numbers:
-                text = read_blob_text(root, f"{state['base']}:{renames.get(path, path)}", env)
-                scanned = scan_head_lines(state, path, text, php_folder_answers)
-                deleted.extend(select_dependency_lines(path, text, scanned, deleted_numbers))
-    return added, deleted, changed_numbers
-
-
-def read_whole_dependency_lines(state, entries):
-    root = Path(state["root"])
-    php_folder_answers = {}
-    lines = []
-    for entry in entries:
-        if entry["binary"] or not has_dependency_rules(entry["path"]):
-            continue
-        text = decode_source((root / entry["path"]).read_bytes())
-        scanned = scan_head_lines(state, entry["path"], text, php_folder_answers)
-        lines.extend(select_dependency_lines(entry["path"], text, scanned))
-    return lines
-
-
-CSharpDeclarations = collections.namedtuple("CSharpDeclarations", "types usings")
-CSharpTypeUses = collections.namedtuple("CSharpTypeUses", "uses ambiguous")
-
-
-def read_csharp_lines(path, text):
-    """Yields (line number, code, code tokens, namespace, is a using or namespace directive) for each line of a C#
-    file.
-
-    The namespace follows file-scoped and block declarations, nested blocks joined with "."; "" is the global
-    namespace.
-    """
-    open_namespaces = []  # [name, brace depth before its block (-1 when file-scoped), block opened]
-    depth = 0
-    for number, code, _holds_comment in scan_source_lines(path, text):
-        tokens = CODE_TOKEN.findall(code)
-        namespace_match = CSHARP_NAMESPACE.match(code)
-        if namespace_match:
-            is_file_scoped = code.rstrip().endswith(";")
-            open_namespaces.append([namespace_match.group(1), -1 if is_file_scoped else depth, False])
-        namespace = ".".join(entry[0] for entry in open_namespaces)
-        yield number, code, tokens, namespace, bool(namespace_match or CSHARP_USING.match(code))
-        depth += tokens.count("{") - tokens.count("}")
-        for entry in open_namespaces:
-            entry[2] = entry[2] or depth > entry[1]
-        while open_namespaces and open_namespaces[-1][2] and depth <= open_namespaces[-1][1]:
-            open_namespaces.pop()
-
-
-def is_delegate_declaration(tokens, name):
-    """Tells whether a line's tokens declare name as a delegate type (`delegate void Done(...)`)."""
-    if "delegate" not in tokens or name not in tokens:
-        return False
-    keyword = tokens.index("delegate")
-    return keyword < tokens.index(name) and tokens[keyword + 1] not in ("(", "{")
-
-
-def read_csharp_declarations(path, text):
-    """Returns the CSharpDeclarations of a C# file: its declared types as (name, namespace), counting class,
-    struct, interface, enum, record and delegate, and the namespaces of its using directives, each taken for the
-    whole file."""
-    reader = DeclarationReader(path)
-    types, usings = [], set()
-    for _number, code, tokens, namespace, _is_directive in read_csharp_lines(path, text):
-        for name, kind in reader.read_line(code):
-            if kind == "type" or (kind in ("function", "method") and is_delegate_declaration(tokens, name)):
-                types.append((name, namespace))
-        using_match = CSHARP_USING_NAMESPACE.match(code)
-        if using_match:
-            usings.add(using_match.group(1))
-    return CSharpDeclarations(types, usings)
-
-
-def read_qualifier(tokens, index):
-    """Returns the dotted words written before the name at index: "A.B" for `A.B.C`, "" when no dot stands before
-    it, None for a member of an expression such as `call().C`."""
-    if index == 0 or tokens[index - 1] != ".":
-        return ""
-    words = []
-    position = index - 1
-    while position >= 1 and tokens[position] == "." and WORD_TOKEN.fullmatch(tokens[position - 1]):
-        words.insert(0, tokens[position - 1])
-        position -= 2
-    if not words or (position >= 0 and tokens[position] == "."):
-        return None
-    return ".".join(words)
-
-
-def list_enclosing_namespaces(namespace):
-    """Returns a namespace and each namespace around it, innermost first: "A.B" gives ["A.B", "A"]."""
-    parts = namespace.split(".") if namespace else []
-    return [".".join(parts[:count]) for count in range(len(parts), 0, -1)]
-
-
-class CSharpTypeIndex:
-    """The C# types declared in one tree: for each type name, its namespaces and their declaring folders."""
-
-    def __init__(self, declarations):
-        self.folders = {}
-        for path, found in declarations.items():
-            for name, namespace in found.types:
-                self.folders.setdefault(name, {}).setdefault(namespace, set()).add(get_folder(path))
-
-    def resolve(self, name, namespace, qualifier, usings):
-        """Returns the folders that declare the type a name stands for.
-
-        namespace is where the name is written, qualifier the dotted words before it ("" for none), usings the
-        file's using namespaces. The lookup follows C# (specification, Basic concepts, "Namespace and type names"):
-        the enclosing namespaces from the innermost out, then the global namespace, then the using namespaces; the
-        first scope that declares the name wins, and a qualifier is looked up through the enclosing namespaces the
-        same way. More than one folder means the name is ambiguous; none means it names no type of the tree.
-        """
-        declared = self.folders.get(name)
-        if not declared:
-            return set()
-        enclosing = list_enclosing_namespaces(namespace)
-        if qualifier:
-            scopes = [[f"{outer}.{qualifier}"] for outer in enclosing] + [[qualifier]]
-        else:
-            scopes = [[outer] for outer in enclosing] + [[""], sorted(usings)]
-        for scope in scopes:
-            found = [declared[candidate] for candidate in scope if candidate in declared]
-            if found:
-                return set().union(*found)
-        return set()
-
-
-def link_csharp_type_uses(index, texts, declarations, numbers=None):
-    """Returns the CSharpTypeUses of C# files against an index of declared types.
-
-    texts is {path: text} and declarations {path: CSharpDeclarations} of the same files. uses are (path, line,
-    declaring folder), each folder once per line; ambiguous the (path, name) pairs whose type more than one folder
-    declares. numbers, {path: line numbers}, keeps both to those lines.
-    """
-    uses, ambiguous = [], set()
-    for path, text in texts.items():
-        kept_numbers = None if numbers is None else numbers.get(path, set())
-        usings = declarations[path].usings
-        for number, _code, tokens, namespace, is_directive in read_csharp_lines(path, text):
-            if is_directive or (kept_numbers is not None and number not in kept_numbers):
-                continue
-            line_folders = set()
-            for position, token in enumerate(tokens):
-                if token not in index.folders:
-                    continue
-                qualifier = read_qualifier(tokens, position)
-                if qualifier is None:
-                    continue
-                folders = index.resolve(token, namespace, qualifier, usings)
-                if len(folders) > 1:
-                    ambiguous.add((path, token))
-                else:
-                    line_folders |= folders
-            uses.extend((path, number, folder) for folder in sorted(line_folders))
-    return CSharpTypeUses(uses, ambiguous)
-
-
-def read_changed_csharp_type_uses(root, state, changed_numbers):
-    """Returns the CSharpTypeUses of the base tree, of the added lines and of the deleted lines of C# files.
-
-    changed_numbers is the {path: (added numbers, deleted numbers)} of read_changed_dependency_lines. Added lines
-    resolve against the types the head declares, base and deleted lines against the base's; deleted lines carry
-    the head path of a renamed file.
-    """
-    object_ids = list_tree_objects(root, state["base"])
-    blobs = [(object_id, path) for path, object_id in object_ids.items() if path.endswith(".cs")]
-    base_texts = {path: decode_source_line(content) for path, content in stream_blobs(root, blobs)}
-    base_declarations = {path: read_csharp_declarations(path, text) for path, text in base_texts.items()}
-    head_declarations = dict(base_declarations)
-    head_texts = {}
-    renames = get_rename_sources(state)
-    for entry in state["files"]:
-        path = entry["path"]
-        if path.endswith(".cs"):
-            head_declarations.pop(renames.get(path, path), None)
-            text = read_head_text(state, path)
-            if text is not None:
-                head_texts[path] = text
-                head_declarations[path] = read_csharp_declarations(path, text)
-    added_texts, deleted_texts, deleted_declarations = {}, {}, {}
-    for path in changed_numbers:
-        if not path.endswith(".cs"):
-            continue
-        base_path = renames.get(path, path)
-        if path in head_texts:
-            added_texts[path] = head_texts[path]
-        if base_path in base_texts:
-            deleted_texts[path] = base_texts[base_path]
-            deleted_declarations[path] = base_declarations[base_path]
-    base_index = CSharpTypeIndex(base_declarations)
-    head_index = CSharpTypeIndex(head_declarations)
-    added_numbers = {path: numbers[0] for path, numbers in changed_numbers.items()}
-    deleted_numbers = {path: numbers[1] for path, numbers in changed_numbers.items()}
-    return (
-        link_csharp_type_uses(base_index, base_texts, base_declarations),
-        link_csharp_type_uses(head_index, added_texts, head_declarations, added_numbers),
-        link_csharp_type_uses(base_index, deleted_texts, deleted_declarations, deleted_numbers),
-    )
-
-
-def read_whole_csharp_type_uses(state):
-    """Returns the CSharpTypeUses of every C# file of the review, against the types those files declare."""
-    root = Path(state["root"])
-    texts = {
-        entry["path"]: decode_source((root / entry["path"]).read_bytes())
-        for entry in state["files"] if entry["path"].endswith(".cs") and not entry["binary"]
-    }
-    declarations = {path: read_csharp_declarations(path, text) for path, text in texts.items()}
-    return link_csharp_type_uses(CSharpTypeIndex(declarations), texts, declarations)
-
-
-def compute_instability(counts):
-    """Returns {module: outgoing / (incoming + outgoing)} over the distinct module edges inside the tree."""
-    outgoing = collections.defaultdict(set)
-    incoming = collections.defaultdict(set)
-    for (source, target), count in counts.items():
-        if count > 0 and not is_external(target):
-            outgoing[source].add(target)
-            incoming[target].add(source)
-    modules = set(outgoing) | set(incoming)
-    return {module: len(outgoing[module]) / (len(incoming[module]) + len(outgoing[module])) for module in modules}
-
-
-def find_module_path(following, start, goal):
-    """Returns the modules of a shortest path from start to goal, both included, or None."""
-    previous = {start: None}
-    queue = collections.deque([start])
-    while queue:
-        module = queue.popleft()
-        if module == goal:
-            path = []
-            while module is not None:
-                path.append(module)
-                module = previous[module]
-            return path[::-1]
-        for target in sorted(following.get(module, ())):
-            if target not in previous:
-                previous[target] = module
-                queue.append(target)
-    return None
-
-
-def find_module_cycles(edges, base_counts, head_counts):
-    """Returns the cycles through the listed edges that the base did not have, each as a closed module list."""
-    following = collections.defaultdict(set)
-    for (source, target), count in head_counts.items():
-        if count > 0 and not is_external(target):
-            following[source].add(target)
-    cycles = {}
-    for source, target in edges:
-        if is_external(target) or base_counts[(source, target)]:
-            continue
-        path = find_module_path(following, target, source)
-        if path:
-            cycles.setdefault(frozenset(path), [source, *path])
-    return list(cycles.values())
-
-
-def print_dependency_edges(edges, counts, instability, label):
-    def format_instability(module):
-        value = instability.get(module)
-        return "-" if value is None else f"{value:.2f}"
-
-    for (source, target), places in edges.items():
-        text = f"{label}: {counts[(source, target)]} forward"
-        if not is_external(target):
-            text += (f", {counts[(target, source)]} back; "
-                     f"I {format_instability(source)} -> {format_instability(target)}")
-        print(f"  {source} -> {target}  {text}  {format_places(places)}")
-
-
-DependencyScan = collections.namedtuple("DependencyScan", "edges inside counts base_counts head_counts ambiguous")
-
-
-def count_ambiguous_names(type_uses):
-    return len({name for _path, name in type_uses.ambiguous})
-
-
-def scan_whole_dependencies(root, state, grouped_paths):
-    """Lists the dependencies of the grouped files, counted against every file of the review."""
-    lines = read_whole_dependency_lines(state, state["files"])
-    type_uses = read_whole_csharp_type_uses(state)
-    grouped_type_uses = type_uses._replace(
-        uses=[use for use in type_uses.uses if use[0] in grouped_paths],
-        ambiguous={pair for pair in type_uses.ambiguous if pair[0] in grouped_paths},
-    )
-    layout = build_dependency_layout([entry["path"] for entry in state["files"]], lines)
-    counts = count_dependency_edges(collect_dependency_edges(layout, lines, type_uses)[0])
-    grouped_lines = [line for line in lines if line[0] in grouped_paths]
-    edges, inside = collect_dependency_edges(layout, grouped_lines, grouped_type_uses)
-    return DependencyScan(
-        edges, inside, counts, collections.Counter(), counts, count_ambiguous_names(grouped_type_uses),
-    )
-
-
-def scan_new_dependencies(root, state, grouped_paths):
-    """Lists the dependencies the change adds to the grouped files, counted against the base tree."""
-    base_paths, base_lines = read_base_dependency_lines(root, state["base"])
-    added, deleted, changed_numbers = read_changed_dependency_lines(state, grouped_paths)
-    base_types, added_types, deleted_types = read_changed_csharp_type_uses(root, state, changed_numbers)
-    changed_paths = [entry["path"] for entry in state["files"]]
-    layout = build_dependency_layout(base_paths + changed_paths, base_lines + added)
-    base_counts = count_dependency_edges(collect_dependency_edges(layout, base_lines, base_types)[0])
-    edges, inside = collect_dependency_edges(layout, added, added_types)
-    deleted_counts = count_dependency_edges(collect_dependency_edges(layout, deleted, deleted_types)[0])
-    head_counts = base_counts + count_dependency_edges(edges) - deleted_counts
-    return DependencyScan(
-        edges, inside, base_counts, base_counts, head_counts, count_ambiguous_names(added_types),
-    )
-
-
-def run_new_imports(arguments):
-    state = load_state(find_work(arguments))
-    root = Path(state["root"])
-    grouped_paths = [
-        entry["path"] for entry in state["files"] if entry["class"] in CODE_CLASSES and not entry["binary"]
+    sources, left_out = list_head_sources(state, env, CODE_USE_CLASSES, classing)
+    texts = read_program_texts(sources)
+    base_texts = {}
+    unchanged = {}
+    if state["mode"] != "whole":
+        head_ids = list_tree_objects(root, get_head_tree(state, env))
+        base_ids = list_tree_objects(root, state["base"])
+        blobs, _left_out = list_tree_blobs(root, state["base"], CODE_USE_CLASSES, classing)
+        unchanged = {path for _object_id, path in blobs if head_ids.get(path) == base_ids[path] and path in texts}
+        changed = [blob for blob in blobs if blob[1] not in unchanged]
+        base_sources = refine_sources(stream_blobs(root, changed), CODE_USE_CLASSES, classing, collections.Counter())
+        base_texts = read_program_texts(base_sources)
+    suffixes = {posixpath.splitext(path)[1].lower() for path in (*texts, *base_texts)} - {""}
+    folder_answers = {}
+    files = {path: read_source_file(state, path, text, suffixes, folder_answers) for path, text in texts.items()}
+    line_counts = {path: len(split_text_lines(text)) for path, text in texts.items()}
+    head = build_structure_tree(files.values(), line_counts, classing)
+    if state["mode"] == "whole":
+        return head, None, left_out
+    base_files = [files[path] for path in unchanged] + [
+        read_source_file(state, path, text, suffixes, folder_answers) for path, text in base_texts.items()
     ]
-    is_whole = state["mode"] == "whole"
-    if is_whole:
-        scan = scan_whole_dependencies(root, state, set(grouped_paths))
+    base_line_counts = {path: line_counts[path] for path in unchanged}
+    base_line_counts.update((path, len(split_text_lines(text))) for path, text in base_texts.items())
+    return head, build_structure_tree(base_files, base_line_counts, classing), left_out
+
+
+def run_structure(arguments):
+    work = find_work(arguments)
+    state = load_state(work)
+    if arguments.edges and state["mode"] != "whole":
+        raise ReviewError("--edges is for a whole review; this review lists every folder link the change adds")
+    with open_review_index(state) as env:
+        head, base, left_out = read_structure_trees(state, env, create_review_classing(work, state))
+    if base is None:
+        lines = structure.format_structure(head, arguments.edges, format_path)
     else:
-        scan = scan_new_dependencies(root, state, grouped_paths)
-    scope = "" if is_whole else "new "
-    dependency_count = scan.inside + sum(len(places) for places in scan.edges.values())
-    ambiguous = f"; C# type names declared in several folders, not listed: {scan.ambiguous}" if scan.ambiguous else ""
-    print(f"{scope}dependencies: {dependency_count} ({scan.inside} inside one module, not listed), "
-          f"in {len(scan.edges)} module edges{ambiguous}")
-    print_dependency_edges(scan.edges, scan.counts, compute_instability(scan.counts), "lines" if is_whole else "base")
-    cycles = find_module_cycles(scan.edges, scan.base_counts, scan.head_counts)
-    print(f"{scope}module cycles: {len(cycles)}")
-    for cycle in cycles:
-        print("  " + " -> ".join(cycle))
+        lines = structure.format_change(base, head, get_rename_sources(state), format_path)
+    print("\n".join(lines))
+    print_over_size(left_out)
 
 
 def read_commit_file_lists(root, commit, since):
@@ -8505,6 +8005,107 @@ def find_co_change_partners(commits, targets, existing_paths, min_shared):
             if degree >= CO_CHANGE_MIN_DEGREE and partner in existing_paths:
                 partners.append((target, partner, count, degree))
     return partners
+
+
+def list_archived_reviews(work_base, root):
+    """Returns (state, read paths) of each archived review of this checkout that read files from a commit, oldest
+    first. A review counts only for the files of its finished groups, so one left after its setup is no review."""
+    reviews = []
+    for folder in list_work_folders(work_base / ARCHIVE_FOLDER):
+        try:
+            state = load_state(folder)
+        except ReviewError:
+            continue
+        review = load_review(folder)
+        groups = review.get("groups") if isinstance(review, dict) else None
+        if state.get("root") != str(root) or not state.get("head") or not isinstance(groups, list):
+            continue
+        read_paths = {
+            path for number, group in enumerate(groups, 1) if f"group-{number}" in state["steps"]
+            for path in group.get("files", [])
+        }
+        if read_paths:
+            reviews.append((state, read_paths))
+    return reviews
+
+
+def map_former_names(state, since):
+    """Returns {name: path} of the files under review: each present path, and the names renames since a time took
+    from it."""
+    paths = {entry["path"]: entry["path"] for entry in state["files"]}
+    paths.update((old, path) for path, old in get_rename_sources(state).items() if old not in paths)
+    output = run_git(
+        Path(state["root"]), "log", "-z", "--no-merges", "--find-renames", "--diff-filter=R", "--name-status",
+        "--format=", f"--since={since}", state["head"],
+    ).stdout.decode("utf-8", "surrogateescape")
+    fields = [field for field in output.split("\0") if field.strip("\n")]
+    # Newest first, so a file renamed twice is followed back name by name.
+    for old, new in zip(fields[1::3], fields[2::3]):
+        if new in paths:
+            paths.setdefault(old, paths[new])
+    return paths
+
+
+def list_later_commits(root, reviewed, names, head):
+    """Returns ([LaterCommit], lost heads) of the non-merge commits up to head that changed a file after the review
+    that covered it, newest first.
+
+    reviewed is {path: reviewed commit}, names that of map_former_names. A commit that a rebase copied from the
+    reviewed history is no later one. A reviewed commit the repository no longer holds is lost.
+    """
+    commits = {}
+    lost_heads = set()
+    for reviewed_head in sorted(set(reviewed.values())):
+        if resolve_commit(root, reviewed_head) is None:
+            lost_heads.add(reviewed_head)
+            continue
+        output = run_git(
+            root, "log", "-z", "--no-merges", "--no-renames", "--name-only", "--format=%x01%H%x02%ct%x02%cs%x02%s",
+            "--cherry-pick", "--right-only", f"{reviewed_head}...{head}",
+        ).stdout.decode("utf-8", "surrogateescape")
+        commit = None
+        for token in output.split("\0"):
+            token = token.strip("\n")
+            path = names.get(token)
+            if token.startswith("\x01"):
+                commit_id, seconds, date, subject = token[1:].split("\x02", 3)
+                commit = commits.setdefault(commit_id, LaterCommit(commit_id, int(seconds), date, subject, set()))
+            elif path and reviewed.get(path) == reviewed_head:
+                commit.paths.add(path)
+    found = [commit for commit in commits.values() if commit.paths]
+    return sorted(found, key=lambda commit: (-commit.seconds, commit.id)), lost_heads
+
+
+def run_later_fixes(arguments):
+    work = find_work(arguments)
+    state = load_state(work)
+    root = require_git_state(state)
+    if state["head"] is None:
+        raise ReviewError("later-fixes needs a commit history")
+    earlier_reviews = list_archived_reviews(get_work_base(root, state["root_kind"]), root)
+    names = map_former_names(state, earlier_reviews[0][0]["created"]) if earlier_reviews else {}
+    reviewed = {}
+    for earlier, read_paths in earlier_reviews:
+        reviewed.update((names[name], earlier["head"]) for name in read_paths if name in names)
+    if not reviewed:
+        print("later fixes: not checked, no archived review covered these files")
+        return
+    commits, lost_heads = list_later_commits(root, reviewed, names, state["head"])
+    fixes = [commit for commit in commits if FIX_SUBJECT.search(commit.subject)]
+    others = [commit for commit in commits if not FIX_SUBJECT.search(commit.subject)]
+    print(f"later fixes: {len(fixes)} fixes and {len(others)} other commits changed files after the review that covered "
+          f"them ({len(reviewed)} of {len(state['files'])} files covered)")
+    for title, listed in (("fixes", fixes), ("other commits", others[:LISTED_OTHER_COMMITS])):
+        if listed:
+            print(f"{title}:")
+        for commit in listed:
+            print(f"  {commit.id[:7]}  {commit.date}  {commit.subject}  "
+                  f"{format_places([format_path(path) for path in sorted(commit.paths)])}")
+    if len(others) > LISTED_OTHER_COMMITS:
+        print(f"  +{len(others) - LISTED_OTHER_COMMITS} more")
+    if lost_heads:
+        lost = sum(head in lost_heads for head in reviewed.values())
+        print(f"not checked: {lost} files, whose review started from a commit this repository no longer has")
 
 
 def run_co_change(arguments):
@@ -8587,13 +8188,13 @@ def build_parser():
     ).set_defaults(handler=run_take)
 
     mark = commands.add_parser("mark", help="record a finished step")
-    mark.add_argument("step", help="triage, baseline, group-N, seams, tests, fixes or report")
+    mark.add_argument("step", help="triage, baseline, overview, group-N, seams, tests, fixes or report")
     mark.add_argument("--candidates", type=count_argument, help="group-N: candidates noted in the group")
     mark.add_argument("--proofs", type=count_argument, help="group-N: proofs run for them")
     mark.set_defaults(handler=run_mark, changes_state=True)
 
     now = commands.add_parser("now", help="record the step the session works on, for the plan panel")
-    now.add_argument("step", help="group-N, seams, tests, fixes or report")
+    now.add_argument("step", help="overview, group-N, seams, tests, fixes or report")
     now.add_argument("activity", nargs="?", choices=ACTIVITIES, help="group-N: what the session does there")
     now.set_defaults(handler=run_now, changes_state=True)
     commands.add_parser(
@@ -8692,9 +8293,12 @@ def build_parser():
         help="list instead the comments that still name removed or renamed names or removed literals",
     )
     comments.set_defaults(handler=run_comments)
-    commands.add_parser(
-        "new-imports", help="list dependency lines the change adds, with module edge counts and new cycles",
-    ).set_defaults(handler=run_new_imports)
+    structure_listing = commands.add_parser(
+        "structure", help="list the links between files and folders the change adds; in a whole review, folders, "
+                          "large and central files, links and circles",
+    )
+    structure_listing.add_argument("--edges", action="store_true", help="whole review: list every folder link")
+    structure_listing.set_defaults(handler=run_structure)
     removed_names = commands.add_parser(
         "removed-names", help="list the declarations on deleted lines whose name the head code no longer contains",
     )
@@ -8718,6 +8322,10 @@ def build_parser():
     copies.add_argument("--group", type=int, help="only the files of reading group N; needed in a whole review")
     copies.add_argument("--renamed", action="store_true", help="also count copies whose names and numbers differ")
     copies.set_defaults(handler=run_copies)
+    commands.add_parser(
+        "later-fixes",
+        help="list the commits, fixes first, that changed files after the archived review that covered them",
+    ).set_defaults(handler=run_later_fixes)
     co_change = commands.add_parser(
         "co-change", help="list files that changed together with each changed file in the history",
     )

@@ -1,7 +1,7 @@
 ---
 name: hey-review-my-work
 description: Review code, docs and data; report proven findings.
-when_to_use: Use for /hey-review-my-work, "review my changes", "review this branch", "review all code", "code review", "review my document", "review this design", "review the level data", "review the economy tables", "review this research", "fix the findings", in place of the built-in code-review skill. Reviews code, documents, data, designs and research in the current session and reports only proven findings: code by running it, other work by a run, a calculation or a quote against a sourced criterion. Triages first and waits for approval. Saves verified fixes as patches and applies them on request. Publishes the report as an artifact when artifact tools exist, otherwise as a local HTML file.
+when_to_use: Use for /hey-review-my-work, "review my changes", "review this branch", "review all code", "code review", "review my document", "review this design", "review the level data", "review the economy tables", "review this research", "review the structure", "is this project well built", "fix the findings", in place of the built-in code-review skill. Reviews code, documents, data, designs and research in the current session and reports only proven findings: code by running it, other work by a run, a calculation or a quote against a sourced criterion. Triages first and waits for approval. Saves verified fixes as patches and applies them on request. Publishes the report as an artifact when artifact tools exist, otherwise as a local HTML file.
 argument-hint: "[target and task | continue | take | finish | auto on|off | help [topic]]"
 ---
 
@@ -28,7 +28,8 @@ session holds in another folder and names it in a `reviewed folder:` line: run e
 that folder. Run `status` first whenever you resume; it also upgrades a
 review recorded with the area ids of an earlier version and prints one `upgrade:` line per change. On `continue`,
 take the review `status` names from the step it shows it at: before `mark triage`, the criteria build of the first
-field whose draft in `<work>/criteria/` is not saved yet; else the next pending group; else the seam pass; else the
+field whose draft in `<work>/criteria/` is not saved yet; else, when `overview` is true and its step is not
+marked, the overview; else the next pending group; else the seam pass; else the
 test pass when `tests` applies; else fixes; else the report. Before that, rebuild the context the cleared session
 had: task, profile, fields, areas and areas skipped from the `status` output (never read `review.json` or
 `state.json` whole on resume; read a single field with a one-line `python3 -c` when a step needs it),
@@ -85,6 +86,15 @@ The word `help` and the Help option: read `HELP.md`, or `help/<topic>.md` when a
 exists, and output its content exactly as written, character for character, as your whole reply. Add no text before
 or after it. Do not summarise, reword, reorder, translate or reformat it, and do not apply any reply style to it.
 
+## Structure only
+
+For "review the structure", "is this project well built" or a like request with no other target, run only the overview
+of `${CLAUDE_SKILL_DIR}/areas/structure.md`, also before much code exists: `init --whole` (with `--path` for one
+part), then its § Order, reading `structure` where files exist. No triage questions, groups, areas or report page. Reply in the chat
+with the parts of the overview under the headings the page uses (What it needs most, As it is, Designed from scratch,
+What three likely changes would touch, Names of files and folders, What to do with each part), then ask its § Saved
+overview question and run `finish`.
+
 ## 1. Triage: set up the review with the user
 
 1. Read the target from the request's words ("my branch", "the uncommitted changes", "MR 412", "src/auth",
@@ -119,7 +129,9 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
    audience its documents state, else the repository's developers.
 4. Read the project docs: agent instructions (`CLAUDE.md`, `AGENTS.md` and the docs they link for the changed area),
    contributing guide, linter and formatter configs, design docs, specs, team guides. Their rules are the
-   conventions, and their terms and decided exceptions are the local ones.
+   conventions, and their terms and decided exceptions are the local ones. Decide here whether the overview of how the
+   project is built runs (`areas/structure.md` § When it runs). When it does, leave design docs, decision records and
+   architecture docs unread for now; its § Order says when to read them.
 5. Read `${CLAUDE_SKILL_DIR}/areas/common.md`. Every file has the lens of its class (`init` prints both). Each guessed
    class is confirmed or corrected through the Classes question; any other class is corrected only with a reason
    (§ Lenses). Both are recorded in `classMoves` by glob, and a corrected file takes the lens of its new class. A
@@ -156,16 +168,19 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
 **Fields:** <field>: saved criteria from <date>. <field>: criteria built first.  <work lens with fields>
 
 **How the review goes:**
-1. Read the change in <n> parts: <part names>.< It needs <k> sessions.>
+1. Look at how the project is built and compare it with other structures.    <overview>
+2. Read the change in <n> parts: <part names>.< It needs <k> sessions.>
    < <part> gets a second reading in a fresh context.>                          <code lens, high-risk group>
-2. Check <areas in plain words>.< <Area> is skipped: <reason>.>
-3. Check each field against its criteria. You approve new criteria first.      <work lens with fields>
-4. Get a starting point: <checks>. <Reused results and why.>                  <code lens>
-5. Prove each problem with a run.                                              <code lens only>
+3. Check <areas in plain words>.< <Area> is skipped: <reason>.>
+4. Check each field against its criteria. You approve new criteria first.      <work lens with fields>
+5. Get a starting point: <checks>. <Reused results and why.>                  <code lens>
+6. Follow the setup steps in a fresh copy, and judge the tests as a whole.     <whole, code lens>
+7. Use the product like its user does, for each main task.                     <Real use: yes>
+8. Prove each problem with a run.                                              <code lens only>
    Prove each problem with a run, a calculation or a quote.                    <work lens only>
    Prove code problems with a run. Prove other problems with a run, a calculation or a quote.   <both>
-6. Write and test each fix in a separate copy. Your files stay untouched until you ask.
-7. Publish a report page and post a numbered summary here.
+9. Write and test each fix in a separate copy. Your files stay untouched until you ask.
+10. Publish a report page and post a numbered summary here.
 ```
 
    The **What** line names the target read from the request or the menu, so a wrong reading shows before any work.
@@ -196,7 +211,11 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
      per skipped area with its reason, at most four; with more, the four whose reason is weakest, and the user types
      any other.
    - **Checks**, for a slow or heavy check or scan: "Run <check>?" Run once ("Takes about <time>." and "Uses
-     <resource>."), or Skip (findings that need it are left out).
+     <resource>."), or Skip (findings that need it are left out). In a whole review the setup from a fresh copy
+     counts as one when its install is slow or large.
+   - **Real use**, in a whole review with code when User experience applies: "Use the product like its user does?" Yes
+     ("Finds problems no checklist asks for." and "Takes about <time> and <what it needs>."), recommended when the
+     product starts here; or Skip (the report says that nobody tried it).
    - **Sessions**, when the review has more than one group or session, since a session ends when its context
      fills, whatever the plan says: "The review needs <k> sessions. Start each next one by itself?" I start each
      one (type /hey-review-my-work-fresh-session), or Automatically (each session saves, the plugin clears the
@@ -208,19 +227,21 @@ or after it. Do not summarise, reword, reorder, translate or reformat it, and do
 9. The answers are the approval. When Sessions is answered Automatically, run `auto on`. Record the answered triage
    at once at the top level of `<work>/review.json`, so a new session finds it in `status`: `"task"`,
    `"taskSource"`, `"profile"` when the code lens has files (`flows/code.md` § Profile), `"fields"` when the work
-   lens has files (empty when none) and `"criteriaFiles": {"<field>": ".claude/review-criteria/<name>.md"}` for
+   lens has files (empty when none), `"overview": true` when the overview runs, and
+   `"criteriaFiles": {"<field>": ".claude/review-criteria/<name>.md"}` for
    the saved criteria each field area applies, `"groups": [{"name": "...",
    "files": ["..."], "judged": {}}]` (`"risk": "high"` only on a high-risk group; `judged` fills during the review),
    `"excluded": {"<path>": "<reason>"}`, `"classMoves": [{"glob": "config/balance/**", "class": "data", "reason":
    "...", "save": true}]` (git wildmatch globs in order, a later entry winning; one entry per guess pattern, with the
    guessed class to confirm it; `"save": true` for the answer Confirm and save and for a correction the user wants
    kept), `"areas": ["task", ...]`, `"areasSkipped": {"performance": "<reason>"}`, with more than one group
-   `"sessions": "manual"` or `"auto"`, and after an `earlier review:` line `"earlier": "recheck"` or `"fresh"`. Then,
+   `"sessions": "manual"` or `"auto"`, after an `earlier review:` line `"earlier": "recheck"` or `"fresh"`, and
+   after the Real use question `"realUse": true` or `false`. Then,
    per field without saved criteria, build them, ask their approval and save them (`flows/work.md` § Criteria). Then
    run `mark triage`; it refuses and names each missing part, each field area without an approved criteria file, each
    file with a lens in no group and not excluded, each class guess no `classMoves` glob covers, a move whose glob
    matches no file under review, a missing Sessions answer or `auto` with automatic sessions off, and a missing
-   Earlier review answer. When it passes, it saves the moves marked `"save"` to
+   Earlier review or Real use answer. When it passes, it saves the moves marked `"save"` to
    `.claude/review-criteria/classes.json`. Group `n` is the n-th entry; `status` then lists each group's size and
    session and names the next group.
 
@@ -256,8 +277,8 @@ Once per review, before the first group:
 These results go into `review.json` and `candidates.md`, so later sessions keep them.
 
 Work through the groups in the order `status` gives. In each group run `now group-<n> <activity>` when an activity
-starts, `reading`, `second-reading` or `proving`, also when you return to a group, and `now seams`, `now tests`, `now
-fixes` or `now report` when that step starts: the plan panel shows the user what is going on, which otherwise stands
+starts, `reading`, `second-reading` or `proving`, also when you return to a group, and `now overview`, `now seams`,
+`now tests`, `now fixes` or `now report` when that step starts: the plan panel shows the user what is going on, which otherwise stands
 still for a whole group. Fixes wait for § 5, after every group is marked. For each reading group:
 
 1. Read the group once: code by `flows/code.md` § Reading, other work by `flows/work.md` § Reading. Keep what later
@@ -292,7 +313,7 @@ still for a whole group. Fixes wait for § 5, after every group is marked. For e
 high-risk group without its `secondPass` record.
 
 **Seam pass**, after the last group and before the test pass: compare both sides of each call, data format, event
-or stored record that crosses two groups (from `new-imports` and `candidates.md`): fields, units, null and empty
+or stored record that crosses two groups (from `structure` and `candidates.md`): fields, units, null and empty
 meaning, error cases. Where code reads other work (keys, ids, units, value ranges, file names), compare the data's
 dictionary with a search of the code (`grep` or `ast-grep` for each key). A mismatch is proven like any finding and
 filed by its effect. Each pair compared and found sound gets one `checked` sentence in the `task` section of
@@ -360,9 +381,17 @@ judged file and test check as progress.
 
 Read `${CLAUDE_SKILL_DIR}/report.md` and write `<work>/review.json` by it. Build the page with `build_report.py`;
 it rejects data that breaks the contract with a list of problems: fix the data, never the script. It prints
-`chat numbers:`, the number of each section with findings and of each finding as the page shows them. Publish the
-page, post the chat summary with those numbers (`report.md` § Chat summary), then ask each entry of `questions`
-through the question dialog: options with their consequences, the recommended one first; no question list in chat.
+`chat numbers:`, the number of each section with findings and of each finding as the page shows them. Publish the page,
+post the chat summary with those numbers (`report.md` § Chat summary), then ask each entry of `questions` through the
+question dialog: options with their consequences, the recommended one first; no question list in chat. With an
+overview, ask its § Saved overview question (`areas/structure.md`) the same way. When `earlierMisses` names a missed
+bug, ask whether later reviews of this project should run the check that would have shown it; on yes, add one line to
+`.claude/review-criteria/earlier-misses.md` in the reviewed project: the date, the bug in a few words, the check. Then
+read the files of that name in the project folders beside this one
+(`../*/.claude/review-criteria/earlier-misses.md`): when one of them holds the same kind of miss, propose in the chat to
+add the check to the skill's own area file, since a miss in two projects is a gap of the skill and not of a project.
+Leave both questions out when a hey-lets-work task with `Review fixes: auto` runs this review, since a question would
+stop its automatic sessions; the report holds the overview and the checks.
 Run `mark report`. Apply no fix unless the user asks, or the hey-lets-work task that runs this review has `Review
 fixes: auto` in its plan header; automatic sessions alone are no permission.
 

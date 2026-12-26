@@ -78,6 +78,19 @@ Frequency in the studies first, then the heuristic headings:
    counted; a deviation is a finding only with its count.
 After a finding, the same check runs on every other touched surface.
 
+## Results
+
+`sections.ux.results`, in a whole review:
+
+- `realUse`: use the product as its user does, to find what no checklist asks for. It runs when the user chose it in the
+  setup; else the entry is "Not checked: the user left it out." For each main task of the goal, first write a charter:
+  one sentence with the task and what to try [Bach]. Then do the task in the running product and choose each next step
+  from what the last one showed. Vary what users vary: window size, a slow or missing network, a missing file, tool or
+  device, empty and large data, the other input method, cancelling halfway. End a charter when two changes in a row show
+  nothing new. An entry names the task, what was varied and what happened. What goes wrong is repeated from its start,
+  gets a picture or the output, and is filed by its effect. Look at the picture first: a script that clicks can hit the
+  wrong place, and that is no fault of the product. Work on a copy of the user's data, never on a live service.
+
 ## Leads
 
 The localization file diff (keys new, changed, removed, per language with counts); a search for literals

@@ -21,10 +21,32 @@ The triage record (`SKILL.md` § 1 step 9) stays at the top level; the report ad
   "criteriaFiles": { "level design": ".claude/review-criteria/level-design.md" },
   "groups": [{ "name": "Session", "files": ["src/auth/session.ts"], "risk": "high",
     "secondPass": "Ran: a second reader on token refresh and logout.", "judged": {} }],
+  "structure": {
+    "needs": ["Sessions survive a restart of the browser."],
+    "asItIs": ["`src/auth` holds sessions, tokens and the admin login. `src/pages` uses it; nothing in `src/auth` uses `src/pages`."],
+    "fromScratch": ["One folder per feature, with the shared request code beside them."],
+    "options": { "changes": ["Add a login provider", "Change the token format", "Add an audit log"], "rows": [
+      { "name": "Now: by layer", "costs": ["3 files in 2 folders", "1 file", "no home yet"] },
+      { "name": "By feature", "costs": ["1 folder", "2 files", "1 new folder"] },
+      { "name": "Everything in one package", "costs": ["1 file", "1 file", "1 file, 900 lines"] }] },
+    "names": ["`src/utils` holds only date code; `src/dates` would say so."],
+    "verdicts": [
+      { "part": "Folders by layer", "verdict": "keep", "reason": "Changing the token format takes one file here and two by feature." },
+      { "part": "Audit log", "verdict": "change-when", "when": "the first event is logged",
+        "reason": "Every layer would write to it.", "firstStep": "Create `src/audit` with its one writer.", "files": 1 }]
+  },
+  "causes": [{ "cause": "Each client keeps its own list of token kinds.", "prevention": "Read the kinds from one list.",
+    "findings": ["B1", "D2"] }],
   "sections": {
     "task": { "checked": ["what was checked and found sound"], "findings": [] },
+    "correctness": { "checked": ["..."], "findings": [],
+      "results": { "earlierMisses": ["Not checked: no earlier review covered these files."] } },
     "security": { "checked": ["..."], "findings": [],
       "depth": { "run": "probe_session.py replayed an old token and got 401.", "read": "Token signing was only read." } },
+    "design": { "checked": ["..."], "findings": [], "depth": { "run": "structure and co-change ran." },
+      "results": { "largeClasses": ["`Session` (410 lines) has one job, keeping the login alive."],
+        "misplacedMethods": ["None in the changed files."], "circles": ["None between folders or files."],
+        "coupling": ["`Session` has nine users; none reads its fields."] } },
     "performance": { "applies": false, "reason": "No hot paths: no loops over growing data, no per-request code." },
     "tests": { "checked": ["..."], "findings": [], "testCount": 42,
       "mutations": [{ "group": "Session", "change": "src/auth/session.ts:88 drops the refresh call",
@@ -90,6 +112,25 @@ Rules the build enforces:
   what stands at a further place goes into `problem`.
 - Only optional areas (`security`, `performance`, `compatibility`, `ux`, `tests`, `research` and field areas) may
   say `"applies": false`.
+- `structure` is the overview of `areas/structure.md`; the page shows it first. A whole review with code-lens files
+  holds it or `{ "applies": false, "reason": "..." }`; so does any review with `"overview": true`. `options`
+  names three likely changes and compares the present structure, as the first row, with two or more others: one cost
+  per change. `verdict` is `keep`, `change-now`, `change-when` (with `when`, the event) or `trade-off`; both change
+  verdicts name `firstStep` and `files`, the count of files to move or edit.
+- `sections.<area>.results` says what was found for each result below, also when nothing was. Each is a list of texts;
+  a check that did not run has one text, `Not checked: <reason>`. The rules stand in the area files.
+
+  | Review with code-lens files | Results |
+  |---|---|
+  | every | `correctness`: `earlierMisses`; `design`: `largeClasses`, `misplacedMethods`, `circles`, `coupling` |
+  | with the overview | also `simplicity`: `severalSolutions`, `unneededParts` |
+  | whole | also `correctness`: `faultTracing`; `conventions`: `freshStart`; `tests`: `wholeSuite`; `ux`: `realUse` |
+
+- `causes` groups findings that one change would have prevented: `cause`, `prevention` and the ids of two or more
+  `findings`. With two or more findings it is required, `[]` when no two share a cause. The page shows it above the
+  table of findings; each finding keeps its own fix. To find a cause, ask of each finding what let it happen, and group
+  the equal answers [SRE postmortems]. The prevention is a change to the code, a tool, a test or a written rule, since
+  "take more care" prevents nothing. A shared area, severity or file is no cause.
 - When `tests` applies, `testMap` lists every file `test-map` mapped, each `tested` file has a mutation run, each
   `untested` file a finding, and `criteria` is filled.
 - A field section lists every criterion of its saved file in `criteria` (`areas/criteria.md` § Applying).
@@ -101,15 +142,16 @@ Rules the build enforces:
 
 ## Writing
 
-`title`, `problem`, `impact`, solution `title` and `reason`, `summary`, `questions`, `checked` and the chat summary
-are read by the change's author, who did not run the review. With the rule `writing-standards` in context they
-meet it, written for that reader; without it, write plain full sentences with one fact each and the main point
-first. In both cases, say what review terms mean instead of using them: "the tests still pass when line 1735 drops
-the check", not "mutation survived"; no worktree, base side, trace item or probe. An id goes with its name
-("Criterion 2, Landmarks orient the player"), since the reader has not seen the review's lists. Put code names in
-backticks. A finding title states the problem; a solution title is an instruction ("Refresh the cache entry").
+`title`, `problem`, `impact`, solution `title` and `reason`, `summary`, `questions`, `checked`, `structure`, `causes`,
+`results` and the chat summary are read by the change's author, who did not run the review. With the rule
+`writing-standards` in context they meet it, written for that reader; without it, write plain full sentences with one
+fact each and the main point first. In both cases, say what review terms mean instead of using them: "the tests still
+pass when line 1735 drops the check", not "mutation survived"; no worktree, base side, trace item or probe. An id goes
+with its name ("Criterion 2, Landmarks orient the player"), since the reader has not seen the review's lists. Put code
+names in backticks. A finding title states the problem; a solution title is an instruction ("Refresh the cache entry").
 `build_report.py` rejects a title over 12 words, a sentence over 25 words (split at `.`, `?`, `!` and `;`) in these
-texts and in each `checked` item, a `summary` over 2 sentences, and an `impact` that opens with a basis label.
+texts, in each `checked` item and in the texts of `structure`, `causes` and `results`, a `summary` over 2 sentences,
+and an `impact` that opens with a basis label.
 Mutations and `verification` are the record of the review, not read first; they keep their detail.
 
 When the user writes in a language other than English, write every text of `review.json` in that language, set
@@ -141,7 +183,8 @@ the new version. Without artifact tools, give the local path of `report.html`.
 
 ## Chat summary
 
-Post this, nothing after it, also when another skill or workflow started the review. List only the sections with
+With an overview, one line follows the title line: `**How the project is built**: <the most important verdict, with its
+first step when it has one>`. Post this, nothing after it, also when another skill or workflow started the review. List only the sections with
 findings, numbered as the `chat numbers:` lines give them, findings blocker first as on the page, so the user can
 answer "7.1 fix" (section 7, first finding). Titles and labels follow the page's language:
 

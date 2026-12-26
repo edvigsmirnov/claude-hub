@@ -79,6 +79,21 @@ The fix: one way to do one job. Widen an existing function when the new case is 
 value; a parameter that selects a different branch is a second job and gets its own function. A wrong abstraction
 is inlined first [Metz].
 
+## Results
+
+`sections.simplicity.results`, in a review with the overview (`structure.md`), also when nothing was found:
+
+- `severalSolutions`: a system is easiest to work on when it follows one set of design ideas [Brooks]. List the jobs that
+  the code does in several places, such as loading settings, calling a service, reporting an error, reading input or
+  opening a dialog. For each job done in more than one way, an entry gives the ways with their count of places. With a
+  reason for the difference, the entry names it; without one, it is a finding of scan 1 that names the way to keep: the
+  one the project's rules name, else the most used.
+- `unneededParts`: a part that works but serves no goal still costs reading, tests and care in every change [Fowler
+  YAGNI]. Compare the features, options, modules, dependencies and supported platforms with the stated goal. An entry
+  names the part, quotes the goal and counts what the part costs: lines, files, tests, dependencies. Only the user knows
+  whether a part is wanted, so it goes to `questions` (keep it, or remove it, each with its consequence) and is never a
+  finding or a fix before the answer. A part that nothing uses is dead code, scan 3.
+
 ## Leads
 
 The configured or installed clone and complexity tools on the changed files (exact clones only by default,

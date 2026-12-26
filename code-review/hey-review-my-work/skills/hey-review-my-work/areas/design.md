@@ -21,6 +21,8 @@ reveals, inheritance, and the recorded and implicit design decisions [SWEBOK 1.4
   travel together.
 - Core logic that builds its own I/O, clock or randomness where the repository injects them is here; the missing
   test is Tests.
+- The assessment of folders, files and the overall approach is the overview (`structure.md`), which is no finding. A
+  verdict `change-now` there has its finding here.
 
 ## Applies
 
@@ -33,7 +35,8 @@ or library, or a new edge between modules; the footprint wins over the descripti
 
 One `checked` entry before any candidate [Parnas; SWEBOK 4.6; DesignLore]:
 
-- the footprint: `new-imports` (new edges with base counts both ways, instability of both ends, new cycles),
+- the footprint: `structure` (new links between folders with base counts both ways, instability of both ends, new
+  outside imports, new circles),
   `co-change` (partners, touched or untouched), and the class with its reason;
 - the decision sources read and, per changed group, the decisions naming its modules, layers, libraries or
   patterns; the architecture checker configuration or "none configured";
@@ -78,9 +81,31 @@ Violations first, then dependency, responsibility and interface symptoms [Li]:
    same knowledge, dependencies needed to test); reported only when the alternative wins on these counts without
    losing behaviour.
 
+## Results
+
+Every review that reads code records four results in `sections.design.results`, also when nothing was found, so that a
+reader sees what was looked at. Each entry names the unit and its counts.
+
+- `largeClasses`: open the largest files the review reads (`structure` lists them in a whole review; in a diff, the
+  largest changed files by `wc -l`) and their classes, or the file itself where the language has no classes. Write down
+  the jobs of each large one. Two or more unrelated jobs are a finding that names the new units, which members go where
+  and the first step; one job is an entry that says why it stays whole [Schumacher; Fowler]. Size only decides what is
+  opened. A class that was large before the change is `pre-existing`.
+- `misplacedMethods`: in the same files, the methods that read or change another unit's data more than their own, with
+  both access counts. It is the sign people agree on most for an overloaded class [Schumacher § 6.1].
+- `circles`: each circle between folders and between files is a finding with the link to cut, or an entry that says why
+  it stays; none is left out. Open the lines of every link first, since the search also matches names that mean
+  something else [Mo; Martin ADP].
+- `coupling`: files with many users that change together with them (`co-change`), files that many use and that use many,
+  and pairs of folders that use each other; these cost most in later changes [Mo]. Read whether one side relies on the
+  inner details of the other, and name what to pass or hide instead.
+
+A change without code records "No code structure changed." for each. `structure.md` § Links between files says what the
+search cannot see.
+
 ## Leads
 
-`new-imports`, `co-change`, the architecture checker, the decision sources, outlines of the touched modules
+`structure`, `co-change`, the architecture checker, the decision sources, outlines of the touched modules
 (member counts against implementation size), the plan's next steps. Metric values and smell names are leads and
 evidence; a value or a smell alone is never a finding [Fowler; Martin; Ousterhout].
 
@@ -120,7 +145,7 @@ of library (count) are leakage [Parnas]. `configuration`: the one-line `checked`
 weight; a broken consumer stays Compatibility. `brownfield`: every implicit-decision and placement finding carries
 its count. `greenfield`: principles judged against the task and recorded decisions; a structural choice later code
 will copy that no source records goes to `questions`; cycles, leakage and mixed concerns stay findings with their
-counted cost. `whole`: scan 7 first against the project's quality goals; `new-imports` lists all edges, so every
+counted cost. `whole`: scan 7 first against the project's quality goals; `structure --edges` lists all edges, so every
 cycle and every edge against the documented direction counts; `co-change` over the history finds leakage; each bug
 or quality finding caused by a design finding names it; a structural problem the plan names is still a finding
 marked with its planned step.

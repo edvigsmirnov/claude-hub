@@ -1,8 +1,9 @@
 # Sources
 
-Every short name the area files and `flows/code.md` cite in brackets, with the source it names, its link, the parts
-cited and the areas or sections that cite it. What a source sets is the criterion written beside its bracket. For people tracing a
-criterion; the review flow never loads this file. A source marked as not opened carries no criterion alone.
+Every short name the area files, `flows/code.md` and `report.md` cite in brackets, with the source it names, its link,
+the parts cited and the areas or sections that cite it. What a source sets is the criterion written beside its
+bracket. For people tracing a criterion; the review flow never loads this file. A source marked as not opened carries
+no criterion alone.
 
 - **.NET**:
   - Compatibility: .NET breaking change rules, <https://raw.githubusercontent.com/dotnet/runtime/main/docs/coding-guidelines/breaking-change-rules.md>.
@@ -17,6 +18,8 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Correctness: .NET, Best practices for comparing strings, <https://learn.microsoft.com/en-us/dotnet/standard/base-types/best-practices-strings>.
 - **2503.15223**:
   - Task fit: Wang, Pradel, Liu, <https://arxiv.org/html/2503.15223v2>.
+- **2504.20781**:
+  - Structure overview: AI-written design arguments compared with experts, <https://arxiv.org/abs/2504.20781>.
 - **2508.12358** (cited as § 4.3.2):
   - Task fit: Jin and Chen 2025, <https://arxiv.org/html/2508.12358v1>.
 - **2603.00539** (cited as § 5.3, § 5.3, § 7):
@@ -72,6 +75,8 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - User experience: Android, UI layer, <https://developer.android.com/topic/architecture/ui-layer>.
 - **Android uses-sdk**:
   - Compatibility: Android `<uses-sdk>`, <https://developer.android.com/google/play/requirements/target-sdk>.
+- **Angular**:
+  - Structure overview: Angular coding style guide, <https://angular.dev/style-guide>.
 - **Apple**:
   - User experience: Apple HIG, Loading, <https://developer.apple.com/design/human-interface-guidelines/loading>.
   - User experience: Apple HIG, Feedback, <https://developer.apple.com/design/human-interface-guidelines/feedback>.
@@ -93,6 +98,8 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Correctness: AWS Builders' Library, Making retries safe with idempotent APIs, <https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/>.
 - **Bandit** (cited as B101):
   - Correctness: Bandit B101 assert_used, <https://bandit.readthedocs.io/en/latest/plugins/b101_assert_used.html>.
+- **Bach**:
+  - User experience: Bach, Exploratory Testing Explained, v1.3, 2003, charters, <https://www.cs.uleth.ca/~benkoczi/3720/pres/exploratory_testing_explainedBach03.pdf>.
 - **Beck**:
   - Tests: Kent Beck, Test Desiderata, <https://testdesiderata.com/>.
 - **Beller**:
@@ -103,6 +110,10 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Security: Braz, Fregnan, Çalikli, Bacchelli, "Why Don't Developers Detect Improper Input Validation?", ICSE 2021, <https://arxiv.org/abs/2102.06251>.
 - **Brito**:
   - Compatibility: Brito, Xavier, Hora, Valente, Why and How Java Developers Break APIs, SANER 2018, <https://arxiv.org/pdf/1801.05198>.
+- **Brooks**:
+  - Reuse and simplicity: Fowler, Mythical Man Month, quoting Brooks on conceptual integrity, <https://martinfowler.com/bliki/MythicalManMonth.html>.
+- **BTH 2026**:
+  - Structure overview: Master's thesis, Blekinge Institute of Technology, 2026, <https://bth.diva-portal.org/smash/get/diva2:2040623/FULLTEXT02.pdf>.
 - **C++ ES.5, ES.26**:
   - Reuse and simplicity: C++ Core Guidelines, <https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines>.
 - **C++ ES.79**:
@@ -191,6 +202,7 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Concurrency: Warszawski and Bailis 2017, <http://www.bailis.org/papers/acidrain-sigmod2017.pdf>.
 - **Flutter**:
   - Performance and resources: Flutter, "Performance best practices", <https://docs.flutter.dev/perf/best-practices>.
+  - Structure overview: Flutter, Architecture case study, <https://docs.flutter.dev/app-architecture/case-study>.
 - **Fowler**:
   - Design and architecture: Fowler, CodeSmell, <https://martinfowler.com/bliki/CodeSmell.html>.
   - Design and architecture: Fowler and Beck, Refactoring 2nd ed., chapter 3 Bad Smells in Code, <https://www.informit.com/articles/article.aspx?p=2952392>.
@@ -202,12 +214,16 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Design and architecture: Fowler and Beck, Refactoring 2nd ed., chapter 3 Bad Smells in Code, <https://www.informit.com/articles/article.aspx?p=2952392>.
 - **Fowler YAGNI**:
   - Reuse and simplicity: Fowler, Yagni, <https://martinfowler.com/bliki/Yagni.html>.
+- **FSD**:
+  - Structure overview: Feature-Sliced Design, Overview, <https://fsd.how/docs/get-started/overview/>.
 - **GAG**:
   - User experience: Game Accessibility Guidelines, full list, <https://gameaccessibilityguidelines.com/full-list/>.
 - **Georges**:
   - Performance and resources: Georges, Buytaert, Eeckhout, "Statistically Rigorous Java Performance Evaluation", OOPSLA 2007, <https://dri.es/files/oopsla07-georges.pdf>.
 - **Ghanavati**:
   - Performance and resources, Tests: Ghanavati, Costa, Seboek, Lo, Andrzejak, "Memory and Resource Leak Defects and their Repairs in Java Projects", Empirical Software Engineering 25 (2020), preprint, <https://arxiv.org/pdf/1810.00101>.
+- **GitHub scripts**:
+  - Conventions and docs: GitHub, Scripts to Rule Them All, <https://github.blog/engineering/engineering-principles/scripts-to-rule-them-all/>.
 - **GitLab**:
   - Common rules: GitLab Code Review Guidelines, <https://docs.gitlab.com/development/code_review/>.
   - Compatibility: GitLab, Avoiding downtime in migrations, <https://docs.gitlab.com/development/database/avoiding_downtime_in_migrations/>.
@@ -218,6 +234,8 @@ criterion; the review flow never loads this file. A source marked as not opened 
 - **Go**:
   - Concurrency: Go documentation, Data Race Detector, <https://go.dev/doc/articles/race_detector>.
   - Naming: Google Go Style, Decisions, Naming, <https://google.github.io/styleguide/go/decisions>.
+- **Go best practices**:
+  - Structure overview: Google Go Style Best Practices, <https://google.github.io/styleguide/go/best-practices.html>.
 - **Go decisions**:
   - Naming: Google Go Style, Decisions, Naming, <https://google.github.io/styleguide/go/decisions>.
 - **Go doc comments**:
@@ -263,6 +281,8 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Naming: Google C++ Style Guide, Naming, Choosing Names, <https://google.github.io/styleguide/cppguide.html>.
   - Naming: Google Java Style Guide, 5 Naming, <https://google.github.io/styleguide/javaguide.html>.
   - Naming: Google Go Style, Decisions, Naming, <https://google.github.io/styleguide/go/decisions>.
+- **Google suite**:
+  - Tests: Software Engineering at Google, chapter 11 Testing Overview, test sizes and test mix, <https://abseil.io/resources/swe-book/html/ch11.html>.
 - **Hata**:
   - Comments: Hata, Treude, Kula, Ishio, 9.6 Million Links in Source Code Comments: Purpose, Evolution, and Decay, ICSE 2019, <https://arxiv.org/abs/1901.07440>.
 - **Hennink**:
@@ -323,6 +343,8 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Performance and resources: Laaber, Scheuner, Leitner, "Software Microbenchmarking in the Cloud. How Bad is it Really?", Empirical Software Engineering 24 (2019), <https://research.chalmers.se/en/publication/?id=511491>.
 - **Langhout and Aniche**:
   - Reuse and simplicity: Langhout and Aniche, Atoms of Confusion in Java, arXiv 2103.05424, <https://ar5iv.labs.arxiv.org/html/2103.05424>.
+- **LASR**:
+  - Structure overview: Lightweight Approach for Software Reviews, <https://www.lasr-reviews.org/>.
 - **Li**:
   - Design and architecture: Li, Soliman, Liang, Avgeriou, Symptoms of Architecture Erosion in Code Reviews: A Study of Two OpenStack Projects, ICSA 2022, <https://ar5iv.labs.arxiv.org/html/2201.01184>.
   - Design and architecture: Li, Liang, Avgeriou, Warnings: Violation Symptoms Indicating Architecture Erosion, IST 2023, <https://arxiv.org/abs/2212.12168v2>.
@@ -337,6 +359,8 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Concurrency: Lu et al. 2008, <https://www.cs.columbia.edu/~junfeng/09fa-e6998/papers/concurrency-bugs.pdf>.
 - **Luo**:
   - Tests: Luo, Hariri, Eloussi, Marinov, An Empirical Analysis of Flaky Tests, FSE 2014, <https://huang.isis.vanderbilt.edu/cs8395/paper/flakytest.pdf>.
+- **MADR**:
+  - Structure overview: Markdown Architectural Decision Records, <https://adr.github.io/madr>.
 - **Manifesto**:
   - Security: Threat Modeling Manifesto, <https://www.threatmodelingmanifesto.org/>.
 - **Martin**:
@@ -345,6 +369,8 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Design and architecture: Martin, Design Principles and Design Patterns, 2000, <https://eli.sdsu.edu/courses/fall19/cs635/Principles_and_Patterns.pdf>.
 - **Martin SDP, DIP**:
   - Design and architecture: Martin, Design Principles and Design Patterns, 2000, <https://eli.sdsu.edu/courses/fall19/cs635/Principles_and_Patterns.pdf>.
+- **matklad**:
+  - Structure overview: Kladov, ARCHITECTURE.md, <https://matklad.github.io/2021/02/06/ARCHITECTURE.md.html>.
 - **Maven dependency:analyze**:
   - Correctness: Maven Dependency Plugin, `dependency:analyze`, <https://maven.apache.org/plugins/maven-dependency-plugin/analyze-mojo.html>.
 - **Metz**:
@@ -352,6 +378,10 @@ criterion; the review flow never loads this file. A source marked as not opened 
 - **Microsoft**:
   - Task fit: Microsoft Engineering Playbook, Reviewer guidance, <https://microsoft.github.io/code-with-engineering-playbook/code-reviews/process-guidance/reviewer-guidance/>.
   - Tests: Microsoft Learn, Best practices for writing unit tests (.NET), <https://learn.microsoft.com/en-us/dotnet/core/testing/unit-testing-best-practices>.
+- **Microsoft observability**:
+  - Correctness: Microsoft Engineering Playbook, Observability, <https://microsoft.github.io/code-with-engineering-playbook/observability/>.
+- **Mo**:
+  - Design and architecture: Mo et al. 2019, Architecture Anti-patterns, <https://www.cs.drexel.edu/~yc349/papers/2019/tse2019.pdf>.
 - **Mozilla**:
   - User experience: Mozilla, Localization best practices for developers, <https://mozilla-l10n.github.io/documentation/localization/dev_best_practices.html>.
 - **mypy warn_unused_ignores**:
@@ -395,10 +425,14 @@ criterion; the review flow never loads this file. A source marked as not opened 
 - **Ousterhout**:
   - Comments: Ousterhout, CS 190 lecture "Writing Comments", <https://web.stanford.edu/~ouster/cgi-bin/cs190-winter18/lecture.php?topic=comments>.
   - Design and architecture: Ousterhout, CS190 lecture notes, Modular Design, <https://web.stanford.edu/~ouster/cgi-bin/book.php>.
+- **Ousterhout ch. 11**:
+  - Structure overview: Ousterhout, A Philosophy of Software Design, chapter 11 Design it Twice, <https://yingang.github.io/aposd-zh/en/ch11.html>.
 - **Ousterhout leakage**:
   - Design and architecture: Ousterhout, CS190 lecture notes, Modular Design, <https://web.stanford.edu/~ouster/cgi-bin/book.php>.
 - **OWASP Code Review Guide**:
   - Profile: OWASP Code Review Guide v2, <https://wiki.owasp.org/images/5/53/OWASP_Code_Review_Guide_v2.pdf>.
+- **OWASP Logging**:
+  - Correctness: OWASP Logging Cheat Sheet, Event attributes, <https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html>.
 - **Owl Eyes**:
   - User experience: Liu et al., Owl Eyes: Spotting UI Display Issues via Visual Understanding, ASE 2020, <https://arxiv.org/abs/2009.01417>.
 - **Pact**:
@@ -430,6 +464,8 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Field criteria: Jimenez, Allende-Cid, Figueroa, PROMETHEUS: PROcedural METhodology for developing HEuristics of USability, 2018, abstract, domain heuristics built in stages and refined by use, <https://arxiv.org/abs/1802.10121>.
 - **Protobuf**:
   - Compatibility: Protocol Buffers, Updating a message type, <https://protobuf.dev/programming-guides/proto3/>.
+- **Python guide**:
+  - Structure overview: The Hitchhiker's Guide to Python, Structuring Your Project, <https://docs.python-guide.org/writing/structure/>.
 - **Python reference** (cited as 7.3):
   - Correctness: Python Language Reference § 7.3 The assert statement, <https://docs.python.org/3/reference/simple_stmts.html>.
 - **Python tutorial** (cited as 15):
@@ -460,10 +496,14 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Compatibility: Sato, Parallel Change, <https://martinfowler.com/bliki/ParallelChange.html>.
 - **SCARF**:
   - Reuse and simplicity: Meta Engineering, Automating dead code cleanup (SCARF), 2023, <https://engineering.fb.com/2023/10/24/developer-tools/automating-dead-code-cleanup/>.
+- **Schumacher** (cited as § 6.1):
+  - Design and architecture: Schumacher et al. 2010, Building Empirical Support for Automated Code Smell Detection, <https://www.rose-hulman.edu/class/csse/csse575/Resources/a8-schumacher.pdf>.
 - **Scrum Guide**:
   - Common rules, Task fit: Schwaber and Sutherland, The Scrum Guide 2020, Definition of Done, <https://scrumguides.org/scrum-guide.html>.
 - **SemVer** (cited as 4, 4-5):
   - Compatibility, Profile: Semantic Versioning 2.0.0, <https://semver.org/>.
+- **SmellBench**:
+  - Structure overview: SmellBench, <https://arxiv.org/html/2605.07001v1>.
 - **Sonar** (cited as S3776):
   - Reuse and simplicity: SonarSource, Cognitive Complexity: A new way of measuring understandability, version 1.7, 29 August 2023, <https://www.sonarsource.com/docs/CognitiveComplexity.pdf>.
 - **Spadini**:
@@ -475,6 +515,9 @@ criterion; the review flow never loads this file. A source marked as not opened 
 - **SRE**:
   - Compatibility, Profile: Google SRE book, Introduction, <https://sre.google/sre-book/introduction/>.
   - Performance and resources: Google SRE book, "Service Level Objectives", <https://sre.google/sre-book/service-level-objectives/>.
+- **SRE postmortems**:
+  - Correctness, Report: Google SRE book, chapter 15 Postmortem Culture, <https://sre.google/sre-book/postmortem-culture/>.
+  - Report: Google SRE workbook, Results of Postmortem Analysis, <https://sre.google/workbook/postmortem-analysis/>.
 - **SRE PRR**:
   - Task fit: Google SRE book, The Evolving SRE Engagement Model, <https://sre.google/sre-book/evolving-sre-engagement-model/>.
 - **Steidl**:
@@ -514,6 +557,7 @@ criterion; the review flow never loads this file. A source marked as not opened 
   - Security: Ullah et al., "LLMs Cannot Reliably Identify and Reason About Security Vulnerabilities (Yet?)", IEEE S&P 2024, <https://arxiv.org/abs/2312.12575>.
 - **Unity**:
   - Security: Unity Cloud Code, cheat prevention, <https://docs.unity.com/en-us/cloud-code/cheat-prevention>.
+  - Structure overview: Unity, Organizing your project, <https://unity.com/how-to/organizing-your-project>.
 - **Unity conditional compilation**:
   - Compatibility: Unity, Platform-dependent compilation, <https://docs.unity.com/en-us/engine/current/manual/programming-environment/script-compilation/conditional-compilation/platform-dependent-compilation>.
 - **Unity FormerlySerializedAs**:
