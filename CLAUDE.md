@@ -78,6 +78,8 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
   trial of a skill cannot save task files; judge it by its reply and its tool calls.
 - A plugin's `bin/` folder goes after the system folders on the Bash tool `PATH` (Claude Code 2.1.339), so it
   cannot replace a system tool such as `pkill`.
+- A script that a hook or another skill starts with `python3 -I` does not find a module beside it; it adds its own
+  folder to `sys.path` before the import, as `review.py` does for `structure.py`.
 - Hook facts probed on Claude Code 2.1.347:
   - `CLAUDE_PID` in a hook is the `claude` process, the same value the Bash tool sees, and it holds through `/clear`
     and `/compact`; `/clear` starts a new `session_id`, `/compact` keeps it.
