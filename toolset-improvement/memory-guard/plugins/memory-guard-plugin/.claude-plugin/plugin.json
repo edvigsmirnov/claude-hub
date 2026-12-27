@@ -1,0 +1,1 @@
+{ "name": "memory-guard-plugin", "version": "1.0.0", "description": "Refuses tests, builds and other heavy commands that are not started through heavy" }
