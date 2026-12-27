@@ -123,7 +123,7 @@ overview question and run `finish`.
      exactly that commit or tree, with no merge base;
    - "all", "current state", a whole folder or project, a folder outside git or a repository with no base:
      `init --whole`;
-   - "the applied fixes" of the open review: `init --fixes` (§ 8);
+   - "the applied fixes" of the open review or, without one, of a closed review: `init --fixes` (§ 8);
    - add `--path P...` to limit any of these to some paths.
    `estimate` takes the same target options except `--mr` and starts no review: it prints the code and other-work
    sizes and the sessions they need; hey-lets-work review gates call it.
@@ -479,6 +479,15 @@ checks of § 5 and no further review.
    from its next pending step, since starting it again loses its progress. Otherwise run `init --fixes`. It lists
    everything that changed since the first review began, with the fixes made by hand and the changes from the user's
    answers, archives that review and prints its folder. Outside git add `--path` with the files the fixes changed.
+   Without an open review, `init --fixes` takes the closed review whose fixes still need a review; name its date in the
+   setup, since the user did not pick it. When several closed reviews qualify, or another session holds an open review
+   here, it starts nothing and lists them. Then ask one question, whose fixes to review, and run the command of the
+   chosen line. Each option gives the date and the number of fixes and, in git, says that everything changed after that
+   review is read too: the newest (recommended, since it reads the least), the one before it, and the oldest that has
+   a command, which in git covers all of them and reads the most; the user can type the date of another one. For a
+   `held:` line, add Take over that review (`take`, as § Menu says). A line that says `init --fixes` cannot do it is no
+   option: name that review and the reason in the setup, unless, in git, the chosen review is older, since it then
+   covers those fixes. When no line has a command and none is `held:`, tell the user the reasons and stop.
 2. Set it up as § 1 says, without questions, since the first review's answers hold: read its `review.json` field by
    field and take over `profile`, `fields`, `criteriaFiles`, `classMoves`, `reportPage` and `sessions` (`auto` with
    `auto on`). The task is "Each finding of the first review is fixed, and nothing else changed for the worse", with

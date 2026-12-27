@@ -57,7 +57,9 @@ finding. Every criterion names its source; `skills/hey-review-my-work/areas/sour
 Fixes you apply are new work, so one more review follows them: a fresh session reviews the whole applied change, with
 the fixes made by hand and the changes from your answers. `/hey-review-my-work-fresh-session` starts it without setup
 questions. It runs once, and its own fixes need no further review. `/hey-review-my-work-finish` asks for your reason when
-you want to close a review without it.
+you want to close a review without it. For a review that is already closed, type
+`/hey-review-my-work the applied fixes`; when the fixes of several closed reviews still need a review, it asks which
+one to take.
 
 Three rules list the criteria Claude follows in any project, and the review checks the work against the same
 criteria: `test-standards` for tests, `comment-standards` for comments, `naming-standards` for names. The
@@ -86,7 +88,7 @@ that terms are defined, that nothing misleads and that one term names one thing.
 | `/hey-review-my-work help [topic]` | Show the help page or a topic: areas, fields, sessions. |
 
 `[target]` names what to review in words: "my branch", "the uncommitted changes", "all code", "docs/design", "the whole
-project", "the structure", "MR 42"; add "task: PROJ-101" to check the change against what its ticket asks. `[IDs]` are
+project", "the structure", "the applied fixes", "MR 42"; add "task: PROJ-101" to check the change against what its ticket asks. `[IDs]` are
 finding IDs such as `B1 D2`, or `all`; without them the fix command asks. "since a1b2c3d" reviews from exactly that
 commit, with no merge base. The script's `estimate` command sizes a review of code and other work without starting one;
 hey-lets-work review gates use it.

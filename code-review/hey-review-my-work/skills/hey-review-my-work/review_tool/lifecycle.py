@@ -1,13 +1,14 @@
 """The start, size, file list and end of a review: the estimate, init, list and finish commands."""
 import datetime
+import sys
 from pathlib import Path
 
 from review_tool.checks import get_tree_key, is_saved_criteria
-from review_tool.errors import ReviewError, ReviewHeldError
+from review_tool.errors import NoWorkFolderError, ReviewError, ReviewHeldError
 from review_tool.file_classes import Classing, get_file_lens, read_text_sample
 from review_tool.git import list_working_files, run_git
 from review_tool.progress import (
-    count_open_findings, get_review_state, has_unreviewed_fixes, is_unfinished_fix_review,
+    count_applied_fixes, count_open_findings, get_review_state, has_unreviewed_fixes, is_unfinished_fix_review,
 )
 from review_tool.runner_settings import tomllib
 from review_tool.scope import (
@@ -16,9 +17,10 @@ from review_tool.scope import (
 )
 from review_tool.sessions import REVIEW_SESSION_START_TOKENS, estimate_group_growth, read_context_budget
 from review_tool.work_folder import (
-    ARCHIVE_FOLDER, create_work_folder, find_work, format_earlier, format_held, get_free_path, get_session_process,
-    get_work_base, is_held_by_another, is_recorded_by_earlier_skill, list_all_work_folders, list_work_folders,
-    load_review, load_state, locate_root, lock_state, make_holder, read_holder, save_state, write_held_pointer,
+    ARCHIVE_FOLDER, create_work_folder, find_work, format_earlier, format_held, get_folder_order, get_free_path,
+    get_session_process, get_work_base, is_held_by_another, is_recorded_by_earlier_skill, list_all_work_folders,
+    list_held_reviews, list_work_folders, load_review, load_state, locate_root, lock_state, make_holder, read_holder,
+    save_state, write_held_pointer,
 )
 from review_tool.worktrees import (
     MUTATION_RECORD, check_worktree, find_worktree_root, has_copy_edits, has_worktree_edits, remove_folder_copy,
@@ -87,7 +89,10 @@ def run_estimate(arguments):
 def find_review_with_fixes(arguments, root, root_kind):
     """Returns the work folder and state of the review whose applied fixes `init --fixes` reviews; raises ReviewError
     when it is a review of another folder, has no fixes to review or cannot be archived now."""
-    named = find_work(arguments)
+    try:
+        named = find_work(arguments)
+    except NoWorkFolderError as no_open_review:
+        named = pick_closed_review(get_work_base(root, root_kind), root, arguments.path, no_open_review)
     # The archive step compares paths, and --work may name the folder by a relative path or through a link.
     folders = list_all_work_folders(get_work_base(root, root_kind))
     work = next((folder for folder in folders if folder.samefile(named)), named)
@@ -108,6 +113,69 @@ def find_review_with_fixes(arguments, root, root_kind):
     return work, state
 
 
+def pick_closed_review(work_base, root, paths, no_open_review):
+    """Returns the closed review whose applied fixes still need a review and can be told apart, when there is exactly
+    one and no other session holds an open review here; names on stderr the others that its review, limited to paths
+    when they are given, does not cover. Otherwise raises ReviewError, which lists them, newest first, since only the
+    user knows which fixes they mean."""
+    closed = list_closed_reviews_with_fixes(work_base, root)
+    if not closed:
+        raise ReviewError(f"{no_open_review}\nno closed review here has applied fixes that still need a review")
+    held = list_held_reviews(work_base, root)
+    separable = [folder for folder in closed if has_separable_fixes(folder, root)]
+    picked = separable[0] if len(separable) == 1 and not held else None
+    covered = list_covered_reviews(work_base, root, picked, paths) if picked else []
+    lines = []
+    for folder in reversed(closed):
+        if folder in covered:
+            continue
+        state = load_state(folder)
+        created = datetime.datetime.fromisoformat(state["created"]).strftime("%Y-%m-%d %H:%M")
+        fixes = count_applied_fixes(state, load_review(folder))
+        lines.append(format_fix_review_command(f"closed review of {created}, applied fixes {fixes}", folder, root))
+    if picked:
+        if lines:
+            print("\n".join(lines), file=sys.stderr)
+        return picked
+    if not separable:
+        lead = "no closed review here has applied fixes that can be told apart from other changes:"
+    elif load_state(separable[0])["root_kind"] == "git":
+        lead = "ask the user which review's applied fixes to review; " \
+               "an older one also covers everything changed after it:"
+    else:
+        lead = "ask the user which review's applied fixes to review, and add --path with the files they changed:"
+    raise ReviewError("\n".join([lead, *lines, *(format_held(folder, holder) for folder, holder in held)]))
+
+
+def list_closed_reviews_with_fixes(work_base, root):
+    """Returns the archived reviews of this checkout whose applied fixes still need a review, oldest first: no
+    finished review covered them and the user gave no reason to leave them without one."""
+    states = {}
+    for folder in list_all_work_folders(work_base):
+        try:
+            state = load_state(folder)
+        except ReviewError:
+            continue
+        if state.get("root") == str(root) and not is_recorded_by_earlier_skill(state):
+            states[folder] = state
+    settled = {folder for folder, state in states.items() if state.get("fixes_unreviewed")}
+    for state in states.values():
+        if state.get("fixes_of") and (state.get("fixes_unreviewed") or not is_unfinished_fix_review(state)):
+            settled.update(Path(covered) for covered in state.get("covered_reviews", [state["fixes_of"]]))
+    return [folder for folder, state in states.items()
+            if folder.parent.name == ARCHIVE_FOLDER and folder not in settled
+            and has_unreviewed_fixes(state, load_review(folder))]
+
+
+def list_covered_reviews(work_base, root, reviewed, paths):
+    """Returns the reviews whose fixes a review of the applied fixes of `reviewed` covers: that one and, unless it is
+    limited to some paths, the closed ones that began later, since it reads everything changed since then."""
+    if paths:
+        return [reviewed]
+    return [reviewed] + [folder for folder in list_closed_reviews_with_fixes(work_base, root)
+                         if get_folder_order(folder) > get_folder_order(reviewed)]
+
+
 def require_separable_fixes(work, state, root):
     """Raises ReviewError when a command in root cannot tell the applied fixes of this review from other changes."""
     if state["root"] != str(root):
@@ -123,6 +191,14 @@ def require_separable_fixes(work, state, root):
     if run_git(root, "cat-file", "-e", tree, check=False).returncode != 0:
         raise ReviewError(f"git has removed the state before the fixes ({tree[:7]}), so they cannot be told apart; "
                           "review them with the other changes: init --base REF")
+
+
+def has_separable_fixes(work, root):
+    try:
+        require_separable_fixes(work, load_state(work), root)
+    except ReviewError:
+        return False
+    return True
 
 
 def has_unsaved_fix_edits(root, state):
@@ -208,10 +284,16 @@ def run_init(arguments):
     if unread_settings:
         print("test settings not read (TOML needs Python 3.11 or later): "
               + ", ".join(format_path(path) for path in unread_settings))
-    archived = archive_earlier_reviews(work_base, root, work, reviewed)
+    archived = archive_earlier_reviews(work_base, root, work)
+    covered = []
     if reviewed:
-        state["fixes_of"] = str(archived.get(reviewed, reviewed))
+        reviewed = archived.get(reviewed, reviewed)
+        covered = list_covered_reviews(work_base, root, reviewed, arguments.path)
+        state["fixes_of"] = str(reviewed)
+        state["covered_reviews"] = [str(folder) for folder in covered]
         save_state(work, state)
+    print_unreviewed_fixes(archived.values(), covered, root)
+    if reviewed:
         print(f"reviews the applied fixes of: {state['fixes_of']}")
         return
     earlier = find_earlier_review(work_base, root, files)
@@ -268,12 +350,11 @@ def is_archived_with(earlier_root, root):
     return earlier_root == str(root) or not Path(earlier_root).exists()
 
 
-def archive_earlier_reviews(work_base, root, current_work, reviewed=None):
+def archive_earlier_reviews(work_base, root, current_work):
     """Moves the earlier reviews of this checkout, and those of deleted checkouts, to <work base>/_done/ without
     their worktrees and scratch files. A review another running Claude Code session holds stays open, and so does
-    one whose worktree or folder copy has unsaved edits, which is named. Names each review with applied fixes that no
-    finished review covered, except `reviewed`, whose fixes the current review covers. Returns the new folder of each
-    archived review by its old one."""
+    one whose worktree or folder copy has unsaved edits, which is named. Returns the new folder of each archived
+    review by its old one."""
     archived_folders = {}
     for folder in list_work_folders(work_base):
         if folder == current_work:
@@ -296,26 +377,31 @@ def archive_earlier_reviews(work_base, root, current_work, reviewed=None):
         archived_folder, review_state = archived
         archived_folders[folder] = archived_folder
         print(f"archived the earlier review {folder.name} ({review_state})")
-        archived_state = load_state(archived_folder)
-        if folder != reviewed and has_unreviewed_fixes(archived_state, load_review(archived_folder)):
-            print_fix_review_command("its applied fixes were not reviewed", archived_folder, root)
-        elif is_unfinished_fix_review(archived_state) and archived_state["fixes_of"] != str(reviewed):
-            print_fix_review_command("its review of applied fixes was not finished", Path(archived_state["fixes_of"]),
-                                     root)
     return archived_folders
 
 
-def print_fix_review_command(gap, work, root):
-    """Prints the gap with the command that reviews the applied fixes of the review in work, or with the reason why
+def print_unreviewed_fixes(archived_folders, covered, root):
+    """Names each of the archived reviews whose applied fixes, or whose unfinished review of applied fixes, still need
+    a review, except where one of the covered reviews holds those fixes."""
+    for folder in archived_folders:
+        state = load_state(folder)
+        if has_unreviewed_fixes(state, load_review(folder)) and folder not in covered:
+            print(format_fix_review_command("its applied fixes were not reviewed", folder, root))
+        elif is_unfinished_fix_review(state) and Path(state["fixes_of"]) not in covered:
+            print(format_fix_review_command("its review of applied fixes was not finished",
+                                            Path(state["fixes_of"]), root))
+
+
+def format_fix_review_command(gap, work, root):
+    """Returns the gap with the command that reviews the applied fixes of the review in work, or with the reason why
     that command cannot run."""
     try:
         if not (work / "state.json").is_file():
             raise ReviewError(f"no state.json in {work}")
         require_separable_fixes(work, load_state(work), root)
     except ReviewError as obstacle:
-        print(f"{gap}, and init --fixes cannot do it: {obstacle}")
-        return
-    print(f"{gap}: review.py --work {work} init --fixes")
+        return f"{gap}, and init --fixes cannot do it: {obstacle}"
+    return f"{gap}: review.py --work {work} init --fixes"
 
 
 def archive_review(root, work, keeps_held=False):

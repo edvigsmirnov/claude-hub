@@ -2,12 +2,14 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
 
-from review_case import GITIGNORE_CONFIRMED, TRIAGE_PARTS, OtherWorkScriptTest, RepositoryTestCase, load_steps
+from review_case import (
+    GITIGNORE_CONFIRMED, SCRIPT, TRIAGE_PARTS, OtherWorkScriptTest, RepositoryTestCase, load_steps)
 from review_tool.scope import BYTES_PER_TOKEN, SESSION_READ_TOKENS, format_tokens
 
 
@@ -452,6 +454,170 @@ class FixReviewTest(RepositoryTestCase):
         self.assertIn(f"reviews the applied fixes of: {archived}\n",
                       self.review("--work", str(archived), "init", "--fixes"))
 
+    def close_review_with_fix(self, returned, created):
+        """Applies a fix in a review that began at the given time and closes it as another review does, without a
+        review of the fix; returns its archived folder."""
+        work = self.init_review_with_fix(returned=returned)
+        state = json.loads((work / "state.json").read_text())
+        state["created"] = created
+        (work / "state.json").write_text(json.dumps(state))
+        gap = "its applied fixes were not reviewed: review.py --work "
+        output = self.review("init", "--base", "HEAD")
+        self.assertIn(gap, output)
+        self.review("finish")
+        return Path(output.split(gap, 1)[1].split(" init --fixes", 1)[0])
+
+    def run_init_fixes(self):
+        """Starts the review of applied fixes; returns the finished process, whose stderr names what it leaves out."""
+        result = subprocess.run([sys.executable, str(SCRIPT), "init", "--fixes"], cwd=self.repo, capture_output=True,
+                                text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def finish_fix_review(self, reviewed, *init_args):
+        output = self.review("--work", str(reviewed), "init", "--fixes", *init_args)
+        work = Path(output.splitlines()[0].removeprefix("work dir: "))
+        self.mark_reported(work)
+        self.review("finish")
+
+    def test_init_fixes_reviews_the_fixes_of_the_only_closed_review(self):
+        closed = self.close_review_with_fix(6, "2026-12-20T10:00:00")
+
+        output = self.review("init", "--fixes")
+
+        self.assertIn(f"reviews the applied fixes of: {closed}\n", output)
+
+    def test_init_fixes_lists_several_closed_reviews_newest_first(self):
+        older = self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        newer = self.close_review_with_fix(7, "2026-12-21T11:30:00")
+
+        error = self.read_review_error("init", "--fixes")
+
+        self.assertEqual(error.splitlines()[1:], [
+            f"closed review of 2026-12-21 11:30, applied fixes 1: review.py --work {newer} init --fixes",
+            f"closed review of 2026-12-20 10:00, applied fixes 1: review.py --work {older} init --fixes",
+        ])
+        self.assertEqual([path.name for path in older.parent.parent.glob("2*")], [])
+
+    def test_init_fixes_takes_the_only_closed_review_whose_fixes_can_be_told_apart(self):
+        self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        self.git(self.repo, "prune", "--expire=now")
+        newer = self.close_review_with_fix(7, "2026-12-21T11:30:00")
+
+        result = self.run_init_fixes()
+
+        self.assertIn(f"reviews the applied fixes of: {newer}\n", result.stdout)
+        self.assertIn("closed review of 2026-12-20 10:00, applied fixes 1, and init --fixes cannot do it: "
+                      "git has removed", result.stderr)
+
+    def test_init_fixes_does_not_name_a_later_review_that_the_only_one_it_can_take_covers(self):
+        self.commit("the work under review")
+        older = self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        self.close_review_with_fix(7, "2026-12-21T11:30:00")
+        self.git(self.repo, "prune", "--expire=now")
+
+        result = self.run_init_fixes()
+
+        self.assertIn(f"reviews the applied fixes of: {older}\n", result.stdout)
+        self.assertEqual(result.stderr, "")
+
+    def test_init_fixes_gives_the_reasons_when_no_closed_review_has_fixes_that_can_be_told_apart(self):
+        self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        self.close_review_with_fix(7, "2026-12-21T11:30:00")
+        self.git(self.repo, "prune", "--expire=now")
+
+        lead, *lines = self.read_review_error("init", "--fixes").splitlines()
+
+        self.assertEqual(
+            lead, "error: no closed review here has applied fixes that can be told apart from other changes:")
+        self.assertEqual([line.split(", and init --fixes cannot do it: git has removed")[0] for line in lines],
+                         ["closed review of 2026-12-21 11:30, applied fixes 1",
+                          "closed review of 2026-12-20 10:00, applied fixes 1"])
+
+    def test_init_fixes_outside_git_asks_for_the_paths_with_the_choice(self):
+        folder = self.top / "documents"
+        folder.mkdir()
+        self.write("plan.md", "# Text\n", folder=folder)
+        for _review in range(2):
+            self.write_finding(self.init_review(cwd=folder)[0], "fixed")
+        self.review("init", cwd=folder)
+        self.review("finish", cwd=folder)
+
+        error = self.read_review_error("init", "--fixes", cwd=folder)
+
+        self.assertIn("ask the user which review's applied fixes to review, "
+                      "and add --path with the files they changed:", error)
+
+    def test_init_fixes_without_an_open_or_closed_review_with_fixes_says_so(self):
+        self.init_review()
+        self.review("finish")
+
+        self.assertIn("no closed review here has applied fixes that still need a review",
+                      self.read_review_error("init", "--fixes"))
+
+    def test_a_review_of_the_older_fixes_covers_those_of_the_later_review(self):
+        older = self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        self.close_review_with_fix(7, "2026-12-21T11:30:00")
+        self.finish_fix_review(older)
+
+        self.assertIn("no closed review here has applied fixes", self.read_review_error("init", "--fixes"))
+
+    def test_a_stored_review_of_fixes_without_covered_reviews_covers_the_review_it_names(self):
+        self.init_review_with_fix()
+        work, state = self.init_review("--fixes")
+        del state["covered_reviews"]
+        (work / "state.json").write_text(json.dumps(state))
+        self.mark_reported(work)
+        self.review("finish")
+
+        self.assertIn("no closed review here has applied fixes", self.read_review_error("init", "--fixes"))
+
+    def test_a_review_of_the_later_fixes_leaves_those_of_the_older_review(self):
+        older = self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        newer = self.close_review_with_fix(7, "2026-12-21T11:30:00")
+        self.finish_fix_review(newer)
+
+        self.assertIn(f"reviews the applied fixes of: {older}\n", self.review("init", "--fixes"))
+
+    def test_a_review_of_some_paths_leaves_the_fixes_of_the_later_review(self):
+        older = self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        newer = self.close_review_with_fix(7, "2026-12-21T11:30:00")
+        self.finish_fix_review(older, "--path", "src/app.py")
+
+        self.assertIn(f"reviews the applied fixes of: {newer}\n", self.review("init", "--fixes"))
+
+    def test_init_fixes_skips_a_closed_review_whose_fixes_were_left_unreviewed_for_a_reason(self):
+        self.init_review_with_fix()
+        self.review("finish", "--unreviewed", "The user reads the one line")
+
+        self.assertIn("no closed review here has applied fixes", self.read_review_error("init", "--fixes"))
+
+    def test_init_fixes_skips_fixes_whose_review_was_ended_for_a_reason(self):
+        self.init_review_with_fix()
+        self.init_review("--fixes")
+        self.review("finish", "--unreviewed", "The user reads the one line")
+
+        self.assertIn("no closed review here has applied fixes", self.read_review_error("init", "--fixes"))
+
+    def test_init_fixes_finds_fixes_whose_review_another_review_ended(self):
+        reviewed = self.init_review_with_fix()
+        self.init_review("--fixes")
+        self.review("init", "--base", "HEAD")
+        self.review("finish")
+
+        self.assertIn(f"reviews the applied fixes of: {reviewed.parent / '_done' / reviewed.name}\n",
+                      self.review("init", "--fixes"))
+
+    def test_init_fixes_names_the_held_review_beside_the_only_closed_one(self):
+        closed = self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        holder_env, _process = self.start_session("session-a")
+        held, _state = self.init_review(env=holder_env)
+        own_env, _process = self.start_session("session-b")
+
+        error = self.read_review_error("init", "--fixes", env=own_env)
+
+        self.assertIn(f"review.py --work {closed} init --fixes\nheld: {held} by session session-a", error)
+
     def test_init_fixes_outside_git_reviews_the_paths_it_gets(self):
         folder = self.top / "documents"
         folder.mkdir()
@@ -507,6 +673,43 @@ class FixReviewTest(RepositoryTestCase):
         self.init_review_with_fix()
 
         self.assertNotIn("were not reviewed", self.review("init", "--fixes"))
+
+    def test_init_fixes_of_an_older_review_does_not_name_the_open_later_one_as_unreviewed(self):
+        older = self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        self.init_review_with_fix(returned=7)
+
+        self.assertNotIn("were not reviewed", self.review("--work", str(older), "init", "--fixes"))
+
+    def test_init_fixes_of_an_older_review_does_not_name_the_unfinished_review_of_later_fixes(self):
+        older = self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        newer = self.close_review_with_fix(7, "2026-12-21T11:30:00")
+        self.review("--work", str(newer), "init", "--fixes")
+
+        self.assertNotIn("was not finished", self.review("--work", str(older), "init", "--fixes"))
+
+    def test_init_fixes_reviews_its_own_fixes_while_another_session_holds_a_later_review(self):
+        own_env, _process = self.start_session("session-a")
+        reviewed, _state = self.init_review(env=own_env)
+        self.write_finding(reviewed, "fixed")
+        other_env, _process = self.start_session("session-b")
+        held, _state = self.init_review(env=other_env)
+
+        output = self.review("init", "--fixes", env=own_env)
+
+        self.assertIn(f"held: {held} by session session-b", output)
+        self.assertIn(f"reviews the applied fixes of: {reviewed.parent / '_done' / reviewed.name}\n", output)
+
+    def test_init_fixes_names_the_later_fixes_of_a_deleted_checkout(self):
+        older = self.close_review_with_fix(6, "2026-12-20T10:00:00")
+        other = self.top / "other checkout"
+        self.git(self.repo, "worktree", "add", "--quiet", "--detach", str(other), "HEAD")
+        later, _state = self.init_review(cwd=other)
+        self.write_finding(later, "fixed")
+        self.git(self.repo, "worktree", "remove", "--force", str(other))
+
+        output = self.review("--work", str(older), "init", "--fixes")
+
+        self.assertIn(f"is a review of {other}, which no longer exists\n", output)
 
     def test_init_fixes_names_the_way_to_go_on_with_a_review_of_fixes_without_its_report(self):
         self.init_review_with_fix()

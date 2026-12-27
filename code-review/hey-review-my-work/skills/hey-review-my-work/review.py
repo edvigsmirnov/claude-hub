@@ -7,7 +7,8 @@ Commands (run inside the reviewed repository or folder):
                       worktrees and scratch files, except a review another running Claude Code session holds,
                       which it prints as a held: line; names the newest archived review that shares a file and has
                       open findings. --fixes reviews everything changed since the open review, or the --work one,
-                      began: its applied fixes)
+                      began: its applied fixes. Without an open review it takes the closed one whose fixes still
+                      need a review, or lists them when there are several)
   estimate [--base REF | --since TREEISH | --whole] [--path P ...]  (sizes a review without starting one)
   list               (the files of the review again, with class, lens, reading units and size)
   criteria [FILE [--draft]]  (lists the project's saved field criteria, or checks one criteria file)
@@ -134,7 +135,8 @@ def build_parser():
     target.add_argument("--mr", type=int, help="review GitHub pull request or GitLab merge request N")
     target.add_argument("--whole", action="store_true", help="review every file as new work")
     target.add_argument("--fixes", action="store_true",
-                        help="review everything changed since the open review began: its applied fixes")
+                        help="review everything changed since the open review, or without one the closed review whose "
+                             "fixes still need a review, began: its applied fixes")
     init.add_argument("--remote", default="origin", help="remote of the merge request")
     init.add_argument("--path", nargs="+", default=[], help="limit the review to these paths")
     init.set_defaults(handler=run_init)

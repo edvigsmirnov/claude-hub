@@ -14,7 +14,7 @@ hey-review-my-work: review code, docs and data; report proven findings.
 
 ## Words
 - [target]: in words: my branch, all code, the structure, docs/design,
-  MR 42, since a1b2c3d. Add task: PROJ-101 to check it against a ticket.
+  MR 42, the applied fixes. Add task: PROJ-101 to check it against that.
 - finding: a problem the review proved: code by running it, other work
   by a run, a calculation or a quote. Its ID is area letter and number.
 - [IDs]: finding IDs such as B1 D2, or all; without them it asks.

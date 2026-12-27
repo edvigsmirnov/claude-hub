@@ -208,10 +208,13 @@ def get_review_state(state, review):
 def has_unreviewed_fixes(state, review):
     """Returns whether fixes of this review are in the user's files and no review has covered them. A review of
     applied fixes never needs another one for its own fixes, since reviews of reviews would not end."""
-    if state.get("fixes_of"):
-        return False
+    return not state.get("fixes_of") and count_applied_fixes(state, review) > 0
+
+
+def count_applied_fixes(state, review):
+    """Returns how many findings have their fix in the user's files, applied from a patch or made by hand."""
     findings = list_findings(review) if isinstance(review, dict) else []
-    return bool(state["applied"]) or any(finding.get("status") == "fixed" for finding in findings)
+    return len({*state["applied"], *(finding.get("id") for finding in findings if finding.get("status") == "fixed")})
 
 
 def is_unfinished_fix_review(state):
