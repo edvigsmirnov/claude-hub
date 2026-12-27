@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-review-my-work/review.py\" hook stop",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-review-my-work/review.py\" hook stop || exit 1",
             "timeout": 5
           }
         ]
