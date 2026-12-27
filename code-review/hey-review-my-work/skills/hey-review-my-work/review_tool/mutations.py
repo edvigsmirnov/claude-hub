@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 from review_tool.errors import ReviewError
-from review_tool.processes import start_child
+from review_tool.processes import start_child, wait_for_exit
 from review_tool.work_folder import find_work, load_state
 from review_tool.worktrees import MUTATION_RECORD, normalize_link_path, require_worktree
 
@@ -58,9 +58,8 @@ def run_mutation_command(command, folder, log_path, timeout):
         command, stop=stop_process_tree, shell=True, cwd=folder, stdin=subprocess.DEVNULL, stdout=log,
         stderr=subprocess.STDOUT, env=environment, **group_option,
     ) as process:
-        try:
-            exit_code = process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        exit_code = wait_for_exit(process, timeout)
+        if exit_code is None:
             return f"Not run: timed out after {timeout} seconds"
     return "caught" if exit_code else "survived"
 

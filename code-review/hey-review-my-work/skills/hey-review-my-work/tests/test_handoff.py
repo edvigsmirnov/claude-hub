@@ -35,7 +35,7 @@ class HandoffTest(RepositoryTestCase):
         self.write_one_group_review()
         self.assertIn("automatic sessions: off\n", self.review("status"))
 
-        self.assertEqual(self.review("auto", "on"), "automatic sessions: on, 0 of 20 in a row\n")
+        self.assertEqual(self.review("auto", "on"), "automatic sessions: on, 0 in a row, no limit\n")
         self.assertEqual(self.review("auto", "on", "--max", "3"), "automatic sessions: on, 0 of 3 in a row\n")
         self.assertIn("automatic sessions: on, 0 of 3 in a row\n", self.review("status"))
         self.assertEqual(self.review("auto", "off"), "automatic sessions: off\n")
@@ -90,7 +90,7 @@ class HandoffTest(RepositoryTestCase):
         self.stop_hook([{"id": "b1", "type": "shell", "status": "completed"}])
 
         self.assertEqual(self.take_handoff(), "handoff: go\n")
-        self.assertIn("automatic sessions: on, 1 of 20 in a row\n", self.review("status"))
+        self.assertIn("automatic sessions: on, 1 in a row, no limit\n", self.review("status"))
         self.assertEqual(self.take_handoff(), "handoff: none\n")
 
     def test_handoff_refuses_when_an_automatic_session_saved_nothing(self):
@@ -146,6 +146,14 @@ class HandoffTest(RepositoryTestCase):
 
         self.assertIn("no handoff: 1 automatic sessions in a row; run auto on to go on", error)
 
+    def test_handoff_without_a_limit_goes_on_after_many_sessions_in_a_row(self):
+        work = self.start_auto_review()
+        state = json.loads((work / "state.json").read_text(encoding="utf-8"))
+        state["auto"]["sessions"] = 500
+        (work / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+        self.assertIn("handoff: set;", self.review("handoff"))
+
     def test_handoff_holds_while_a_background_run_goes_then_goes(self):
         self.start_auto_review()
         self.review("handoff")
@@ -179,7 +187,7 @@ class HandoffTest(RepositoryTestCase):
 
                 self.assertEqual(self.take_handoff(reason, *extra), expected)
                 self.assertEqual(self.take_handoff(), "handoff: none\n")
-                self.assertIn("automatic sessions: on, 0 of 20 in a row\n", self.review("status"))
+                self.assertIn("automatic sessions: on, 0 in a row, no limit\n", self.review("status"))
 
     def test_handoff_take_drops_the_marker_without_a_stop_hook_record(self):
         self.start_auto_review()
@@ -227,7 +235,7 @@ class HandoffTest(RepositoryTestCase):
         self.assertEqual(self.take_handoff(), "handoff: go\n")
 
         self.assertEqual(self.take_handoff("reload"), "handoff: go\n")
-        self.assertIn("automatic sessions: on, 1 of 20 in a row\n", self.review("status"))
+        self.assertIn("automatic sessions: on, 1 in a row, no limit\n", self.review("status"))
 
     def test_plugin_loaded_long_after_a_taken_marker_does_not_go(self):
         self.start_auto_review()
@@ -250,7 +258,7 @@ class HandoffTest(RepositoryTestCase):
 
         with mock.patch.object(handoff, "lock_state", lock_after_other_take):
             self.assertEqual(decide_handoff(path, "reload", False), "go")
-        self.assertIn("automatic sessions: on, 1 of 20 in a row\n", self.review("status"))
+        self.assertIn("automatic sessions: on, 1 in a row, no limit\n", self.review("status"))
 
     def test_plugin_reload_after_a_later_turn_does_not_go_for_a_used_marker(self):
         self.start_auto_review()

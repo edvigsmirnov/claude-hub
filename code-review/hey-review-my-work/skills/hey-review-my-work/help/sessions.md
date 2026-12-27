@@ -17,7 +17,8 @@ hey-review-my-work sessions: long reviews and parallel sessions.
   Without the plugin: /clear, then /hey-review-my-work continue.
 - auto on: each next session starts by itself. It stops when you are
   needed (a question, a warning, a manual check), after a session
-  that saved nothing new, and after 20 sessions in a row.
+  that saved nothing new, and at the limit of sessions in a row, if
+  you set one when Claude asks (`auto on 5` sets it to 5).
 - auto off: the default; you start each next session yourself.
 - plan panel: the parts done, in work and ahead, and how many fixes are
   ready, beside the chat. Opens by itself from two sessions on; under

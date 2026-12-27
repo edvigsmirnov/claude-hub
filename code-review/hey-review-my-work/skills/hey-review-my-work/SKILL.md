@@ -45,6 +45,11 @@ the project docs of triage step 4. Never repeat triage.
 - Follow the repository's limits on parallel runs (browsers, GPU, builds), in the baseline and in fix mode alike;
   never run proofs beside checks that share such a resource. A check that starts several workers of its own counts
   as that many runs against the limit. A failure seen under load is rerun alone before it counts.
+- When the session context holds a note that memory limits are on (the hub item `memory-guard` adds it), start builds,
+  tests, linters, scans and proofs that need much memory through `heavy` as the note says. Start `mutate` itself
+  through it, `heavy <GB> python3 <review.py> mutate <spec>`, and leave it out of the commands in the spec: `mutate`
+  reads every exit code but 0 as a caught mutation, also the 75 of `heavy` for "no room". Exit code 75 is no result
+  of a check: record nothing and run it again later. Without the note, start the commands as they are.
 - Never touch the user's files before fix mode, except an in-repository probe test that must sit there to compile:
   create it, run it, delete it, and confirm `git status --short` is as before. Set `PYTHONDONTWRITEBYTECODE=1` and
   remove untracked build output that proofs create.
@@ -74,7 +79,10 @@ active `<time>`, or Start a new review. Recommend taking over only when that ses
 minutes ago, and say in the option that two sessions working on one review overwrite each other's steps, so take
 over only from a session that no longer works on it. The word `take` and the Take over option run `take`; post its
 `took:` line, then go on as `continue`. The words `auto on` and
-`auto off` run `auto on` or `auto off` on the open review and post its output line: automatic sessions start each
+`auto off` run `auto on` or `auto off` on the open review and post its output line; before `auto on`, unless the user
+gave a number or said that there is none, ask one question: No limit (recommended; it stops anyway without progress, on
+an error and when the user is needed), or At most a number of sessions in a row, which the user types (`auto on --max
+<n>`; it caps the tokens an unattended review can use): automatic sessions start each
 next session at a session boundary (§ 3 step 5) without the user typing a command.
 
 The word `finish` and the Finish option run `finish`: it moves the open review to `_done/` without its worktrees,
@@ -224,13 +232,14 @@ overview question and run `finish`.
      published later.").
    - **Sessions**, when the review has more than one group or session, since a session ends when its context
      fills, whatever the plan says: "The review needs <k> sessions. Start each next one by itself?" I start each
-     one (type /hey-review-my-work-fresh-session), or Automatically (each session saves, the plugin clears the
-     context and the next one continues; it stops when you are needed, after a session without progress and after 20
-     in a row).
+     one (type /hey-review-my-work-fresh-session); Automatically, no limit (each session saves, the plugin clears the
+     context and the next one continues; it stops when you are needed and after a session without progress); or
+     Automatically, with a limit (it also stops after the number of sessions in a row that the user types).
    - **Earlier review**, when `init` printed an `earlier review:` line: "An earlier review left <k> findings open.
      Recheck them?" Recheck (they are proved again against the current code), or Start fresh (the earlier review is
      not read).
-9. The answers are the approval. When Sessions is answered Automatically, run `auto on`. Record the answered triage
+9. The answers are the approval. When Sessions is answered Automatically, run `auto on`, with
+   `--max <n>` for a limit. Record the answered triage
    at once at the top level of `<work>/review.json`, so a new session finds it in `status`: `"task"`,
    `"taskSource"`, `"profile"` when the code lens has files (`flows/code.md` § Profile), `"fields"` when the work
    lens has files (empty when none), `"overview": true` when the overview runs, and

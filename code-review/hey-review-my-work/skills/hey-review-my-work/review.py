@@ -33,9 +33,10 @@ Commands (run inside the reviewed repository or folder):
                      (the step the session works on, for a group what it does there, and for fixes the finding whose
                       fix it works on; mark STEP clears it)
   progress           (for the plugin: the steps of this session's review and their states as JSON; writes nothing)
-  auto [on [--max N] | off]   (automatic sessions for this review; off by default, at most N in a row, 20)
+  auto [on [--max N] | off]   (automatic sessions for this review; off by default; at most N in a row,
+                      without --max no limit)
   handoff            (inside a Claude Code session: the plugin clears the context and continues the review when the
-                      turn ends; refused while auto is off, after the report, after N in a row, or when nothing new was
+                      turn ends; refused while auto is off, after the report, after --max N in a row, or when nothing new was
                       saved since the last automatic session: a step, fix, finding, judged file or test check)
   handoff take --session ID --reason REASON [--empty-answer]  (for the plugin: prints none, go, held or dropped)
   hook stop          (Stop hook: records running background work in the session's handoff marker)
@@ -92,7 +93,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from review_tool.checks import run_artifact, run_check, run_tree_key  # noqa: E402
 from review_tool.criteria import run_criteria  # noqa: E402
 from review_tool.errors import ReviewError  # noqa: E402
-from review_tool.handoff import AUTO_SESSIONS_MAX, run_auto, run_handoff, run_hook  # noqa: E402
+from review_tool.handoff import run_auto, run_handoff, run_hook  # noqa: E402
 from review_tool.lifecycle import run_estimate, run_finish, run_init, run_list  # noqa: E402
 from review_tool.listings.comments import run_comments  # noqa: E402
 from review_tool.listings.copies import run_copies  # noqa: E402
@@ -179,7 +180,7 @@ def build_parser():
 
     auto = commands.add_parser("auto", help="show or switch automatic sessions for this review")
     auto.add_argument("action", nargs="?", choices=["on", "off", "show"], default="show")
-    auto.add_argument("--max", type=int, default=AUTO_SESSIONS_MAX, help="on: automatic sessions in a row")
+    auto.add_argument("--max", type=int, help="on: automatic sessions in a row; no limit without it")
     auto.set_defaults(handler=run_auto, changes_state=True)
 
     handoff = commands.add_parser("handoff", help="let the plugin start the next session when this turn ends")

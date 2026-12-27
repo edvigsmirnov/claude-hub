@@ -5,7 +5,10 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
+FIRST_PAUSE_SECONDS = 0.001
+MAX_PAUSE_SECONDS = 0.05
 PR_SET_PDEATHSIG = 1
 LIBC = ctypes.CDLL(None) if sys.platform.startswith("linux") else None
 REVIEW_PID = os.getpid()
@@ -64,7 +67,8 @@ def start_child(command, stop=subprocess.Popen.kill, **options):
     """Yields a started subprocess.Popen of command; options go to Popen.
 
     On leaving the block, by an exception or a stop signal included, a child still running is stopped with
-    stop(process), then its pipes are closed and it is waited for.
+    stop(process), then its pipes are closed and it is waited for. A stop signal that arrives meanwhile takes effect
+    after that, so it cannot leave the child running.
     """
     process = None
     try:
@@ -73,12 +77,31 @@ def start_child(command, stop=subprocess.Popen.kill, **options):
         yield process
     finally:
         if process is not None:
-            if process.poll() is None:
-                stop(process)
-            for stream in (process.stdin, process.stdout, process.stderr):
-                if stream:
-                    stream.close()
-            process.wait()
+            with held_stop():
+                if process.poll() is None:
+                    stop(process)
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    if stream:
+                        stream.close()
+                process.wait()
+
+
+def wait_for_exit(process, timeout_seconds):
+    """Returns the exit code of a started child, or None when it still runs after the timeout.
+
+    Popen.wait with a timeout takes a lock that a stop signal can leave taken, and every later wait then hangs. Here a
+    stop signal takes effect only between two looks at the child.
+    """
+    deadline = time.monotonic() + timeout_seconds
+    pause_seconds = FIRST_PAUSE_SECONDS
+    while True:
+        with held_stop():
+            exit_code = process.poll()
+        left_seconds = deadline - time.monotonic()
+        if exit_code is not None or left_seconds <= 0:
+            return exit_code
+        time.sleep(min(pause_seconds, left_seconds))
+        pause_seconds = min(2 * pause_seconds, MAX_PAUSE_SECONDS)
 
 
 def run_child(command, input_bytes=None, **options):

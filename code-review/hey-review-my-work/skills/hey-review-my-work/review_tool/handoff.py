@@ -14,12 +14,12 @@ from review_tool.work_folder import (
     find_work, get_cache_folder, load_review, load_state, lock_state, read_auto, save_state, write_json_file,
 )
 
-AUTO_SESSIONS_MAX = 20
-
 
 def format_auto(auto):
     if not auto.get("on"):
         return "automatic sessions: off"
+    if auto["max"] is None:
+        return f"automatic sessions: on, {auto['sessions']} in a row, no limit"
     return f"automatic sessions: on, {auto['sessions']} of {auto['max']} in a row"
 
 
@@ -27,7 +27,7 @@ def run_auto(arguments):
     work = find_work(arguments)
     state = load_state(work)
     if arguments.action == "on":
-        if arguments.max < 1:
+        if arguments.max is not None and arguments.max < 1:
             raise ReviewError(f"--max must be at least 1, not {arguments.max}")
         state["auto"] = {"on": True, "max": arguments.max, "sessions": 0,
                          "saved_at_handoff": count_saved_work(work, state)}
@@ -76,7 +76,7 @@ def get_handoff_refusal(work, state):
     if all(count <= saved_before.get(kind, 0) for kind, count in count_saved_work(work, state).items()):
         return ("no step, fix, finding, judged file or test check saved since the last automatic session started; "
                 "auto mode stops without progress")
-    if auto["sessions"] >= auto["max"]:
+    if auto["max"] is not None and auto["sessions"] >= auto["max"]:
         return f"{auto['max']} automatic sessions in a row; run auto on to go on"
     return None
 

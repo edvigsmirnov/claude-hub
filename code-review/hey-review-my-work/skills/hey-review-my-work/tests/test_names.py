@@ -152,7 +152,8 @@ class NameListingTest(RepositoryTestCase):
         try:
             status = dict(line.split(":\t", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines()
                           if ":\t" in line)
-        except FileNotFoundError:
+        # The second error comes from a process that ends between the opening and the reading of the file.
+        except (FileNotFoundError, ProcessLookupError):
             return True
         kill_bit = 1 << (signal.SIGKILL - 1)
         pending = int(status["SigPnd"], 16) | int(status["ShdPnd"], 16)
