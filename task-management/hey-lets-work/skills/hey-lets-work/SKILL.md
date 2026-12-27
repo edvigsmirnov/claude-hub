@@ -95,7 +95,7 @@ Every phase in `PLAN.md` names its kind. Read `actions/plan.md` before a phase o
 
 `--failed <regex>` marks failure lines, and `--now <regex>` alone shows the current item. A loop that only waits for another run starts without it, since it is no progress of its own.
 
-**Memory limits:** when the session context holds a note that memory limits are on (the hub item `memory-guard` adds it), start checks, builds and other heavy commands through `heavy` as the note says. In a long run `heavy` comes after the dashes, so the wait for memory shows as part of the run: `progress.py run "<title>" [options] -- heavy --wait 1800 <GB> <command>`. Exit code 75 means that the check did not run: record no result, go on with work that does not need it, and run it before the step closes. Without the note, start the commands as they are.
+**Shared memory:** when the session context holds the note that several sessions share the memory of the computer (the hub item `memory-guard` adds it), look at `heavy --list` before checks, builds and other heavy commands and decide as the note says. In a long run a limit comes after the dashes: `progress.py run "<title>" [options] -- heavy <GB> <command>`. A command that `heavy` ended over its limit (exit code 137) gave no result: record nothing and run it with fewer workers or a higher limit. Without the note, start the commands as they are.
 
 **Cause over symptom:** a second fix for the same symptom in the same area stops the work. The next step becomes a research step on that area's design, compared with established practice, ending in a rework plan. One rework research per area and phase: a fault still open after it and two tweak rounds goes to the user with its evidence (shots, numbers), not into another research step.
 

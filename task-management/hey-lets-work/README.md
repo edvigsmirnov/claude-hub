@@ -106,5 +106,5 @@ at `CONTEXT_GUARD_FIRST_WARNING` tokens (default `350000`); the skill does not m
 the guard no session stops for its context, so automatic sessions never start and Claude Code compacts the
 conversation when it is full.
 
-When `toolset-improvement/memory-guard` is installed and turned on, Claude starts the checks and builds of a step
-through its `heavy` command, so they wait until enough memory is free.
+When `toolset-improvement/memory-guard` is installed, Claude looks at the free memory before the checks and builds of a
+step, and runs them with fewer workers or a memory limit when it is short.
