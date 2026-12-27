@@ -84,7 +84,9 @@ row when the plan says `Sessions: auto, max <n>`; Claude asks whether to set suc
 session's background runs to end before it clears. Handoff markers live in `~/.cache/hey-lets-work/handoff/`.
 
 A review inside a task that finds problems stops and asks which ones to fix, also in automatic sessions. With `Review
-fixes: auto` in the plan header (or the start question's answer), it applies the fixes and goes on.
+fixes: auto` in the plan header (or the start question's answer), it applies the fixes and goes on. Either way, the
+applied fixes get one review of their own, all together, in a fresh session, before the commit and the end of the
+phase; you start that session with `/hey-lets-work-fresh-session`, or it starts by itself with `Sessions: auto`.
 
 ## Install notes
 

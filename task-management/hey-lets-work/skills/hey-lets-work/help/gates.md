@@ -9,10 +9,10 @@ hey-lets-work gates: review gates, follows: and research:, phase records.
 
 ## Review gates
 - A build phase has one review of its changes, by /hey-review-my-work,
-  for code and other work alike. The plan names it, in the closing step
-  or as a step of its own, so the plan panel shows it.
-- Steps added after the review get one of their own.
+  in the plan's closing step or as a step of its own.
+- Steps added after the review get their own.
 - Fixes wait for your answer unless the plan says `Review fixes: auto`.
+- Applied fixes get one review together, in a fresh session.
 - The review phase covers only what changed since the gates, plus where
   phases meet. `review: none (reason)` in Approach turns gates off.
 
