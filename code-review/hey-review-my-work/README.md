@@ -142,8 +142,8 @@ plugin; installing `context-efficiency/context-guard` adds its note as a second 
 Install `writing/writing-standard` too, so the review can check texts against its rules, as [What it does](#what-it-does)
 describes.
 
-When `toolset-improvement/memory-guard` is installed and turned on, the review starts builds, tests and other heavy
-checks through its `heavy` command, so they wait until enough memory is free.
+When `toolset-improvement/memory-guard` is installed, the review looks at the free memory before builds, tests and other
+heavy checks, and runs them with fewer workers or a memory limit when it is short.
 
 `/hey-review-my-work-fresh-session` and the plan panel are parts of a mod and need a Claude Code version with mods; without them, or
 when managed settings block skills-directory plugins, use `/clear` and `/hey-review-my-work continue`.

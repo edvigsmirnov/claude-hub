@@ -45,11 +45,12 @@ the project docs of triage step 4. Never repeat triage.
 - Follow the repository's limits on parallel runs (browsers, GPU, builds), in the baseline and in fix mode alike;
   never run proofs beside checks that share such a resource. A check that starts several workers of its own counts
   as that many runs against the limit. A failure seen under load is rerun alone before it counts.
-- When the session context holds a note that memory limits are on (the hub item `memory-guard` adds it), start builds,
-  tests, linters, scans and proofs that need much memory through `heavy` as the note says. Start `mutate` itself
-  through it, `heavy <GB> python3 <review.py> mutate <spec>`, and leave it out of the commands in the spec: `mutate`
-  reads every exit code but 0 as a caught mutation, also the 75 of `heavy` for "no room". Exit code 75 is no result
-  of a check: record nothing and run it again later. Without the note, start the commands as they are.
+- When the session context holds the note that several sessions share the memory of the computer (the hub item
+  `memory-guard` adds it), look at `heavy --list` before builds, tests, linters, scans and proofs that need much memory
+  and decide as the note says. For a limit on `mutate`, start it as `heavy <GB> python3 <review.py> mutate <spec>` and
+  leave `heavy` out of the commands in the spec: `mutate` reads every exit code but 0 as a caught mutation, also the
+  137 of a command that `heavy` ended over its limit. That code is no result of a check: record nothing and run it
+  again with fewer workers or a higher limit. Without the note, start the commands as they are.
 - Never touch the user's files before fix mode, except an in-repository probe test that must sit there to compile:
   create it, run it, delete it, and confirm `git status --short` is as before. Set `PYTHONDONTWRITEBYTECODE=1` and
   remove untracked build output that proofs create.
