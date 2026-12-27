@@ -16,6 +16,7 @@ hook EVENT                 session-start, prompt or stop: plugin hooks
 split MAP [--write]        move line ranges into notes files
 minutes                    Claude working time since the last LOG.md line
 growth                     first estimate, minutes logged, phase count
+step close N.M WHAT RESULT tick step N.M and write its LOG.md line
 handoff                    next session by itself; counted in sessions.json
 ```
 All but hook take --dir PATH (start folder) and --task TASK. Beside it,
@@ -25,5 +26,4 @@ All but hook take --dir PATH (start folder) and --task TASK. Beside it,
 MAP is a JSON list of [first line, last line, target], 1-based and
 inclusive; target is NOTES.md, notes/[id].md or drop, and the list
 covers every source line once. --source FILE splits another file than
-NOTES.md. Without --write it prints the plan; with it, it keeps the
-original in scratch/ and checks that no line is lost.
+NOTES.md. Only --write writes; it keeps the original in scratch/.

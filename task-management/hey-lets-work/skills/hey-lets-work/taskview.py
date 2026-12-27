@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Print the parts of a task folder that a step needs.
 
-Commands: resume, section, status, state, progress, list, switch, split, minutes, growth, check, phase, gate, handoff, hook.
+Commands: resume, section, status, state, progress, list, switch, split, minutes, growth, check, phase, step, gate, handoff,
+hook.
 Tasks live in the main worktree's .claude/tasks, which every worktree of the repository shares. The task folder is
 the first that exists of: the --task slug, the slug this Claude Code process was pinned to by `switch` or `resume`,
 the folder named after the branch, then the slug named in .claude/tasks/ACTIVE.
@@ -23,13 +24,18 @@ from pathlib import Path
 from typing import NamedTuple
 
 TASKS = Path(".claude") / "tasks"
+PROJECT_RULES = Path(".claude") / "workflow.md"
 ACTIONS = Path(__file__).resolve().parent / "actions"
 HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 PHASE = re.compile(r"^(\d[0-9A-Za-z]*)\.\s+\[(.)\]")
+# Also ids with a letter or a third level, such as "4.2b" and "4.2b.1", which plans may hold against the numbering rule.
+STEP_ID_FORM = r"\d[0-9A-Za-z]*(?:\.[0-9A-Za-z]+)+"
 STEP = re.compile(
-    r"^\s*-\s+(?:\[(?P<before>.)\]\s+)?(?P<id>\d[0-9A-Za-z]*(?:\.[0-9A-Za-z]+)+)(?:\s+\[(?P<after>.)\])?(?:\s|$)"
+    rf"^\s*-\s+(?:\[(?P<before>.)\]\s+)?(?P<id>{STEP_ID_FORM})(?:\s+\[(?P<after>.)\])?(?:\s|$)"
 )
+# A step id in running text; the id in a path such as "notes/4.2.md" names a file, not the step.
+STEP_MENTION = re.compile(rf"(?<![\w./]){STEP_ID_FORM}")
 STEP_KIND = r"(?:research|design|build|review)"
 # A tag before a step's name: "[build]", "(done ...)", "research: 14, 15 —", "build (depth: code) —", "review:".
 STEP_TAG = re.compile(rf"^(?:\[[^\]]*\]|\([^)]*\)|(?:research|follows):[^—]*—|{STEP_KIND}(?:\s*\([^)]*\))?\s+—|{STEP_KIND}:)\s*")
@@ -60,6 +66,8 @@ UPDATED = re.compile(r"^Updated:\s*(\d{4}-\d{2}-\d{2})")
 FIRST_ESTIMATE = re.compile(r"^First estimate:\s*(.*\S)")
 # The time field of a LOG.md line: "date | phase.step | <minutes> min | ...".
 LOG_MINUTES = re.compile(r"^[^|]*\|[^|]*\|\s*(\d+) min\s*\|")
+LOG_ENTRY_ID = re.compile(r"^[^|]*\|([^|]*)\|")
+LOG_ENTRY_LIMIT = 160
 STATE_LINE = re.compile(r"^State:\s*([a-z-]+)")
 SPLIT_TARGET = re.compile(r"^(NOTES\.md|notes/[^/]+\.md|drop)$")
 PLAN_SECTIONS_SHOWN = ("Verify", "Decide by", "Decisions")
@@ -93,7 +101,6 @@ PICK_TASKS = 4
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash", "Agent", "Task")
 DESKTOP_ENTRYPOINT = "claude-desktop"
 SESSIONS_LINE = re.compile(r"^Sessions:\s*(auto|manual)\b(?:.*\bmax\s+(\d+))?")
-AUTO_SESSIONS_MAX = 20
 REVIEW_FIXES_LINE = re.compile(r"^Review fixes:\s*(ask|auto)\b")
 REVIEW_FIXES_RULES = {
     "ask": "review fixes: ask (apply none before the user names the findings to fix)",
@@ -756,6 +763,15 @@ def describe_git(directory):
     return f"Git: {branch or 'detached'} @ {sha}, {count} changed files"
 
 
+def describe_project_rules(directory):
+    """Return the line that names the repository's workflow.md, or says that it has none, so nobody looks for it."""
+    for root in (find_root(directory), find_store_root(directory)):
+        path = root / PROJECT_RULES
+        if path.is_file():
+            return f"Project rules: read {path} first"
+    return f"Project rules: none (no {PROJECT_RULES.as_posix()})"
+
+
 def list_phase_notes(folder, phase_id):
     notes = folder / "notes"
     if not notes.is_dir():
@@ -780,6 +796,7 @@ def build_resume(folder, holders, directory, with_status, session_name_line=None
     out = [f"Task: {folder}", *(describe_holder(pin) for pin in holders), describe_git(directory)]
     if session_name_line:
         out.append(session_name_line)
+    out.append(describe_project_rules(directory))
     if with_status:
         out += ["", "# STATUS.md", *read_lines(folder / "STATUS.md")[:STATUS_LINES]]
 
@@ -834,6 +851,7 @@ def build_resume(folder, holders, directory, with_status, session_name_line=None
         out += find_build_problems(phases)
         out += find_unplanned_reviews(folder, phases)
         out += find_gate_problems(folder, phases)
+        out += find_unticked_steps(folder, phases)
         if current is not None:
             out += describe_due_gate(folder, find_root(directory).resolve(), phase_id, phases[current][2])
 
@@ -1006,7 +1024,8 @@ def build_state(folder, directory, transcript=None):
     phases = read_phases(folder)
     return [f"state: {read_task_state(folder)}", f"stale: {'yes' if stale else 'no'}",
             *find_size_problems(phases), *find_build_problems(phases),
-            *find_unplanned_reviews(folder, phases), *find_gate_problems(folder, phases)]
+            *find_unplanned_reviews(folder, phases), *find_gate_problems(folder, phases),
+            *find_unticked_steps(folder, phases)]
 
 
 def read_exact_lines(path):
@@ -1307,12 +1326,19 @@ def read_log_time(folder):
     return datetime.datetime.fromtimestamp(log_path.stat().st_mtime, datetime.timezone.utc)
 
 
-def build_minutes(transcript, since):
+def describe_minutes(transcript, since):
+    """Return Claude's working time since then as LOG.md holds it: "6 min", or "? min" without a transcript."""
     if transcript is None or not transcript.is_file():
-        return ["? min (no transcript found for this session)"]
+        return "? min"
     lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
-    minutes = count_minutes(list_work_spans(lines), since)
-    return [f"{minutes} min (Claude working time since {since:%Y-%m-%d %H:%M} UTC)"]
+    return f"{count_minutes(list_work_spans(lines), since)} min"
+
+
+def build_minutes(transcript, since):
+    minutes = describe_minutes(transcript, since)
+    if minutes == "? min":
+        return [f"{minutes} (no transcript found for this session)"]
+    return [f"{minutes} (Claude working time since {since:%Y-%m-%d %H:%M} UTC)"]
 
 
 def build_growth(folder):
@@ -1580,6 +1606,94 @@ def record_phase(folder, root, phase_id, event, at=None, step_count=None):
     return [f"recorded phase {phase_id} close: {entry['steps']} steps, {counted}, {where}"]
 
 
+def tick_step(plan_lines, step_id):
+    """Return the lines of PLAN.md with the open step ticked; exit when the plan has no such open step."""
+    _, sections = split_plan(plan_lines)
+    start, end = sections.get("Phases", (0, 0))
+    marks = {}
+    for index in range(start, end):
+        match = STEP.match(plan_lines[index])
+        place = match and next((name for name in ("before", "after") if match.group(name)), None)
+        if not place:
+            continue
+        marks[match.group("id")] = match.group(place)
+        if match.group("id") == step_id and not is_closed(match.group(place).lower()):
+            line = plan_lines[index]
+            ticked = f"{line[:match.start(place)]}x{line[match.end(place):]}"
+            return [*plan_lines[:index], ticked, *plan_lines[index + 1:]]
+    if step_id in marks:
+        sys.exit(f"Step {step_id} is already closed in PLAN.md; nothing was changed")
+    open_ids = [each_id for each_id, mark in marks.items() if not is_closed(mark.lower())]
+    sys.exit(f"No step {step_id} in PLAN.md; open steps: {', '.join(open_ids) or 'none'}")
+
+
+def close_step(folder, step_id, what, result, commit, transcript):
+    """Tick the step in PLAN.md and append its line to LOG.md; exits before changing either when one is refused."""
+    plan_path, log_path = folder / "PLAN.md", folder / "LOG.md"
+    if not plan_path.is_file():
+        sys.exit(f"No such file: {plan_path}")
+    ticked = tick_step(read_exact_lines(plan_path), step_id)
+    minutes = describe_minutes(transcript, read_log_time(folder))
+    today = get_utc_now().astimezone().date()
+    entry = " | ".join(" ".join(field.split()) for field in (str(today), step_id, minutes, what, result, commit))
+    if len(entry) > LOG_ENTRY_LIMIT:
+        sys.exit(f"The LOG.md line has {len(entry)} characters, {len(entry) - LOG_ENTRY_LIMIT} over the limit;"
+                 " shorten what was done or the result; nothing was changed")
+    earlier = log_path.read_text(encoding="utf-8") if log_path.is_file() else ""
+    line_end = "\n" if earlier and not earlier.endswith("\n") else ""
+    # The log comes first: a step that is ticked without its line could not be closed again.
+    with log_path.open("a", encoding="utf-8") as log:
+        log.write(f"{line_end}{entry}\n")
+    plan_path.write_text("\n".join(ticked) + "\n", encoding="utf-8")
+    out = [f"closed step {step_id}, logged: {entry}"]
+    phases = read_phases(folder)
+    current = find_current_phase(phases)
+    return out if current is None else [*out, describe_position(phases, current)]
+
+
+def find_logged_steps(entries):
+    """Return the set of step ids that these LOG.md lines name in their second field."""
+    ids = [LOG_ENTRY_ID.match(entry) for entry in entries]
+    return {step_id for match in ids if match for step_id in STEP_MENTION.findall(match.group(1))}
+
+
+def find_next_steps(status_path):
+    """Return the set of step ids that the `Next step` section of STATUS.md names."""
+    lines = read_lines(status_path)
+    _, sections = split_plan(lines)
+    start, end = sections.get("Next step", (0, 0))
+    return set(STEP_MENTION.findall("\n".join(lines[start:end])))
+
+
+def find_unticked_steps(folder, phases):
+    """Return a warning naming the open steps that LOG.md shows as done.
+
+    A line alone does not mean done, since planning a step and a save in the middle of it write one too. The step counts
+    as done when a later step is ticked or logged, or when the save after its line left no step half done, but never
+    while that save names it as a next step.
+    """
+    entries = read_log_entries(folder)
+    logged = find_logged_steps(entries)
+    if not logged:
+        return []
+    saved_as_done, next_steps = set(), set()
+    status_path = folder / "STATUS.md"
+    if status_path.is_file() and status_path.stat().st_mtime >= (folder / "LOG.md").stat().st_mtime:
+        next_steps = find_next_steps(status_path)
+        if read_saved_state(status_path) == "halted":
+            saved_as_done = find_logged_steps(entries[-1:])
+    steps = [step for _, _, body in phases for step in parse_steps(body)]
+    unticked = [
+        step_id for index, (step_id, mark) in enumerate(steps)
+        if not is_closed(mark) and step_id in logged and step_id not in next_steps
+        and (step_id in saved_as_done
+             or any(later_mark == "x" or later_id in logged for later_id, later_mark in steps[index + 1:]))
+    ]
+    if not unticked:
+        return []
+    return [f"! Steps: done in LOG.md but open in PLAN.md: {', '.join(unticked)}; tick each one whose check passed."]
+
+
 def describe_phase_start(folder, phase_id, body):
     """Return the `Phase start:` line, or a warning for a phase without steps or a build phase without a start record."""
     if not parse_steps(body):
@@ -1716,14 +1830,14 @@ def record_gate(folder, root, phase_id, verdict, scope):
 
 def read_automatic_sessions_max(folder):
     """Return how many automatic sessions may follow each other when the PLAN.md header says `Sessions: auto`
-    (`max <n>` on the line sets it), or None when sessions start only by hand."""
+    (`max <n>` on the line sets it, without it math.inf), or None when sessions start only by hand."""
     header, _ = split_plan(read_lines(folder / "PLAN.md"))
     for line in header:
         match = SESSIONS_LINE.match(line)
         if match:
             if match.group(1) != "auto":
                 return None
-            return int(match.group(2)) if match.group(2) else AUTO_SESSIONS_MAX
+            return int(match.group(2)) if match.group(2) else math.inf
     return None
 
 
@@ -2148,6 +2262,13 @@ def main(argv=None):
     phase_close.add_argument("--steps", type=int, help="final step count, when the steps already left PLAN.md")
     phase_start.set_defaults(steps=None)
     phase_close.set_defaults(at=None)
+    step = commands.add_parser("step", help="close a step: tick it in PLAN.md and write its LOG.md line")
+    step_commands = step.add_subparsers(dest="step_command", required=True)
+    step_close = step_commands.add_parser("close", parents=[common], help="tick the step and log it")
+    step_close.add_argument("step", help="step id from PLAN.md, e.g. 4.2")
+    step_close.add_argument("what", help="what was done, a few words")
+    step_close.add_argument("result", help="the result of its check, e.g. '41 tests pass'")
+    step_close.add_argument("--commit", default="uncommitted", help="short sha of the step's commit; default: %(default)s")
     gate = commands.add_parser("gate", parents=[common], help="say whether a review gate is due, or record one")
     gate.add_argument("action", nargs="?", choices=("show", "record"), default="show")
     gate.add_argument("verdict", nargs="?", help="record: the review's result, e.g. '3 findings fixed'")
@@ -2216,6 +2337,10 @@ def main(argv=None):
         folder = resolve_or_exit(directory, args.task).folder
         root = find_root(directory).resolve()
         out = record_phase(folder, root, args.phase, args.phase_command, args.at, args.steps)
+    elif args.command == "step":
+        folder = resolve_or_exit(directory, args.task).folder
+        transcript = find_transcript(os.environ.get("CLAUDE_CODE_SESSION_ID"), get_claude_dir())
+        out = close_step(folder, args.step, args.what, args.result, args.commit, transcript)
     elif args.command == "gate":
         folder = resolve_or_exit(directory, args.task).folder
         root = find_root(directory).resolve()
@@ -2224,6 +2349,7 @@ def main(argv=None):
             if out[0].startswith("gate: due"):
                 out.append(f"read {ACTIONS / RULE_FILES['review']} before the review")
                 out.append(REVIEW_FIXES_RULES[read_review_fixes(folder)])
+            out += find_unticked_steps(folder, read_phases(folder))
         elif not args.verdict or not args.paths:
             parser.error("gate record needs a verdict and at least one scope path")
         else:

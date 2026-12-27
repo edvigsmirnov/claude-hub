@@ -79,9 +79,9 @@ Automatic sessions are off by default. With `Sessions: auto` in the plan header 
 a session that fills its context while the plan's autonomy goes on saves and runs `taskview.py handoff`; when the
 turn ends, the plugin clears the context and runs `/hey-lets-work continue`, in the terminal and in the desktop
 app. It stops and waits for you on a question, warning, plan change or manual check, an approval the plan waits
-for, an interrupted or failed turn, a session that added no `LOG.md` line, and after 20 sessions in a row
-(`Sessions: auto, max <n>`). It waits for the session's background runs to end before it clears. Handoff markers
-live in `~/.cache/hey-lets-work/handoff/`.
+for, an interrupted or failed turn, a session that added no `LOG.md` line, and after `<n>` sessions in a
+row when the plan says `Sessions: auto, max <n>`; Claude asks whether to set such a limit. It waits for the
+session's background runs to end before it clears. Handoff markers live in `~/.cache/hey-lets-work/handoff/`.
 
 A review inside a task that finds problems stops and asks which ones to fix, also in automatic sessions. With `Review
 fixes: auto` in the plan header (or the start question's answer), it applies the fixes and goes on.
@@ -105,3 +105,6 @@ Install `context-efficiency/context-guard` too. A session stops for its context 
 at `CONTEXT_GUARD_FIRST_WARNING` tokens (default `350000`); the skill does not measure the context itself. Without
 the guard no session stops for its context, so automatic sessions never start and Claude Code compacts the
 conversation when it is full.
+
+When `toolset-improvement/memory-guard` is installed and turned on, Claude starts the checks and builds of a step
+through its `heavy` command, so they wait until enough memory is free.

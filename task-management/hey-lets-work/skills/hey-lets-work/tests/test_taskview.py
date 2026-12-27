@@ -3,6 +3,7 @@ import datetime
 import importlib.util
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -196,6 +197,31 @@ class StoreRootTest(WorktreeTest):
         code, out, _ = run_main("resume", "--dir", str(self.linked))
         self.assertEqual(code, 0)
         self.assertIn(f"Task: {self.tasks / 'feature-x'}\nGit: feature/x @ {sha}, 0 changed files\n", out)
+
+    def read_project_rules_line(self):
+        _, out, _ = run_main("resume", "--dir", str(self.linked))
+        return [line for line in out.splitlines() if line.startswith("Project rules:")]
+
+    def test_resume_says_that_the_repository_has_no_project_rules(self):
+        write_task(self.tasks, "feature-x")
+
+        self.assertEqual(self.read_project_rules_line(), ["Project rules: none (no .claude/workflow.md)"])
+
+    def test_resume_names_the_project_rules_of_the_main_checkout(self):
+        write_task(self.tasks, "feature-x")
+        rules = self.main / ".claude" / "workflow.md"
+        rules.write_text("# Rules\n", encoding="utf-8")
+
+        self.assertEqual(self.read_project_rules_line(), [f"Project rules: read {rules} first"])
+
+    def test_resume_prefers_the_project_rules_of_the_linked_checkout(self):
+        write_task(self.tasks, "feature-x")
+        (self.linked / ".claude").mkdir()
+        own_rules = self.linked / ".claude" / "workflow.md"
+        for path in (self.main / ".claude" / "workflow.md", own_rules):
+            path.write_text("# Rules\n", encoding="utf-8")
+
+        self.assertEqual(self.read_project_rules_line(), [f"Project rules: read {own_rules} first"])
 
     def test_check_in_linked_worktree_reads_scope_from_linked_checkout(self):
         write_task(self.tasks, "feature-x")
@@ -987,6 +1013,13 @@ class HandoffTest(TaskFolderTest):
         self.assertEqual(self.handoff()[0], MAX_ONE_REFUSAL)
         self.assertEqual(self.handoff()[0], 0)
 
+    def test_handoff_without_a_limit_goes_on_after_many_sessions_in_a_row(self):
+        self.hand_over()
+        path = self.folder / "sessions.json"
+        path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "sessions": 500}), encoding="utf-8")
+        self.add_log_entry()
+        self.assertEqual(self.handoff()[0], 0)
+
     def test_handoff_after_a_dropped_handoff_starts_a_new_row(self):
         self.set_plan(AUTO_PLAN.replace("Sessions: auto", "Sessions: auto, max 1"))
         self.hand_over()
@@ -1145,7 +1178,7 @@ class HandoffTest(TaskFolderTest):
 class SessionsHeaderTest(TaskFolderTest):
     def test_sessions_header_sets_the_automatic_session_limit(self):
         cases = {
-            "Sessions: auto\n": 20,
+            "Sessions: auto\n": math.inf,
             "Sessions: auto, max 3 in a row\n": 3,
             "Sessions: manual\n": None,
             "": None,
@@ -2685,6 +2718,181 @@ class GateTest(TaskFolderTest):
 
         self.assertEqual(code, 2)
         self.assertIn("gate record needs a verdict and at least one scope path", err)
+
+
+class StepCloseTest(TaskFolderTest):
+    """Phase 3 of the sample plan is open, with step 3.1 ticked and step 3.2 open."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = write_task(self.tasks, "sample")
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        self.plan_path = self.folder / "PLAN.md"
+        self.log_path = self.folder / "LOG.md"
+        self.today = CHECK_TIME.astimezone().date()
+
+    def close_step(self, *args):
+        with unittest.mock.patch.object(taskview, "get_utc_now", return_value=CHECK_TIME):
+            return run_main("step", "close", *args, "--dir", str(self.root))
+
+    def read_last_entry(self):
+        return self.log_path.read_text(encoding="utf-8").splitlines()[-1]
+
+    def test_ticks_the_step_and_logs_it(self):
+        log = self.log_path.read_text(encoding="utf-8")
+
+        code, out, _ = self.close_step("3.2", "open step built", "4 tests pass", "--commit", "abc1234")
+
+        entry = f"{self.today} | 3.2 | ? min | open step built | 4 tests pass | abc1234"
+        self.assertEqual((code, out.splitlines()[0]), (0, f"closed step 3.2, logged: {entry}"))
+        self.assertEqual(self.plan_path.read_text(encoding="utf-8"), PLAN.replace("- [ ] 3.2", "- [x] 3.2"))
+        self.assertEqual(self.log_path.read_text(encoding="utf-8"), f"{log}{entry}\n")
+
+    def test_ticks_a_mark_that_stands_after_the_id_and_names_the_next_step(self):
+        plan = PLAN.replace("- 3.1 [x] done step", "- 3.1 [ ] first step")
+        self.plan_path.write_text(plan, encoding="utf-8")
+
+        _, out, _ = self.close_step("3.1", "first step built", "pass")
+
+        self.assertEqual(self.plan_path.read_text(encoding="utf-8"), plan.replace("- 3.1 [ ]", "- 3.1 [x]"))
+        self.assertIn("next step 3.2, open step (2 of 2)", out)
+
+    def test_logs_the_working_time_of_the_session(self):
+        transcript = self.root / "claude" / "projects" / "-repository" / "session-1.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text("\n".join(json.dumps(record) for record in TWO_TURNS) + "\n", encoding="utf-8")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.root / "claude")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "session-1"
+        os.utime(self.log_path, (0, 0))
+
+        self.close_step("3.2", "built", "pass")
+
+        self.assertEqual(self.read_last_entry(), f"{self.today} | 3.2 | 6 min | built | pass | uncommitted")
+
+    def test_writes_a_line_break_in_a_field_as_a_space(self):
+        self.close_step("3.2", "built\nin two parts", "pass")
+
+        self.assertEqual(self.read_last_entry(),
+                         f"{self.today} | 3.2 | ? min | built in two parts | pass | uncommitted")
+
+    def test_starts_a_missing_log(self):
+        self.log_path.unlink()
+
+        self.close_step("3.2", "built", "pass")
+
+        self.assertEqual(self.log_path.read_text(encoding="utf-8"),
+                         f"{self.today} | 3.2 | ? min | built | pass | uncommitted\n")
+
+    def test_starts_a_new_line_after_a_log_without_a_last_line_end(self):
+        self.log_path.write_text("# Log\nearlier line", encoding="utf-8")
+
+        self.close_step("3.2", "built", "pass")
+
+        self.assertEqual(self.log_path.read_text(encoding="utf-8").splitlines(),
+                         ["# Log", "earlier line", f"{self.today} | 3.2 | ? min | built | pass | uncommitted"])
+
+    def test_leaves_the_step_open_when_the_log_cannot_be_written(self):
+        self.log_path.unlink()
+        self.log_path.mkdir()
+
+        with self.assertRaises(OSError):
+            self.close_step("3.2", "built", "pass")
+
+        self.assertEqual(self.plan_path.read_text(encoding="utf-8"), PLAN)
+
+    def test_refuses_and_changes_nothing(self):
+        plan = PLAN.replace("3.1 [x]", "3.1 [-]")
+        self.plan_path.write_text(plan, encoding="utf-8")
+        log = self.log_path.read_text(encoding="utf-8")
+        size_without_what = len(f"{self.today} | 3.2 | ? min |  | pass | uncommitted")
+        cases = [
+            ("closed step", "1.1", "built", "Step 1.1 is already closed in PLAN.md; nothing was changed"),
+            ("dropped step", "3.1", "built", "Step 3.1 is already closed in PLAN.md; nothing was changed"),
+            ("unknown step", "3.9", "built", "No step 3.9 in PLAN.md; open steps: 3.2"),
+            ("line one character too long", "3.2", "x" * (161 - size_without_what),
+             "The LOG.md line has 161 characters, 1 over the limit; shorten what was done or the result; nothing was"
+             " changed"),
+        ]
+        for name, step_id, what, message in cases:
+            with self.subTest(name):
+                code, out, _ = self.close_step(step_id, what, "pass")
+
+                self.assertEqual((code, out), (message, ""))
+                self.assertEqual(self.plan_path.read_text(encoding="utf-8"), plan)
+                self.assertEqual(self.log_path.read_text(encoding="utf-8"), log)
+
+    def test_accepts_a_line_of_exactly_the_limit(self):
+        size_without_what = len(f"{self.today} | 3.2 | ? min |  | pass | uncommitted")
+
+        code, _, _ = self.close_step("3.2", "x" * (160 - size_without_what), "pass")
+
+        self.assertEqual((code, len(self.read_last_entry())), (0, 160))
+
+
+class UntickedStepTest(TaskFolderTest):
+    """Steps 3.1 and 3.2 are open in PLAN.md; the cases differ in what LOG.md and STATUS.md say about them."""
+
+    OPEN_PLAN = PLAN.replace("3.1 [x]", "3.1 [ ]")
+    LOG_TIME = 1_000_000
+
+    def read_warnings(self, command, log_ids, state="mid-step", plan=OPEN_PLAN, status_time=LOG_TIME + 1,
+                      next_step="Commit."):
+        status = f"# Status\n\nState: {state}\n\n## Next step\n\n{next_step}\n\n## Blocked by\n\n- Nothing since 3.1.\n"
+        folder = write_task(self.tasks, "sample", plan=plan, status=status)
+        (self.tasks / "ACTIVE").write_text("sample\n")
+        log_path = folder / "LOG.md"
+        log_path.write_text("".join(f"2026-12-01 | {ids} | 2 min | work | pass | abc1234\n" for ids in log_ids),
+                            encoding="utf-8")
+        os.utime(log_path, (self.LOG_TIME, self.LOG_TIME))
+        os.utime(folder / "STATUS.md", (status_time, status_time))
+        code, out, _ = run_main(command, "--dir", str(self.root))
+        shutil.rmtree(folder)
+        self.assertEqual(code, 0)
+        return [line for line in out.splitlines() if line.startswith("! Steps:")]
+
+    def build_warning(self, step_ids):
+        return [f"! Steps: done in LOG.md but open in PLAN.md: {step_ids}; tick each one whose check passed."]
+
+    def test_every_command_warns_about_a_logged_step_before_a_logged_later_one(self):
+        for command in ("gate", "state", "resume"):
+            with self.subTest(command):
+                self.assertEqual(self.read_warnings(command, ["3.1", "3.2"]), self.build_warning("3.1"))
+
+    def test_warns_about_steps_that_the_plan_or_the_save_shows_as_done(self):
+        cases = [
+            ("a later step is ticked",
+             {"log_ids": ["3.1"], "plan": self.OPEN_PLAN.replace("- [ ] 3.2", "- [x] 3.2")}, "3.1"),
+            ("the save after the line is halted", {"log_ids": ["3.1"], "state": "halted"}, "3.1"),
+            ("one line names two steps", {"log_ids": ["3.1-3.2"], "state": "halted"}, "3.1, 3.2"),
+            ("the next step only reads the notes of the logged one",
+             {"log_ids": ["3.1"], "state": "halted", "next_step": "3.2: read notes/3.1.md § Result."}, "3.1"),
+            ("a save older than the line names the step as the next one",
+             {"log_ids": ["3.1", "3.2"], "next_step": "3.1.", "status_time": self.LOG_TIME - 1}, "3.1"),
+            ("an id has a letter", {"log_ids": ["3.1b"], "state": "halted", "plan": self.OPEN_PLAN.replace("3.1", "3.1b")},
+             "3.1b"),
+        ]
+        for name, inputs, step_ids in cases:
+            with self.subTest(name):
+                self.assertEqual(self.read_warnings("state", **inputs), self.build_warning(step_ids))
+
+    def test_keeps_quiet_when_the_logged_step_is_ticked_or_may_still_be_in_work(self):
+        cases = [
+            ("the step was saved in the middle", {"log_ids": ["3.1"]}),
+            ("the save is older than the line",
+             {"log_ids": ["3.1"], "state": "halted", "status_time": self.LOG_TIME - 1}),
+            ("the save waits for an approval", {"log_ids": ["3.1"], "state": "awaiting-approval"}),
+            ("the line names the phase only", {"log_ids": ["3"], "state": "halted"}),
+            ("the logged step is ticked", {"log_ids": ["3.1"], "state": "halted", "plan": PLAN}),
+            ("the line is about planning the next step",
+             {"log_ids": ["3.1"], "state": "halted", "next_step": "3.1, research: list the topics."}),
+            ("a later step was closed before the next step",
+             {"log_ids": ["3.1", "3.2"], "next_step": "Run the lint, then 3.1: the import."}),
+            ("the lines name steps with a letter after the same number", {"log_ids": ["3.1a", "3.1b", "3.2"], "plan":
+             self.OPEN_PLAN.replace("- 3.1 [ ] done step", "- 3.1 [ ] group\n   - 3.1a [x] one\n   - 3.1b [x] two")}),
+        ]
+        for name, inputs in cases:
+            with self.subTest(name):
+                self.assertEqual(self.read_warnings("state", **inputs), [])
 
 
 if __name__ == "__main__":
