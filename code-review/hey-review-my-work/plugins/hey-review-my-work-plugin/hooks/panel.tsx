@@ -34,6 +34,9 @@ type Step = {
   activity?: string | null
   since?: number
   stepSince?: number
+  fixesReady?: number
+  fixesTotal?: number
+  finding?: { id: string; title: string }
 }
 
 // What `review.py progress` prints; describe_progress in the skill's review_tool/progress.py documents the fields.
@@ -116,6 +119,11 @@ export function registerPanel(on: On) {
               <Text dimColor>{describeStep(step)}</Text>
             </Box>
           </Box>
+          {step.finding !== undefined && (
+            <Text wrap="truncate-end">
+              {step.finding.id} {step.finding.title}
+            </Text>
+          )}
           {step.state === 'now' && step.since !== undefined && (
             <Text>{describeActivity(step, step.since, step.stepSince ?? step.since)}</Text>
           )}
@@ -145,13 +153,16 @@ export function registerPanel(on: On) {
     }
     const { Box, Text } = $.ui.resolve(e)
     const position = step.number === undefined ? getStepName(step) : `part ${step.number} of ${progress.groups}, ${step.name}`
-    const activity = step.activity ? `, ${ACTIVITY_NAMES[step.activity]}` : ''
+    const details = [
+      step.activity ? ACTIVITY_NAMES[step.activity] : '',
+      describeFixCount(step),
+      step.finding === undefined ? '' : `now ${step.finding.id}`,
+    ].filter(detail => detail !== '')
     return (
       <Box flexDirection="column">
         {below}
         <Text wrap="truncate-end">
-          <Text bold>Review</Text>: {position}
-          {activity}
+          <Text bold>Review</Text>: {[position, ...details].join(', ')}
         </Text>
       </Box>
     )
@@ -243,8 +254,9 @@ async function readReviewVersion($: EngineInterface, claudePid: string | undefin
     const pointer = await $.fs.read(`${home}/.cache/hey-review-my-work/held/${claudePid}.json`)
     const { work } = JSON.parse(pointer) as { work: string }
     const times = []
-    for (const file of ['state.json', 'review.json']) {
-      times.push(await $.fs.stat(`${work}/${file}`).then(stat => stat.mtimeMs, () => 0))
+    // The time of the fixes folder changes with each fix saved into it.
+    for (const name of ['state.json', 'review.json', 'fixes']) {
+      times.push(await $.fs.stat(`${work}/${name}`).then(stat => stat.mtimeMs, () => 0))
     }
     return times[0] === 0 ? '' : [pointer, ...times].join(' ')
   } catch {
@@ -257,6 +269,9 @@ function getStepName(step: Step): string {
 }
 
 function describeStep(step: Step): string {
+  if (step.fixesTotal !== undefined) {
+    return step.state === 'ahead' ? '' : describeFixCount(step)
+  }
   if (step.state === 'done') {
     return step.candidates ? `${step.candidates} checked` : ''
   }
@@ -273,12 +288,17 @@ function describeStep(step: Step): string {
   return step.sessionsAhead === 1 ? 'next session' : `in ${step.sessionsAhead} sessions`
 }
 
+function describeFixCount(step: Step): string {
+  return step.fixesTotal ? `${step.fixesReady} of ${step.fixesTotal} ready` : ''
+}
+
 function describeActivity(step: Step, since: number, stepSince: number): string {
   const total = formatDuration(nowSeconds - stepSince)
-  if (!step.activity) {
+  const name = step.finding === undefined ? step.activity && ACTIVITY_NAMES[step.activity] : 'this fix'
+  if (!name) {
     return total
   }
-  const activity = `${ACTIVITY_NAMES[step.activity]} ${formatDuration(nowSeconds - since)}`
+  const activity = `${name} ${formatDuration(nowSeconds - since)}`
   return since === stepSince ? activity : `${activity}, ${total} in total`
 }
 

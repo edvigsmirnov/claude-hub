@@ -29,6 +29,17 @@ const PLAN = {
   ],
 }
 
+const FIXES_STEP = {
+  id: 'fixes',
+  state: 'now',
+  activity: null,
+  since: START_SECONDS - 240,
+  stepSince: START_SECONDS - 1320,
+  fixesReady: 3,
+  fixesTotal: 8,
+  finding: { id: 'B4', title: 'Refresh token is lost' },
+}
+
 const REPORTED = { ...PLAN, steps: [{ id: 'report', state: 'done' }] }
 
 const PANE = {
@@ -62,7 +73,7 @@ const ROW = {
 
 // Stands for the machine: the review on disk, what review.py prints for it, and a window that places panes or not.
 function fakeMachine(on: any, plan: unknown, options: { isWide?: boolean; dismissed?: string } = {}) {
-  const machine = { plan, version: 1, isHeld: true, scriptRuns: 0, isWide: options.isWide ?? true, panes: [] as string[] }
+  const machine = { plan, version: 1, fixesVersion: 1, isHeld: true, scriptRuns: 0, isWide: options.isWide ?? true, panes: [] as string[] }
   const clock = mock.clock(on, { now: START_MS })
   mock.store(on, options.dismissed === undefined ? {} : { dismissedReviews: [options.dismissed] })
   mock.env(on, { HOME: '/user-home' })
@@ -80,7 +91,10 @@ function fakeMachine(on: any, plan: unknown, options: { isWide?: boolean; dismis
     }
     return { value: JSON.stringify({ work: WORK, start: '1' }) }
   })
-  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: machine.version, isLink: false } }))
+  on('fs.stat', (_: unknown, e: any) => {
+    const mtimeMs = e.path === `${WORK}/fixes` ? machine.fixesVersion : machine.version
+    return { value: { kind: 'file', size: 1, mtimeMs, isLink: false } }
+  })
   on('ui.panes', () => ({
     value: machine.panes.map(id => ({ id, title: id, isShown: true, isFocused: false, isPlaced: machine.isWide })),
   }))
@@ -172,6 +186,43 @@ for (const [name, change, expected] of [
     expect(texts.slice(texts.indexOf('1 Orders') + 1)).toEqual([...expected])
   })
 }
+
+for (const [name, change, expected] of [
+  ['in work shows the ready fixes and the finding', {}, ['3 of 8 ready', 'B4 Refresh token is lost', 'this fix 4 min, 22 min in total']],
+  [
+    'between two fixes shows the ready fixes and the time',
+    { finding: undefined, since: START_SECONDS - 1320 },
+    ['3 of 8 ready', '22 min'],
+  ],
+  ['without findings shows no count', { finding: undefined, since: undefined, fixesReady: 0, fixesTotal: 0 }, ['']],
+  ['done keeps its count', { state: 'done', finding: undefined, since: undefined, fixesReady: 8 }, ['8 of 8 ready']],
+  ['ahead shows no count', { state: 'ahead', finding: undefined, since: undefined }, ['']],
+] as const) {
+  test(`the fixes step ${name}`, async ($, on) => {
+    const { clock } = fakeMachine(on, { ...PLAN, steps: [{ ...FIXES_STEP, ...change }] })
+    await startSession($, clock)
+    const texts = await readTexts($, PANE)
+
+    expect(texts.slice(texts.indexOf('Fixes') + 1)).toEqual([...expected])
+  })
+}
+
+test('a saved fix updates the count although the review files stay the same', async ($, on) => {
+  const { machine, clock } = fakeMachine(on, { ...PLAN, steps: [FIXES_STEP] })
+  await startSession($, clock)
+  machine.fixesVersion = 2
+  machine.plan = { ...PLAN, steps: [{ ...FIXES_STEP, fixesReady: 4 }] }
+  await clock.advance(TICK_MS)
+
+  expect(await readTexts($, PANE)).toContain('4 of 8 ready')
+})
+
+test('a narrow terminal gets one line with the ready fixes and the finding', async ($, on) => {
+  const { clock } = fakeMachine(on, { ...PLAN, steps: [FIXES_STEP] }, { isWide: false })
+  await startSession($, clock)
+
+  expect(await readTexts($, ROW)).toContain('Review: Fixes, 3 of 8 ready, now B4')
+})
 
 for (const [name, plan] of [
   ['of one session', { ...PLAN, hasSeveralSessions: false }],
