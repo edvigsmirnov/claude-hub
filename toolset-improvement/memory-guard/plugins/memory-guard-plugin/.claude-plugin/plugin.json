@@ -1,1 +1,1 @@
-{ "name": "memory-guard-plugin", "version": "1.0.0", "description": "Refuses tests, builds and other heavy commands that are not started through heavy" }
+{ "name": "memory-guard-plugin", "version": "2.0.0", "description": "Tells Claude how much memory is free, and adds the heavy command" }

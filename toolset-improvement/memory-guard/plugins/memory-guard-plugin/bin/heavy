@@ -1,0 +1,3 @@
+#!/bin/sh
+# Starts the script of the skill, which is installed beside this plugin.
+exec python3 -I "$(dirname "$0")/../../memory-guard/heavy.py" "$@"
