@@ -66,10 +66,10 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
 - Audience and style guidance for the model goes in an item's skill or action files, never in its README.
 - A step that changes an item ends, after its checks pass, with the Update flow for the user's installed copy, and its
   report says so: the user works with the installed copy.
-- A skill that starts tests, builds, linters, browsers or other heavy commands tells Claude to start them through
-  `heavy` when the session context holds the note of `memory-guard`, and as they are without it, since
-  `memory-guard` is optional and never goes into another item's `requires`. Pattern: **Memory limits** in the
-  `SKILL.md` of `hey-lets-work`.
+- A skill that starts tests, builds, linters, browsers or other heavy commands tells Claude to look at the free memory
+  first, as the note of `memory-guard` says, when the session context holds that note, and to start them as they are
+  without it, since `memory-guard` is optional and never goes into another item's `requires`. Pattern: **Shared
+  memory** in the `SKILL.md` of `hey-lets-work`.
 - Help: an item with commands has `HELP.md` in its main skill folder, which the skill's `help` action outputs
   verbatim: a first line `<skill name>: <one sentence>`, then `## Commands` (one code block), `## Words`,
   `## Examples`, optional `## Settings` and `## More`. At most 29 lines and 76 columns, so it fits one 80x40
