@@ -11,7 +11,7 @@ from review_tool.git import (
     SKIPPED_FOLDERS, create_snapshot_commit, get_working_tree_key, read_git_text, resolve_commit, run_git,
 )
 from review_tool.processes import is_process_running, run_child
-from review_tool.work_folder import find_work, get_cache_folder, hash_root, load_state, save_state
+from review_tool.work_folder import find_work, get_cache_folder, hash_root, load_state, locate_root, save_state
 
 MUTATION_RECORD = "mutation-active.json"
 
@@ -77,6 +77,13 @@ def link_into_worktree(root, worktree, paths):
                 f"link {relative}: {error}; on Windows enable Developer Mode to allow symlinks"
             ) from error
         links.append(relative)
+
+
+def find_worktree_root(state):
+    """Returns the checkout from which git reaches the review's worktrees: the reviewed one or, when that was deleted,
+    the current one, since all checkouts of a repository share one worktree list."""
+    root = Path(state["root"])
+    return root if root.exists() else locate_root()[0]
 
 
 def remove_worktree(root, worktree):
@@ -389,6 +396,7 @@ def run_worktree(arguments):
         also_base = ", also in the base worktree" if base_worktree else ""
         print(f"linked, left out of patches: {', '.join(worktree['links'])}{also_base}")
         return
+    root = find_worktree_root(state)
     if check_worktree(root, worktree["path"], worktree["baseline"]) == "ok":
         restore_unfinished_mutation(work, worktree)
     had_base_worktree = bool(state.get("worktree_base"))

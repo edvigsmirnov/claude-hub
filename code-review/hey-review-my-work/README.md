@@ -54,6 +54,11 @@ the evidence, unless you choose the chat only in the setup. A suspected
 security hole or data loss that cannot be proven with the tools at hand is asked as a question, never listed as a
 finding. Every criterion names its source; `skills/hey-review-my-work/areas/sources.md` lists them.
 
+Fixes you apply are new work, so one more review follows them: a fresh session reviews the whole applied change, with
+the fixes made by hand and the changes from your answers. `/hey-review-my-work-fresh-session` starts it without setup
+questions. It runs once, and its own fixes need no further review. `/hey-review-my-work-finish` asks for your reason when
+you want to close a review without it.
+
 Three rules list the criteria Claude follows in any project, and the review checks the work against the same
 criteria: `test-standards` for tests, `comment-standards` for comments, `naming-standards` for names. The
 repository's own conventions win where they differ. Claude Code loads the rules at the start of every session, about

@@ -45,8 +45,8 @@ work methods on work-lens files. `build_report.py` refuses a method the area doe
 - Unproven risk: a suspected security hole, data loss or data corruption that no available means can prove (it needs
   missing infrastructure, credentials or real data) goes into `questions` as `Unproven risk: <what>, <what was
   tried>, <what would prove it>`. It is never a finding and never changes the verdict.
-- A fix is verified by running the finding's proof again on the fixed copy of the code or the work, and then checked
-  as new work (`SKILL.md` § 5, Fix check).
+- A fix is verified by running the finding's proof again on the fixed copy of the code or the work, with the other
+  checks of `SKILL.md` § 5; the applied fixes together are reviewed as new work (`SKILL.md` § 8).
 
 ## Dropping a candidate
 

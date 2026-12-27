@@ -70,11 +70,14 @@ first:
   action; later in a session it tells the user to type `/hey-review-my-work-fresh-session`.
 - `findings-open`: Fix all, Finish, Start a new review, Help; finding IDs typed in the free-text answer fix only
   those.
-- `fixed`: Start a new review, Show the report link, Finish, Help. When `status` shows `artifact: none (chat only)`,
-  Publish the report page (`report.md` § Publish) replaces Show the report link.
+- `fixed`: Start a new review, Show the report link, Finish, Help. While `status` prints `applied fixes: not reviewed
+  yet`, Review the applied fixes (§ 8) stands first and takes the place of Finish. When `status` shows
+  `artifact: none (chat only)`, Publish the report page (`report.md` § Publish) replaces Show the report link.
 - `outdated`: a review recorded by the earlier work skill; Finish, Start a new review, Help.
 
-The words `continue` and `fix <IDs|all>` run § 3 from the next pending step and § 7. When `status` shows
+The words `continue` and `fix <IDs|all>` run § 3 from the next pending step and § 7. When `status` prints `applied
+fixes: not reviewed yet`, `continue` runs § 8; with findings still open, it first asks one question: Review the applied
+fixes (recommended; the open findings stay in the archive), or Fix more first. When `status` shows
 `state: none` with `held:` lines, `continue` first asks one question: Take over the review of session `<id>`, last
 active `<time>`, or Start a new review. Recommend taking over only when that session was last active over 15
 minutes ago, and say in the option that two sessions working on one review overwrite each other's steps, so take
@@ -90,7 +93,10 @@ The word `finish` and the Finish option run `finish`: it moves the open review t
 copies and scratch files, and you post its output line. While the review is `in-progress` or has open findings, ask
 first: Finish (recommended; open findings stay in the archive, and the next review that shares a file with it offers
 to recheck them) or Keep it open. When `finish` refuses because the worktree or copy has unsaved edits, post its
-message and stop.
+message and stop. When it refuses because the applied fixes are not reviewed, or because the open review of applied
+fixes has no report yet, ask one question: Review them now (recommended; § 8, an open review of them goes on as
+`continue` does), or Finish without that review, for which the user types the reason (`finish --unreviewed
+"<reason>"`). Never choose the second one yourself.
 
 The word `help` and the Help option: read `HELP.md`, or `help/<topic>.md` when a topic is given and its file
 exists, and output its content exactly as written, character for character, as your whole reply. Add no text before
@@ -117,6 +123,7 @@ overview question and run `finish`.
      exactly that commit or tree, with no merge base;
    - "all", "current state", a whole folder or project, a folder outside git or a repository with no base:
      `init --whole`;
+   - "the applied fixes" of the open review: `init --fixes` (§ 8);
    - add `--path P...` to limit any of these to some paths.
    `estimate` takes the same target options except `--mr` and starts no review: it prints the code and other-work
    sizes and the sessions they need; hey-lets-work review gates call it.
@@ -129,7 +136,11 @@ overview question and run `finish`.
    whole file, or in a diff its changed functions in full, and a test data file its reading units; other work: its
    reading units), the total and the sessions it needs. A `class guesses` block follows when a class is a guess:
    one line per class, rule and pattern, which triage confirms or corrects. When `init` stops for a missing merge base or unmerged files, tell the user what it printed;
-   for the base, offer `--base HEAD` or the base it names.
+   for the base, offer `--base HEAD` or the base it names. When it prints `its applied fixes were not reviewed:` or
+   `its review of applied fixes was not finished:`, ask one question before going on: Review those fixes first
+   (recommended; run the command of that line, which archives the review just started, then § 8), or Go on with this
+   review and leave the fixes unreviewed. When the line says that `init --fixes` cannot do it, ask nothing and tell
+   the user in the **Earlier fixes** line of the setup (step 7).
 3. Find the task, first match wins: the argument; a plan or task file the repository keeps for this branch or work;
    an issue key in the branch name or commits (read it when an issue-tracker tool is connected); the MR or PR
    description; commit messages. With none, the Goal question asks (offering the purpose the README or the work's own
@@ -177,6 +188,7 @@ overview question and run `finish`.
 **Goal:** <what the change should do> (<source>).
 **Readers:** <who reads the texts of the work> (<source>).                   <writing-standards in context>
 **Fields:** <field>: saved criteria from <date>. <field>: criteria built first.  <work lens with fields>
+**Earlier fixes:** the fixes of the last review got no review of their own, since <reason>.  <`init --fixes` cannot do it>
 
 **How the review goes:**
 1. Look at how the project is built and compare it with other structures.    <overview>
@@ -377,7 +389,7 @@ unedited worktree to the current state and makes a missing one again. In a repos
 (a game client with its binary assets), and when the proofs need no full build, use `worktree create --sparse
 [<path> ...]`: it checks out only the review's files and the paths given, and run again with more paths it adds
 them. For each `blocker` and `should-fix` finding: edit the worktree or copy, rerun the proof there, run the
-fix check below, then `patch save <ID>`, which writes `<work>/fixes/<ID>.patch` and resets the worktree or copy.
+checks below, then `patch save <ID>`, which writes `<work>/fixes/<ID>.patch` and resets the worktree or copy.
 Two fixes that change the same
 or neighbouring lines conflict when applied one after the other, so `patch save` and `mark fixes` refuse them: save
 both as one patch of the first finding, as the refusal says, and point the second finding's solution `patch` at it;
@@ -395,25 +407,16 @@ shows which finding you fix and how many of all findings have a ready fix: run `
 command that starts work on a fix, also for a `nit`, and record a shared `patch`, or the `verified` of a fix without a
 patch, in `review.json` as soon as that fix is done.
 
-**Fix check**, before each `patch save`, also for a `nit` and for a fix an earlier session left in the worktree. The
-finding's proof shows only that the reported case is gone, and a fix is new work that nobody has reviewed. Read its
-diff as someone else's change and look for what is wrong with it:
+**Checks of each fix**, before its `patch save`, also for a `nit` and for a fix an earlier session left in the worktree:
 
-1. Try cases next to the reported one, chosen from the fixed text and its callers and run in the worktree or copy:
-   both sides of each boundary the fix adds or moves, the smallest and largest value the contract or a caller allows,
-   empty and one, the error path, and the state after an early end. In other work, recompute or reread what depends on
-   the changed value or passage.
-2. Search the whole repository or work for other callers and places that reach the same fault. Fix those with the
-   same cause in this patch and add them to the finding's `also`. A place with another cause is a finding of its own,
-   and so is, in a diff review, a place in a part the change did not touch (§ 4, Pattern sweep).
-3. Judge the diff by each area of the review that judges files of its lens (`areas/common.md` § Lenses), and what the
-   fix adds by the rules for its kind: `test-standards`, `comment-standards`, `naming-standards`, `writing-standards`,
-   `documentation-standards`.
-4. In code, run the tests of the changed files. A test the fix adds fails without the fix.
+1. The finding's proof runs again and no longer shows the defect.
+2. In code, a test the fix adds fails without the fix, and the tests of the changed files pass.
+3. A search of the whole repository or work finds the other places with the same fault. Fix those with the same cause in
+   this patch and add them to the finding's `also`. A place with another cause is a finding of its own, and so is, in a
+   diff review, a place in a part the change did not touch (§ 4, Pattern sweep).
 
-Close each gap in the fix, then check the new diff again. The solution's `fixCheck` says which cases ran and what they
-showed, which places the search found, and which gaps were closed, or `Not run: <reason>`; `build_report.py` refuses a
-solution with a patch and no `fixCheck`.
+What else a fix breaks or leaves open shows only once all fixes stand together, so nobody judges the single fix as new
+work here: § 8 reviews the whole applied change once.
 
 A context-size note during a long step, such as this one, ends the session after the fix or check in hand is saved,
 by the stop of § 3 step 5: the next session goes on inside the step, and `handoff` counts each saved fix, finding,
@@ -449,14 +452,48 @@ all open findings, or the IDs typed in the free-text answer. Read `report.md` be
 3. `apply <IDs>` or `apply all` applies the saved patches to the user's files in ID order and lists applied and
    failed IDs. It skips patches already applied and merges a patch whose context an earlier fix changed; a patch
    that conflicts is reported and left out. In a merge-request review the request head must be checked out. Fix a
-   failed patch, or a finding without a patch, by hand, and run the fix check of § 5 on that change.
+   failed patch, or a finding without a patch, by hand, with the checks of § 5.
 4. A change the user asks for beyond the findings (often an answered question) gets a proof like a patch: the same
    check before and after, and the before run twice when its output can vary, so the difference stands above that
-   noise. The fix check of § 5 covers it too.
+   noise, and the other checks of § 5.
 5. Rerun each fixed finding's proof, and the baseline checks when the code lens has files. Set `status` to `fixed`
    on findings whose proof no longer shows the defect, `skipped` on those the user declined, with `skip`: `kind`
    `wrong` when the user calls the finding wrong, `declined` when they do not want it now, and `reason` in the user's
    words. Update `verdict`, `summary` and `verification`, rebuild, and republish a published page.
-6. Report applied IDs, proof and check results and anything left open. Never stage or commit. After `apply all`, ask
-   one question: Finish the review (run `finish`; recommended when no finding is left open) or Keep it open. Its
-   answer replaces the question the word `finish` asks first.
+6. Report applied IDs, proof and check results and anything left open. Never stage or commit. The review stays open
+   while a question waits or the user may still pick fixes; after `apply all`, or when the user picks no more:
+   - In a review of applied fixes (`status` prints `reviews the applied fixes of:`), run `finish`.
+   - In any other review, § 8 follows. Under a hey-lets-work task, go on as its `actions/review.md` § Fixes says.
+     Otherwise close with one line: `Next is the review of the applied fixes; run /hey-review-my-work-fresh-session to
+     start it.`
+
+## 8. Review of the applied fixes
+
+Fixes are new work that nobody has reviewed: a fix can break a case beside the reported one, leave another user of the
+state it changed as it was, or contradict another fix. So every review whose fixes were applied is followed by one
+review of the whole applied change, in a fresh session, since the session that wrote the fixes reads what it meant
+instead of what stands there. `finish` refuses until this review has its report. It runs once: its own fixes get the
+checks of § 5 and no further review.
+
+1. When `status` prints `reviews the applied fixes of:` and the state `in-progress`, this review is already open: go on
+   from its next pending step, since starting it again loses its progress. Otherwise run `init --fixes`. It lists
+   everything that changed since the first review began, with the fixes made by hand and the changes from the user's
+   answers, archives that review and prints its folder. Outside git add `--path` with the files the fixes changed.
+2. Set it up as § 1 says, without questions, since the first review's answers hold: read its `review.json` field by
+   field and take over `profile`, `fields`, `criteriaFiles`, `classMoves`, `reportPage` and `sessions` (`auto` with
+   `auto on`). The task is "Each finding of the first review is fixed, and nothing else changed for the worse", with
+   that review's folder as `taskSource`. Post the setup, then go on without waiting. Outside git this review counts as
+   a whole one, but the first review has already judged the whole: set `realUse` to `false`, `structure` to
+   `{ "applies": false, "reason": "Review of applied fixes." }` and each result that `report.md` asks of a whole review
+   to `Not checked: review of applied fixes.`, and give no finding an `origin`.
+3. Review it like any change (§ 2 to § 6). Run a suspicion on the state before the fixes too (`worktree create
+   --base`): a fault that was there before has the origin `pre-existing`. In each group, read the finding behind every
+   change and ask what its proof did not cover:
+   - every other caller and screen that reads or changes the state the fix touches;
+   - the error path: a part that fails, is missing or arrives late, on the first use and on every later one;
+   - both sides of each boundary the fix adds, empty and one, and the state after an early end;
+   - what the fix starts and nobody ends (a listener, a timer, a request);
+   - two fixes that meet in one function, record or text.
+4. In the baseline run all tests, also those that skip on this computer: start the server or service they need, or
+   name in `verification` each group of tests that did not run and what it needs.
+5. After the report, run `finish` when it has no finding and no question; otherwise § 7 ends it.

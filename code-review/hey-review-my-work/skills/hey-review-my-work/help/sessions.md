@@ -16,13 +16,13 @@ hey-review-my-work sessions: long reviews and parallel sessions.
 - fresh-session: clears the context and continues the open review.
   Without the plugin: /clear, then /hey-review-my-work continue.
 - auto on: each next session starts by itself. It stops when you are
-  needed (a question, a warning, a manual check), after a session
-  that saved nothing new, and at the limit of sessions in a row, if
-  you set one when Claude asks (`auto on 5` sets it to 5).
+  needed (a question, a warning, a manual check), after a session that
+  saved nothing new, and at your limit (`auto on 5`: 5 in a row).
 - auto off: the default; you start each next session yourself.
 - plan panel: the parts done, in work and ahead, and how many fixes are
   ready, beside the chat. Opens by itself from two sessions on; under
   144 columns it is one line.
+- fixes review: once fixes are applied, a fresh session reviews them all.
 - held: a review another Claude Code session in this folder works on.
   Each session sees only its own review, and a new one leaves it open.
 - take: moves a held review to this session, for example from a chat

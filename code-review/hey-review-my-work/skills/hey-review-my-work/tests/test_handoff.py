@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+import shutil
 import time
 import unittest
 from unittest import mock
@@ -104,20 +105,16 @@ class HandoffTest(RepositoryTestCase):
         self.assertIn("no handoff: no step, fix, finding, judged file or test check saved", error)
 
     def test_handoff_goes_on_inside_a_step_when_the_session_saved_a_result(self):
-        def save_fix(work, review):
-            (work / "fixes").mkdir(exist_ok=True)
-            (work / "fixes" / "B1.patch").write_text("patch\n")
-
-        def save_finding(work, review):
+        def save_finding(review):
             review["sections"] = {"correctness": {"findings": [{"id": "B1"}]}}
 
-        def save_judged_file(work, review):
+        def save_judged_file(review):
             review["groups"][0]["judged"] = {"clarity": ["src/app.py"]}
 
-        def save_test_check(work, review):
+        def save_test_check(review):
             review["sections"] = {"tests": {"mutations": [{"result": "caught"}]}}
 
-        for save_result in (save_fix, save_finding, save_judged_file, save_test_check):
+        for save_result in (save_finding, save_judged_file, save_test_check):
             with self.subTest(result=save_result.__name__):
                 work = self.start_auto_review()
                 review = json.loads((work / "review.json").read_text())
@@ -129,8 +126,39 @@ class HandoffTest(RepositoryTestCase):
                 self.assertEqual(self.take_handoff(), "handoff: go\n")
                 self.assertIn("no handoff:", self.read_review_error("handoff"))
 
-                save_result(work, review)
+                save_result(review)
                 (work / "review.json").write_text(json.dumps(review))
+
+                self.assertIn("handoff: set;", self.review("handoff"))
+
+    def test_handoff_goes_on_after_a_fix_was_added_while_two_patches_became_one(self):
+        def write_fixes(work, solutions, patch_ids):
+            findings = [{"id": finding_id, "solutions": [solution]} for finding_id, solution in solutions.items()]
+            review = json.loads((work / "review.json").read_text())
+            review["sections"] = {"correctness": {"findings": findings}}
+            (work / "review.json").write_text(json.dumps(review))
+            shutil.rmtree(work / "fixes", ignore_errors=True)
+            (work / "fixes").mkdir()
+            for patch_id in patch_ids:
+                (work / "fixes" / f"{patch_id}.patch").write_text("patch\n")
+
+        unchecked = {"title": "not tried yet"}
+        fixed_together = {"patch": "fixes/B1.patch"}
+        added_fixes = (
+            ("with a patch", {}, ["B1", "B3"]),
+            ("without a patch", {"verified": "Ran on the device"}, ["B1"]),
+        )
+        for name, solution, patch_ids in added_fixes:
+            with self.subTest(added_fix=name):
+                work = self.start_auto_review()
+                write_fixes(work, {"B1": {}, "B2": {}, "B3": unchecked}, ["B1", "B2"])
+                self.review("handoff")
+                self.stop_hook([])
+                self.assertEqual(self.take_handoff(), "handoff: go\n")
+                write_fixes(work, {"B1": {}, "B2": fixed_together, "B3": unchecked}, ["B1"])
+                self.assertIn("no handoff:", self.read_review_error("handoff"))
+
+                write_fixes(work, {"B1": {}, "B2": fixed_together, "B3": solution}, patch_ids)
 
                 self.assertIn("handoff: set;", self.review("handoff"))
 

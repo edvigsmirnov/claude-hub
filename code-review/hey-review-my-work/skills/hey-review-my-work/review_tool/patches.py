@@ -167,6 +167,19 @@ def list_shared_patch_findings(work, review):
     return shared
 
 
+def list_ready_fix_ids(work, review, findings):
+    """Returns the ids of the findings with a saved patch, their own or a shared one, or with a solution that records
+    its check without a patch, as for a fix that cannot run in the worktree."""
+    patched_ids = {*list_patch_ids(work), *list_shared_patch_findings(work, review)}
+    return {finding.get("id") for finding in findings
+            if finding.get("id") in patched_ids or has_checked_solution(finding)}
+
+
+def has_checked_solution(finding):
+    return any(isinstance(solution, dict) and solution.get("verified") and not solution.get("patch")
+               for solution in finding.get("solutions") or [])
+
+
 def require_patches_apart(work):
     """Raises ReviewError when two saved patches change the same lines, also patches saved without patch save."""
     details = []

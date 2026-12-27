@@ -2,17 +2,20 @@
 """Work folder, snapshot worktree or folder copy and fix patches for a verified review of code and other work.
 
 Commands (run inside the reviewed repository or folder):
-  init [--base REF | --since TREEISH | --mr N [--remote NAME] | --whole] [--path P ...]
+  init [--base REF | --since TREEISH | --mr N [--remote NAME] | --whole | --fixes] [--path P ...]
                      (moves the earlier reviews of this checkout to _done/ in the work base, without their
                       worktrees and scratch files, except a review another running Claude Code session holds,
                       which it prints as a held: line; names the newest archived review that shares a file and has
-                      open findings)
+                      open findings. --fixes reviews everything changed since the open review, or the --work one,
+                      began: its applied fixes)
   estimate [--base REF | --since TREEISH | --whole] [--path P ...]  (sizes a review without starting one)
   list               (the files of the review again, with class, lens, reading units and size)
   criteria [FILE [--draft]]  (lists the project's saved field criteria, or checks one criteria file)
   earlier            (the open findings of the earlier review init named)
-  finish             (moves the review to _done/ now, without its worktrees and scratch files, and prints its new
-                      folder and state; refused while its worktree has unsaved edits)
+  finish [--unreviewed REASON]
+                     (moves the review to _done/ now, without its worktrees and scratch files, and prints its new
+                      folder and state; refused while its worktree has unsaved edits, and while applied fixes have no
+                      finished review, unless --unreviewed says why)
   status             (state: none, in-progress, findings-open, fixed, or outdated for a review recorded by the
                       earlier hey-review-my-work, which only status and finish accept; the first status of a
                       Claude Code session records its context size, where the session's first group starts; a
@@ -130,6 +133,8 @@ def build_parser():
     target.add_argument("--since", metavar="TREEISH", help="review changes since exactly this commit or tree")
     target.add_argument("--mr", type=int, help="review GitHub pull request or GitLab merge request N")
     target.add_argument("--whole", action="store_true", help="review every file as new work")
+    target.add_argument("--fixes", action="store_true",
+                        help="review everything changed since the open review began: its applied fixes")
     init.add_argument("--remote", default="origin", help="remote of the merge request")
     init.add_argument("--path", nargs="+", default=[], help="limit the review to these paths")
     init.set_defaults(handler=run_init)
@@ -156,9 +161,9 @@ def build_parser():
     commands.add_parser(
         "earlier", help="list the open findings of the earlier review init found"
     ).set_defaults(handler=run_earlier)
-    commands.add_parser(
-        "finish", help="archive the review to _done/ without its worktrees and scratch files"
-    ).set_defaults(handler=run_finish)
+    finish = commands.add_parser("finish", help="archive the review to _done/ without its worktrees and scratch files")
+    finish.add_argument("--unreviewed", metavar="REASON", help="why the applied fixes get no review of their own")
+    finish.set_defaults(handler=run_finish)
     commands.add_parser(
         "take", help="make this Claude Code session the holder of a review another session holds"
     ).set_defaults(handler=run_take)

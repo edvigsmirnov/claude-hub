@@ -394,7 +394,6 @@ function renderEvidence(finding) {
     const block = make("div", "block");
     if (finding.solutions.length > 1) block.append(make("h4", null, (index + 1) + ". " + solution.title));
     block.append(makeRunRecord(solution.verified, PAGE.verified, PAGE.notRun));
-    if (solution.fixCheck) block.append(makeRunRecord(solution.fixCheck, PAGE.fixCheck, PAGE.fixNotChecked));
     if (solution.patch) block.append(make("p", "patch mono", fill(PAGE.patch, { file: solution.patch })));
     evidence.append(block);
   });

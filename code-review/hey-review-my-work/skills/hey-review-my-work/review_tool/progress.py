@@ -9,7 +9,7 @@ from review_tool.checks import get_tree_key
 from review_tool.criteria import get_field_area_id
 from review_tool.errors import NoWorkFolderError, ReviewError
 from review_tool.handoff import format_auto
-from review_tool.patches import list_patch_ids, list_shared_patch_findings
+from review_tool.patches import list_patch_ids, list_ready_fix_ids
 from review_tool.record import AREAS, list_findings, print_triage_record, summarize_findings, upgrade_review
 from review_tool.sessions import (
     GROUP_STEP, get_session_number, list_done_group_sessions, plan_sessions, print_session_plan, read_context_budget,
@@ -189,19 +189,6 @@ def describe_fixes(step, work, state, review):
         step["since"] = step["stepSince"]
 
 
-def list_ready_fix_ids(work, review, findings):
-    """Returns the ids of the findings with a saved patch, their own or a shared one, or with a solution that records
-    its check without a patch, as for a fix that cannot run in the worktree."""
-    patched_ids = {*list_patch_ids(work), *list_shared_patch_findings(work, review)}
-    return {finding.get("id") for finding in findings
-            if finding.get("id") in patched_ids or has_checked_solution(finding)}
-
-
-def has_checked_solution(finding):
-    return any(isinstance(solution, dict) and solution.get("verified") and not solution.get("patch")
-               for solution in finding.get("solutions") or [])
-
-
 def count_open_findings(review):
     if not isinstance(review, dict):
         return 0
@@ -216,6 +203,20 @@ def get_review_state(state, review):
     if "report" not in state["steps"]:
         return "in-progress"
     return "findings-open" if count_open_findings(review) else "fixed"
+
+
+def has_unreviewed_fixes(state, review):
+    """Returns whether fixes of this review are in the user's files and no review has covered them. A review of
+    applied fixes never needs another one for its own fixes, since reviews of reviews would not end."""
+    if state.get("fixes_of"):
+        return False
+    findings = list_findings(review) if isinstance(review, dict) else []
+    return bool(state["applied"]) or any(finding.get("status") == "fixed" for finding in findings)
+
+
+def is_unfinished_fix_review(state):
+    """Returns whether this is a review of applied fixes without its report, so those fixes are still unreviewed."""
+    return bool(state.get("fixes_of")) and "report" not in state["steps"]
 
 
 def format_artifact(artifact, review):
@@ -268,6 +269,10 @@ def run_status(arguments):
     print_session_plan(state, review)
     patches = list_patch_ids(work)
     print(f"patches: {', '.join(patches) or 'none'}; applied: {', '.join(state['applied']) or 'none'}")
+    if state.get("fixes_of"):
+        print(f"reviews the applied fixes of: {state['fixes_of']}")
+    elif has_unreviewed_fixes(state, review):
+        print("applied fixes: not reviewed yet; init --fixes starts their review")
     print(format_artifact(state["artifact"], review))
     worktree = state["worktree"]
     if worktree:

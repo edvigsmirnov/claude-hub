@@ -121,7 +121,6 @@ GERMAN = {
                          "{notRun} nicht ausgeführt",
             "caught": "erkannt",
             "notRun": "Nicht ausgeführt: {reason}",
-            "fixNotChecked": "Nicht weiter geprüft: {reason}",
             "depthRun": "Ausgeführt: {text}",
             "next": "Weiter:",
             "nextFix": "Beheben: {command} all oder {command} {ids}",
@@ -426,15 +425,6 @@ INVALID_CASES = [
     ("not run without reason",
      lambda data: data["sections"]["correctness"]["findings"][0]["solutions"][0].update(verified="Not run"),
      "write 'Not run: <reason>'"),
-    ("patch without fix check",
-     lambda data: data["sections"]["correctness"]["findings"][0]["solutions"][0].update(patch="fixes/B1.patch"),
-     "solutions[0].fixCheck: a solution with a patch says which cases next to the reported one were tried"),
-    ("empty fix check",
-     lambda data: data["sections"]["correctness"]["findings"][0]["solutions"][0].update(fixCheck=" "),
-     "solutions[0].fixCheck: missing text"),
-    ("fix check not run without reason",
-     lambda data: data["sections"]["correctness"]["findings"][0]["solutions"][0].update(fixCheck="Not run:"),
-     "solutions[0].fixCheck: write 'Not run: <reason>'"),
     ("missing patch file",
      lambda data: data["sections"]["correctness"]["findings"][0]["solutions"][0].update(patch="fixes/B1.patch"),
      "no file fixes/B1.patch"),
@@ -558,8 +548,12 @@ class ValidateTest(unittest.TestCase):
         (self.folder / "fixes").mkdir()
         (self.folder / "fixes" / "B1.patch").write_text("diff\n")
         solution = data["sections"]["correctness"]["findings"][0]["solutions"][0]
-        solution.update(patch="fixes/B1.patch", verified="Not run: needs the device build.",
-                        fixCheck="Not run: needs the device build.")
+        solution.update(patch="fixes/B1.patch", verified="Not run: needs the device build.")
+        self.assertEqual(build_report.validate(data, self.folder), [])
+
+    def test_review_data_with_the_fix_check_of_earlier_versions_passes(self):
+        data = make_valid_review()
+        data["sections"]["correctness"]["findings"][0]["solutions"][0]["fixCheck"] = "An empty list also works."
         self.assertEqual(build_report.validate(data, self.folder), [])
 
     def test_pre_existing_should_fix_allows_ship(self):
@@ -1004,7 +998,6 @@ class GermanRenderTest(unittest.TestCase):
         report = re.search(r'<main id="report">.*?</main>', self.dom, re.DOTALL).group(0)
         self.assertIn(": Nicht ausgeführt: needs the staging database</li>", report)
         self.assertIn('class="verified not-run">Nicht ausgeführt: the build checks the string.</p>', report)
-        self.assertIn('class="verified not-run">Nicht weiter geprüft: nothing reads the string.</p>', report)
         self.assertNotIn("Not run:", report)
 
     def test_ran_keyword_of_second_pass_renders_as_label(self):
@@ -1074,7 +1067,6 @@ class RenderTest(unittest.TestCase):
         self.assertIn("<summary>Evidence</summary>", evidence)
         self.assertIn("token=stale-0042", evidence)
         self.assertIn("Verified: Applied in worktree", evidence)
-        self.assertIn("Also checked: A session without a cache entry", evidence)
         self.assertIn("Patch: fixes/B1.patch", evidence)
         self.assertNotIn("token=stale-0042", card.replace(evidence, ""))
 

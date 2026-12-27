@@ -102,8 +102,6 @@ PAGE_TEXTS = {
     "reason": "Why this fix",
     "patch": "Patch: {file}",
     "verified": "Verified: {text}",
-    "fixCheck": "Also checked: {text}",
-    "fixNotChecked": "Not checked further: {reason}",
     "notRun": "Not run: {reason}",
     "doesNotApply": "Does not apply: {reason}",
     "noFindingsIn": "No findings in: {areas}",
@@ -366,11 +364,6 @@ def check_solution(problems, solution, where, base_folder):
         problems.append(f"{where}.detail: replaced by reason, which says why this fix was chosen")
     check_run_record(problems, solution.get("verified"), f"{where}.verified")
     patch = solution.get("patch")
-    if "fixCheck" in solution:
-        check_run_record(problems, solution["fixCheck"], f"{where}.fixCheck")
-    elif patch is not None:
-        problems.append(f"{where}.fixCheck: a solution with a patch says which cases next to the reported one were "
-                        "tried and what they showed, or 'Not run: <reason>'")
     if patch is not None:
         if not has_text(patch):
             problems.append(f"{where}.patch: missing text")

@@ -10,6 +10,8 @@ from pathlib import Path
 
 from review_tool.errors import ReviewError
 from review_tool.git import SKILL_NAME
+from review_tool.patches import list_ready_fix_ids
+from review_tool.record import list_findings
 from review_tool.work_folder import (
     find_work, get_cache_folder, load_review, load_state, lock_state, read_auto, save_state, write_json_file,
 )
@@ -58,7 +60,7 @@ def count_saved_work(work, state):
     judged = [group.get("judged") or {} for group in review.get("groups") or [] if isinstance(group, dict)]
     return {
         "steps": len(state["steps"]),
-        "fixes": len(list((work / "fixes").glob("*.patch"))),
+        "fixes": len(list_ready_fix_ids(work, review, list_findings(review))),
         "findings": sum(len(section.get("findings") or []) for section in sections),
         "judged files": sum(len(paths) for areas in judged for paths in areas.values()),
         "test checks": sum(len(section.get("mutations") or []) for section in sections),
