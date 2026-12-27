@@ -19,8 +19,9 @@ hey-review-my-work sessions: long reviews and parallel sessions.
   needed (a question, a warning, a manual check), after a session
   that saved nothing new, and after 20 sessions in a row.
 - auto off: the default; you start each next session yourself.
-- plan panel: the parts done, in work and ahead, beside the chat. Opens
-  by itself from two sessions on; under 144 columns it is one line.
+- plan panel: the parts done, in work and ahead, and how many fixes are
+  ready, beside the chat. Opens by itself from two sessions on; under
+  144 columns it is one line.
 - held: a review another Claude Code session in this folder works on.
   Each session sees only its own review, and a new one leaves it open.
 - take: moves a held review to this session, for example from a chat

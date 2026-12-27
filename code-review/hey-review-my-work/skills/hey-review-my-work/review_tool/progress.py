@@ -9,8 +9,8 @@ from review_tool.checks import get_tree_key
 from review_tool.criteria import get_field_area_id
 from review_tool.errors import NoWorkFolderError, ReviewError
 from review_tool.handoff import format_auto
-from review_tool.patches import list_patch_ids
-from review_tool.record import AREAS, print_triage_record, summarize_findings, upgrade_review
+from review_tool.patches import list_patch_ids, list_shared_patch_findings
+from review_tool.record import AREAS, list_findings, print_triage_record, summarize_findings, upgrade_review
 from review_tool.sessions import (
     GROUP_STEP, get_session_number, list_done_group_sessions, plan_sessions, print_session_plan, read_context_budget,
     read_session_context_tokens,
@@ -30,7 +30,7 @@ ACTIVITIES = ("reading", "second-reading", "proving")
 
 
 def run_now(arguments):
-    """Records the step this session works on and what it does there."""
+    """Records the step this session works on and what it does there: the activity in a group, the finding in fixes."""
     work = find_work(arguments)
     state = load_state(work)
     step = arguments.step
@@ -39,10 +39,14 @@ def run_now(arguments):
     group_step = GROUP_STEP.match(step)
     if arguments.activity and not group_step:
         raise ReviewError(f"only a group has an activity; run now {step}")
+    if arguments.finding and step != "fixes":
+        raise ReviewError(f"--finding belongs to now fixes; run now {step}")
     require_earlier_steps(work, state, step)
     if group_step:
         read_group(load_triage(work, f"now {step}"), int(group_step.group(1)))
-    now = {"step": step, "activity": arguments.activity}
+    if arguments.finding:
+        require_finding(load_triage(work, f"now {step}"), arguments.finding)
+    now = {"step": step, "activity": arguments.activity, "finding": arguments.finding}
     earlier = state.get("now") or {}
     if now != {name: earlier.get(name) for name in now}:
         moment = datetime.datetime.now()
@@ -50,6 +54,11 @@ def run_now(arguments):
         state["now"] = {**now, "time": moment.isoformat(timespec="seconds"), "step_time": step_time}
         save_state(work, state)
     print(format_now(state))
+
+
+def require_finding(review, finding_id):
+    if finding_id not in [finding.get("id") for finding in list_findings(review)]:
+        raise ReviewError(f"review.json has no finding {finding_id}")
 
 
 def change_step(state, step, moment):
@@ -76,8 +85,9 @@ def format_now(state):
     now = state.get("now")
     if not now:
         return "now: not recorded"
-    activity = f" {now['activity']}" if now["activity"] else ""
-    return f"now: {now['step']}{activity}, since {now['time']}"
+    detail = now["activity"] or now.get("finding")
+    detail_text = f" {detail}" if detail else ""
+    return f"now: {now['step']}{detail_text}, since {now['time']}"
 
 
 def run_progress(arguments):
@@ -94,7 +104,8 @@ def run_progress(arguments):
 def describe_progress(work):
     """Returns the review's steps in order with their states (done, begun, now, ahead), or None before the triage is
     marked. "begun" is an open group ahead of the one the session works on. "sessionsAhead" of an open group is the
-    forecast distance to its session: 0 for this one."""
+    forecast distance to its session: 0 for this one. "fixes" has "fixesReady" and "fixesTotal", the findings with a
+    ready fix and all findings; while the session works on a fix that is not ready, also its finding as "finding"."""
     state, review = load_state(work), load_review(work)
     groups = review.get("groups") if isinstance(review, dict) else None
     if is_recorded_by_earlier_skill(state) or "triage" not in state["steps"] or not isinstance(groups, list) or not groups:
@@ -113,6 +124,7 @@ def describe_progress(work):
         steps.append(step)
     steps += [{"id": name} for name in STEPS_AFTER_GROUPS if name != "tests" or has_test_pass(review)]
     set_step_states(steps, state)
+    describe_fixes(next(step for step in steps if step["id"] == "fixes"), work, state, review)
     session_ids = {point["session"] for point in state.get("contexts", []) if point["session"]}
     sections = count_findings_per_section(review)
     return {
@@ -158,6 +170,36 @@ def set_step_states(steps, state):
             step["state"] = "done"
         else:
             step["state"] = "begun" if is_before_current else "ahead"
+
+
+def describe_fixes(step, work, state, review):
+    """Gives the fixes step its counts and, while it is the current step, the finding whose fix is in work. A recorded
+    finding whose fix is ready is left out with its start: the session has not recorded the next one yet."""
+    findings = list_findings(review)
+    ready_ids = list_ready_fix_ids(work, review, findings)
+    step["fixesReady"] = len(ready_ids)
+    step["fixesTotal"] = len(findings)
+    if "since" not in step:
+        return
+    finding_id = state["now"].get("finding")
+    titles = {finding.get("id"): finding.get("title") or "" for finding in findings}
+    if finding_id in titles and finding_id not in ready_ids:
+        step["finding"] = {"id": finding_id, "title": titles[finding_id]}
+    else:
+        step["since"] = step["stepSince"]
+
+
+def list_ready_fix_ids(work, review, findings):
+    """Returns the ids of the findings with a saved patch, their own or a shared one, or with a solution that records
+    its check without a patch, as for a fix that cannot run in the worktree."""
+    patched_ids = {*list_patch_ids(work), *list_shared_patch_findings(work, review)}
+    return {finding.get("id") for finding in findings
+            if finding.get("id") in patched_ids or has_checked_solution(finding)}
+
+
+def has_checked_solution(finding):
+    return any(isinstance(solution, dict) and solution.get("verified") and not solution.get("patch")
+               for solution in finding.get("solutions") or [])
 
 
 def count_open_findings(review):

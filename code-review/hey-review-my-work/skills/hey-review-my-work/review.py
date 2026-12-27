@@ -29,8 +29,9 @@ Commands (run inside the reviewed repository or folder):
                       while an area other than tests lacks a file of group N whose lens it judges in
                       groups[N-1].judged.<area>, and records the group's context growth and sizes at its first
                       mark)
-  now STEP [reading | second-reading | proving]
-                     (the step the session works on, and for a group what it does there; mark STEP clears it)
+  now STEP [reading | second-reading | proving] [--finding ID]
+                     (the step the session works on, for a group what it does there, and for fixes the finding whose
+                      fix it works on; mark STEP clears it)
   progress           (for the plugin: the steps of this session's review and their states as JSON; writes nothing)
   auto [on [--max N] | off]   (automatic sessions for this review; off by default, at most N in a row, 20)
   handoff            (inside a Claude Code session: the plugin clears the context and continues the review when the
@@ -170,6 +171,7 @@ def build_parser():
     now = commands.add_parser("now", help="record the step the session works on, for the plan panel")
     now.add_argument("step", help="overview, group-N, seams, tests, fixes or report")
     now.add_argument("activity", nargs="?", choices=ACTIVITIES, help="group-N: what the session does there")
+    now.add_argument("--finding", metavar="ID", help="fixes: the finding whose fix the session works on")
     now.set_defaults(handler=run_now, changes_state=True)
     commands.add_parser(
         "progress", help="print where this session's review stands as JSON, for the plugin; changes nothing"

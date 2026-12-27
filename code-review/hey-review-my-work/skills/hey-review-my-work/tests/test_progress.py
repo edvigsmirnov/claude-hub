@@ -105,6 +105,59 @@ class ProgressTest(RepositoryTestCase):
             {"name": "Naming", "count": 1},
         ])
 
+    def write_review_in_fixes(self, findings):
+        """Writes a review whose steps before fixes are done, with these correctness findings; returns its folder."""
+        return self.write_marked_review(
+            {"areas": ["correctness"], "sections": {"correctness": {"findings": findings}}},
+            ["triage", "baseline", "group-1", "group-2", "seams"],
+        )
+
+    def read_fixes_step(self, work):
+        steps = {step["id"]: step for step in self.read_progress("--work", str(work))["steps"]}
+        self.assertIn("fixes", steps)
+        return steps["fixes"]
+
+    def test_progress_counts_the_findings_with_a_ready_fix(self):
+        work = self.write_review_in_fixes([
+            {"id": "B1", "solutions": [{"title": "own patch, not yet in review.json"}]},
+            {"id": "B2", "solutions": [{"patch": "fixes/B1.patch", "verified": "Ran"}]},
+            {"id": "B3", "solutions": [{"verified": "Not run: needs a device"}]},
+            {"id": "B4", "solutions": [{"patch": "fixes/B4.patch", "verified": "Ran"}]},
+            {"id": "B5", "solutions": [{"title": "a fix nobody checked"}]},
+            {"id": "B6"},
+        ])
+        (work / "fixes").mkdir(exist_ok=True)
+        (work / "fixes" / "B1.patch").write_text("diff --git a/a b/a\n")
+
+        step = self.read_fixes_step(work)
+
+        self.assertEqual((step["fixesReady"], step["fixesTotal"]), (3, 6))
+
+    def test_progress_names_the_finding_in_work_until_its_fix_is_ready(self):
+        work = self.write_review_in_fixes([{"id": "B1", "title": "Token is lost"}, {"id": "B2", "title": "Slow list"}])
+        self.review("now", "fixes")
+        state = json.loads((work / "state.json").read_text())
+        state["now"].update(time="2026-01-02T03:04:05", step_time="2026-01-02T03:04:05")
+        (work / "state.json").write_text(json.dumps(state))
+        fixes_start = datetime.datetime(2026, 1, 2, 3, 4, 5).timestamp()
+
+        self.assertIn("now: fixes B1, since", self.review("now", "fixes", "--finding", "B1"))
+        in_work = self.read_fixes_step(work)
+        (work / "fixes").mkdir(exist_ok=True)
+        (work / "fixes" / "B1.patch").write_text("diff --git a/a b/a\n")
+        after_save = self.read_fixes_step(work)
+
+        self.assertEqual(in_work["finding"], {"id": "B1", "title": "Token is lost"})
+        self.assertEqual(in_work["stepSince"], fixes_start)
+        self.assertGreater(in_work["since"], fixes_start)
+        self.assertNotIn("finding", after_save)
+        self.assertEqual(after_save["since"], fixes_start)
+
+    def test_now_fixes_refuses_a_finding_the_review_does_not_have(self):
+        self.write_review_in_fixes([{"id": "B1"}])
+
+        self.assertIn("review.json has no finding B9", self.read_review_error("now", "fixes", "--finding", "B9"))
+
     def test_mark_ends_the_recorded_activity_of_its_group_only(self):
         work = self.write_two_group_review(40_000)
         self.review("now", "group-2", "reading")
@@ -124,6 +177,7 @@ class ProgressTest(RepositoryTestCase):
             (["seams"], "comes after group-1, group-2"),
             (["seams", "reading"], "only a group has an activity"),
             (["group-1", "sleeping"], "invalid choice: 'sleeping'"),
+            (["group-1", "reading", "--finding", "B1"], "--finding belongs to now fixes; run now group-1"),
         )
         self.write_two_group_review(40_000)
         for arguments, message in cases:

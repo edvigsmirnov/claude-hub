@@ -380,7 +380,10 @@ and what it showed; a fix whose proof cannot run again starts `verified` with `N
 may use `Not run:` when the build checks it. Linked dependencies, servers and heavy installs: `flows/code.md` §
 Fixes; serialized content data: `flows/work.md` § Fixes. Run `worktree remove` when all fixes are saved (it removes
 the base worktree too), then `mark fixes`. `patch save` refuses while a group is not marked: mark each group as soon
-as its findings are saved, since the plan panel counts a part as done only then.
+as its findings are saved, since the plan panel counts a part as done only then. The panel also
+shows which finding you fix and how many of all findings have a ready fix: run `now fixes --finding <ID>` in the
+command that starts work on a fix, also for a `nit`, and record a shared `patch`, or the `verified` of a fix without a
+patch, in `review.json` as soon as that fix is done.
 
 **Fix check**, before each `patch save`, also for a `nit` and for a fix an earlier session left in the worktree. The
 finding's proof shows only that the reported case is gone, and a fix is new work that nobody has reviewed. Read its
