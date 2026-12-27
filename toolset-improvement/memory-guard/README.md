@@ -1,6 +1,6 @@
 ---
 name: memory-guard
-description: Queue and memory limits for tests, builds and other heavy commands, so that several sessions do not freeze the computer.
+description: Shows every session how much memory is free and what the others run, so that several sessions do not freeze the computer.
 author: Edvig Smirnov
 requires: python3 3.10 or later; on Windows also Git for Windows
 ---
@@ -10,63 +10,62 @@ requires: python3 3.10 or later; on Windows also Git for Windows
 ## What it does
 
 Several Claude Code sessions that run tests, builds or a Unity Editor at the same time can use up the memory of the
-computer. This item makes them take turns: Claude starts such commands with `heavy`, which waits until enough memory is
-free and ends a job that goes over its limit. A hook refuses heavy commands started without it.
+computer. This item lets each session see what is free and decide for itself. Nothing waits and nothing is refused.
 
-A Unity Editor, emulator or build daemon that stays open keeps its memory from the other sessions. When Claude ends a
-turn and its session has left such a program open, a hook asks it to close the program or to say what it is still
-needed for, at most every 30 minutes; runs of `claude -p` are not asked. A session that finds no room is told which
-session holds the memory and can ask it, by a message between the sessions, to close the program. No session closes a program of another one. A program
-that a command hands to the system to start, as `open` does on macOS, does not count.
+- At its start, every session is told to look at the free memory before a heavy command, and to use fewer workers, set
+  a limit or ask another session when memory is short.
+- `heavy --list` shows the free memory and which programs each session runs:
 
-| | macOS, Windows | Linux with systemd |
-|---|---|---|
-| Heavy jobs of all sessions wait for room | yes | yes |
-| A heavy job over its limit | is ended by `heavy`, which measures it every second | is ended by Linux at once |
-| A program left open after its command ended | counts in the queue, has no limit | counts in the queue, keeps its limit |
-| Ordinary commands of Claude Code | have no limit | have a limit each and one together |
-| Terminal windows | no change | are ended last when memory runs out |
+  ```
+  7.2 of 14.7 GB of memory available, 25.4 of 31.3 GB of swap free
+  this session: node 1.2 GB (4 processes)
+  session "map-editor": Unity 5.5 GB (left open)
+  ```
 
-Linux without systemd, as in most containers, works like macOS and Windows.
+- `heavy 3 npm test` runs a command and ends it when it uses more than 3 GB. Claude chooses when to set such a limit.
+- When less than a quarter of the memory is available, or less than the limit given to `heavy`, Claude gets these
+  figures together with the result of a heavy command.
+- When Claude ends a turn and its session has left a program of 0.25 GB or more open, it is asked to close the program
+  or to say what it is still needed for, at most every 30 minutes. Runs of `claude -p` are not asked.
+
+A session never closes a program of another one: it sends that session a message.
 
 ## How to use
 
 | Command | What it does |
 |---|---|
-| `/memory-guard` | Queue heavy commands and limit their memory. |
-| `/memory-guard on` | Choose the limits and turn them on. |
-| `/memory-guard status` | Show the limits, the running jobs and the last commands ended over a limit. |
-| `/memory-guard off` | Remove the limits. |
+| `/memory-guard` | Show free memory and what each session runs. |
 | `/memory-guard help` | Show the help page. |
 
-## Install notes
+`heavy` is a command of Claude's Bash tool. It is not on the `PATH` of your own terminal.
 
-Nothing is limited or refused before step 3.
+### Differences between systems
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Free memory, programs of running commands, limits | yes | yes | yes |
+| Programs left open are matched to their session | yes | yes, except programs of macOS itself | no: they are missing in the list, and Claude is not asked about them, except an Android emulator whose command still runs |
+| Swap | exact | the current size, which macOS enlarges when needed | an estimate |
+
+A limit is checked every second, so a command that grows fast can pass it for a moment. A program that a command hands
+to the system to start, as `open` does on macOS, belongs to no session.
+
+## Install notes
 
 1. Check in a terminal, on Windows in Git Bash, that `python3 --version` prints 3.10 or later. On Windows,
    the [Python install manager](https://docs.python.org/3/using/windows.html) provides `python3`; an installation
    that has only `python` or `py` is not enough, since the hooks start `python3`.
 2. Start Claude Code in the clone of this hub and ask: "install `toolset-improvement/memory-guard`".
-3. Run `/memory-guard on`. It proposes limits that fit the memory of your computer and writes them after your answer.
-4. When its answer has a note that `heavy` is not on `PATH`, add the folder it names, `~/.local/bin`, to `PATH`.
-   Claude Code uses the same folder, and
-   [its guide](https://code.claude.com/docs/en/troubleshoot-install#verify-your-path) has the commands for each system.
-5. Restart Claude Code. `heavy --list` in a terminal now prints `no heavy job is running`, and
-   `heavy 1 python3 -c "print('ok')"` prints `ok`.
+3. Restart Claude Code and run `/memory-guard`. Its answer names the free memory.
 
-To change the limits, run `/memory-guard on` again. After an update of the item, `/memory-guard status` says when it has
-to be run again.
-
-To remove the item, run `/memory-guard off` first, then ask in the clone of the hub: "remove
-`toolset-improvement/memory-guard`". Without `off`, the `heavy` command and, on Linux with systemd, the limits stay.
+When `/memory-guard on` was used with version 1.0.0 of `memory-guard-plugin`, run `/memory-guard off` before the
+update: it removes the limits that version set, and later versions cannot.
 
 ### When something does not work
 
 | What you see | Cause and fix |
 |---|---|
-| `heavy: command not found` | `~/.local/bin` is not on `PATH`, or the terminal was open before you added it. |
+| `heavy: command not found` | In Claude's Bash tool: the plugin is not loaded. Restart Claude Code and look for `memory-guard-plugin@skills-dir` in `/plugin`. In your own terminal: use `/memory-guard`. |
 | An error of the `python3` hook at every command | `python3` is missing or older than 3.10. Install it as in step 1. |
-| `heavy: NOT STARTED after 90 s` | Other jobs or other programs hold the memory; the message names the jobs. Wait, or close something. |
-| `heavy: ENDED at 5.2 GB, over its limit of 5 GB` | The job needed more than its limit. Give it fewer workers or a higher limit: `heavy --limit 8 5 npm test`. |
-| `Killed`, or exit code 137 or 143 | On Linux with systemd: the command went over its limit, a job as well as an ordinary command. `/memory-guard status` lists the last ones. |
-| `GB is a whole number from 1 to 9` | The job asks for more than all jobs may use together. Ask for less, or raise the limit with `/memory-guard on`. |
+| `heavy: ENDED at 5.2 GB, over its limit of 5 GB`, exit code 137 | The command used more than its limit. Ask Claude to use fewer workers or a higher limit. |
+| `Killed`, or exit code 137 without a line of `heavy` | The system ended the command, most often because the memory ran out. Run `/memory-guard` to see what holds it. |

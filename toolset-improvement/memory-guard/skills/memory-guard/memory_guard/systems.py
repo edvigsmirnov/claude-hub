@@ -1,15 +1,27 @@
-"""What the queue needs from each operating system: free memory, the running processes, a file lock
-and output that Claude Code can read."""
-import contextlib
+"""What each operating system tells about its memory and its processes, and output that Claude Code can read."""
 import dataclasses
 import os
 import re
 import subprocess
 import sys
-import time
+from collections.abc import Iterable
 from pathlib import Path
 
-LOCK_POLL_SECONDS = 0.05
+GIGABYTE = 1024**3
+# Claude Code sets it for the commands of its Bash tool, and everything they start inherits it.
+SESSION_VARIABLE = re.compile(r"(?:^|[\0\s])CLAUDE_PID=(\d+)(?=[\0\s]|$)")
+# Some programs write one text over their whole command line: "/opt/chrome --type=gpu" or "nginx: worker process".
+END_OF_PROGRAM_PATH = re.compile(r"\0| -|: ")
+
+
+@dataclasses.dataclass(frozen=True)
+class Memory:
+    total_bytes: int
+    # What programs can still get without moving others to swap.
+    available_bytes: int
+    # macOS enlarges its swap when it needs more, so there it is only the current size.
+    swap_total_bytes: int
+    swap_free_bytes: int
 
 
 @dataclasses.dataclass(frozen=True)
@@ -20,42 +32,72 @@ class Process:
     memory_bytes: int
 
 
+@dataclasses.dataclass(frozen=True)
+class Origin:
+    """What a process runs and which session started it."""
+
+    name: str
+    # The Claude Code process named in its environment, 0 when there is none or the system does not show it.
+    claude_pid: int
+
+
+def parse_kilobytes(text: str) -> dict[str, int]:
+    """The lines "Name:  123 kB" of a Linux status file, in bytes."""
+    return {name: int(size) * 1024 for name, size in re.findall(r"^(\w+):\s+(\d+) kB$", text, re.MULTILINE)}
+
+
+def find_claude_pid(environment: str) -> int:
+    """environment: variables separated by NUL or spaces, which may follow a command line."""
+    found = SESSION_VARIABLE.findall(environment)
+    return int(found[-1]) if found else 0
+
+
 class Linux:
     def __init__(self, proc: Path = Path("/proc")):
         self.proc = proc
 
-    def read_memory(self, name: str) -> int:
-        for line in (self.proc / "meminfo").read_text().splitlines():
-            if line.startswith(f"{name}:"):
-                return int(line.split()[1]) * 1024
-        raise RuntimeError(f"{self.proc}/meminfo has no {name} line")
+    def read_file(self, pid: int, name: str) -> str:
+        """The text, "" when the process has ended or belongs to another user."""
+        try:
+            return (self.proc / str(pid) / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
 
-    def get_total_bytes(self) -> int:
-        return self.read_memory("MemTotal")
-
-    def get_available_bytes(self) -> int:
-        return self.read_memory("MemAvailable")
+    def read_memory(self) -> Memory:
+        sizes = parse_kilobytes((self.proc / "meminfo").read_text())
+        return Memory(sizes["MemTotal"], sizes["MemAvailable"], sizes["SwapTotal"], sizes["SwapFree"])
 
     def list_processes(self) -> dict[int, Process]:
-        page_bytes = os.sysconf("SC_PAGE_SIZE")
         processes = {}
         for folder in self.proc.iterdir():
             if not folder.name.isdigit():
                 continue
-            try:
-                stat = (folder / "stat").read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
+            pid = int(folder.name)
             # The name in parentheses may hold spaces, so fields count from its end: state, parent, ...
-            fields = stat.rsplit(")", 1)[-1].split()
-            processes[int(folder.name)] = Process(int(fields[1]), fields[19], int(fields[21]) * page_bytes)
+            fields = self.read_file(pid, "stat").rsplit(")", 1)[-1].split()
+            if not fields:
+                continue
+            sizes = parse_kilobytes(self.read_file(pid, "status"))
+            # Without files, which Linux can drop; with swap, or a job would shrink while Linux moves it there.
+            memory_bytes = sum(sizes.get(name, 0) for name in ("RssAnon", "RssShmem", "VmSwap"))
+            processes[pid] = Process(int(fields[1]), fields[19], memory_bytes)
         return processes
+
+    def read_origins(self, pids: Iterable[int]) -> dict[int, Origin]:
+        origins = {}
+        for pid in pids:
+            path = END_OF_PROGRAM_PATH.split(self.read_file(pid, "cmdline"), maxsplit=1)[0]
+            name = os.path.basename(path).lstrip("-") or self.read_file(pid, "comm").strip()
+            if name:
+                origins[pid] = Origin(name, find_claude_pid(self.read_file(pid, "environ")))
+        return origins
 
 
 def run_tool(*command: str) -> str:
     """Runs a tool of the system with English output."""
     environment = {**os.environ, "LC_ALL": "C"}
-    return subprocess.run(command, capture_output=True, text=True, check=True, env=environment).stdout
+    return subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", check=True,
+                          env=environment).stdout
 
 
 def parse_vm_stat(text: str) -> int:
@@ -63,6 +105,12 @@ def parse_vm_stat(text: str) -> int:
     page_bytes = int(re.search(r"page size of (\d+) bytes", text)[1])
     pages = dict(re.findall(r"^(.+?):\s+(\d+)\.?$", text, re.MULTILINE))
     return page_bytes * sum(int(pages[name]) for name in ("Pages free", "File-backed pages", "Pages purgeable"))
+
+
+def parse_swap_usage(text: str) -> tuple[int, int]:
+    """The total and the free bytes of a line such as "total = 2048.00M  used = 512.50M  free = 1535.50M"."""
+    megabytes = dict(re.findall(r"(\w+) = ([\d.]+)M", text))
+    return tuple(int(float(megabytes[name]) * 1024**2) for name in ("total", "free"))
 
 
 def parse_ps(text: str) -> dict[int, Process]:
@@ -73,15 +121,26 @@ def parse_ps(text: str) -> dict[int, Process]:
     return processes
 
 
-class MacOS:
-    def get_total_bytes(self) -> int:
-        return int(run_tool("/usr/sbin/sysctl", "-n", "hw.memsize"))
+def parse_ps_texts(text: str) -> dict[int, str]:
+    """The lines "  123 any text" as {123: "any text"}."""
+    return {int(pid): value.strip() for pid, value in re.findall(r"^\s*(\d+) (.*)$", text, re.MULTILINE)}
 
-    def get_available_bytes(self) -> int:
-        return parse_vm_stat(run_tool("/usr/bin/vm_stat"))
+
+class MacOS:
+    def read_memory(self) -> Memory:
+        total_bytes = int(run_tool("/usr/sbin/sysctl", "-n", "hw.memsize"))
+        swap_total_bytes, swap_free_bytes = parse_swap_usage(run_tool("/usr/sbin/sysctl", "-n", "vm.swapusage"))
+        return Memory(total_bytes, parse_vm_stat(run_tool("/usr/bin/vm_stat")), swap_total_bytes, swap_free_bytes)
 
     def list_processes(self) -> dict[int, Process]:
         return parse_ps(run_tool("/bin/ps", "-axo", "pid=,ppid=,rss=,lstart="))
+
+    def read_origins(self, pids: Iterable[int]) -> dict[int, Origin]:
+        paths = parse_ps_texts(run_tool("/bin/ps", "-axo", "pid=,comm="))
+        # -E adds the environment to the command line, except for the programs of macOS itself.
+        commands = parse_ps_texts(run_tool("/bin/ps", "-axEwwo", "pid=,command="))
+        return {pid: Origin(os.path.basename(paths[pid]).lstrip("-"), find_claude_pid(commands.get(pid, "")))
+                for pid in pids if paths.get(pid)}
 
 
 def get_system():
@@ -114,29 +173,3 @@ def get_job_tree(processes: dict[int, Process], members: dict[int, str]) -> dict
                 tree[child] = processes[child].start
                 open_pids.append(child)
     return tree
-
-
-@contextlib.contextmanager
-def hold_lock(path: Path):
-    """Waits for the lock on the file and holds it for the block; it also ends with the process."""
-    with open(path, "a+b") as file:
-        if sys.platform == "win32":
-            import msvcrt
-
-            file.seek(0)
-            while True:
-                try:
-                    msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(LOCK_POLL_SECONDS)
-            try:
-                yield
-            finally:
-                file.seek(0)
-                msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(file, fcntl.LOCK_EX)
-            yield

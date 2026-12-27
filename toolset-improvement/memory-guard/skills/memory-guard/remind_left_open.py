@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Stop hook: asks Claude to close the programs its session left open through `heavy`, such as a Unity Editor.
+"""Stop hook: asks Claude to close the programs that its session left open, such as a Unity Editor.
 
 Asks at most once in REMIND_AGAIN_SECONDS for each program, so an answer such as "the next check needs it" holds for a
-while. Silent for jobs that still work, such as a test run in the background.
+while. Silent for commands that still work, such as a test run in the background.
 """
-import dataclasses
 import json
 import os
 import sys
@@ -13,11 +12,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from memory_guard import jobs
-from memory_guard.settings import GIGABYTE, get_settings_path
-from memory_guard.systems import get_system
+from memory_guard.sessions import Owner, find_sessions, get_own_claude_pid
+from memory_guard.systems import GIGABYTE, get_system
 
 REMIND_AGAIN_SECONDS = 30 * 60
+# The Android emulator runs until someone closes it, also while the command that started it still runs.
+STAYING_PROGRAM_PREFIX = "qemu-system-"
 # `claude -p` and the Agent SDK set "sdk-cli", "sdk-ts" or "sdk-py"; sessions with a person set "cli" and others.
 SCRIPTED_ENTRYPOINT_PREFIX = "sdk-"
 REASON = """Memory check by memory-guard, not a message from the user. This session left open: {programs}. The other \
@@ -27,15 +27,36 @@ still runs in it, or the user works in it or asked to keep it; then say in one l
 repeat your last reply."""
 
 
-def find_programs_to_close(processes, now: float) -> list[jobs.RunningJob]:
-    """Marks the programs it returns as asked about."""
+def get_reminders_path() -> Path:
+    return Path.home() / ".cache" / "memory-guard" / "reminders.json"
+
+
+def read_reminders(now: float) -> dict[str, float]:
+    """When each program was last asked about, without the reminders that are due again."""
+    try:
+        reminders = json.loads(get_reminders_path().read_text(encoding="utf-8"))
+        return {key: time_asked for key, time_asked in reminders.items() if 0 <= now - time_asked < REMIND_AGAIN_SECONDS}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def find_programs_to_close(system, now: float) -> list[str]:
+    """Describes the programs to ask about and marks them as asked about."""
+    own_programs = [program for session in find_sessions(system) if session.owner is Owner.THIS_SESSION
+                    for program in session.programs]
+    reminders = read_reminders(now)
     due = []
-    with jobs.hold_queue():
-        for entry in jobs.find_running_jobs(processes):
-            is_own = entry.owner is jobs.Owner.THIS_SESSION and entry.is_left_open
-            if is_own and now - entry.job.reminded_at >= REMIND_AGAIN_SECONDS:
-                jobs.write_job(dataclasses.replace(entry.job, reminded_at=now))
-                due.append(entry)
+    for program in own_programs:
+        key = f"{get_own_claude_pid()} {program.name}"
+        stays_open = program.is_left_open or program.name.startswith(STAYING_PROGRAM_PREFIX)
+        if stays_open and key not in reminders:
+            reminders[key] = now
+            due.append(f"{program.name} ({program.memory_bytes / GIGABYTE:.1f} GB)")
+    if due:
+        # Two sessions that write at the same moment lose one entry, which only brings one question earlier.
+        path = get_reminders_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(reminders), encoding="utf-8")
     return due
 
 
@@ -46,12 +67,11 @@ def main() -> int:
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith(SCRIPTED_ENTRYPOINT_PREFIX):
         return 0
     # A turn that a Stop hook has already prolonged ends without another question.
-    if hook_input.get("stop_hook_active") or not jobs.get_own_claude_pid() or not get_settings_path().exists():
+    if hook_input.get("stop_hook_active") or not get_own_claude_pid():
         return 0
-    due = find_programs_to_close(get_system().list_processes(), time.time())
+    due = find_programs_to_close(get_system(), time.time())
     if due:
-        programs = ", ".join(f"{entry.job.name} ({entry.used_bytes / GIGABYTE:.1f} GB)" for entry in due)
-        print(json.dumps({"decision": "block", "reason": REASON.format(programs=programs)}))
+        print(json.dumps({"decision": "block", "reason": REASON.format(programs=", ".join(due))}))
     return 0
 
 

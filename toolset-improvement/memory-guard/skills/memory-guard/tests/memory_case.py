@@ -1,6 +1,7 @@
-"""A test case with a home folder of its own and a computer whose memory and processes the test sets."""
+"""A test case with a home folder of its own and a computer whose memory, processes and sessions the test sets."""
 import contextlib
 import io
+import json
 import os
 import signal
 import sys
@@ -12,26 +13,25 @@ from unittest import mock
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL))
 
-from memory_guard import jobs, systemd
-from memory_guard.settings import GIGABYTE
-from memory_guard.systems import Process
+from memory_guard.systems import GIGABYTE, Memory, Origin, Process
 
 
 class FakeSystem:
-    """16 GB, of which available_gb are free; this process is the only one until a test adds others."""
+    """16 GB of memory, of which available_gb are free, and 8 GB of swap. No process runs until a test adds one."""
 
     def __init__(self, available_gb=12.0):
         self.available_gb = available_gb
-        self.processes = {os.getpid(): Process(0, "test", 0)}
+        self.processes = {}
+        self.origins = {}
 
-    def get_total_bytes(self):
-        return 16 * GIGABYTE
-
-    def get_available_bytes(self):
-        return int(self.available_gb * GIGABYTE)
+    def read_memory(self):
+        return Memory(16 * GIGABYTE, int(self.available_gb * GIGABYTE), 8 * GIGABYTE, 6 * GIGABYTE)
 
     def list_processes(self):
         return dict(self.processes)
+
+    def read_origins(self, pids):
+        return {pid: self.origins[pid] for pid in pids}
 
 
 class MemoryCase(unittest.TestCase):
@@ -40,10 +40,9 @@ class MemoryCase(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         self.start_patch(mock.patch.dict(os.environ, {"HOME": folder.name, "USERPROFILE": folder.name}))
-        # Set when the tests run inside a heavy job or a Claude Code session.
-        for name in ("MEMORY_GUARD_JOB", "CLAUDE_PID"):
+        # Set when the tests run inside a Claude Code session.
+        for name in ("CLAUDE_PID", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_ENTRYPOINT"):
             os.environ.pop(name, None)
-        self.set_systemd(False)
         self.system = FakeSystem()
         for name in ("SIGINT", "SIGTERM", "SIGHUP"):
             if hasattr(signal, name):
@@ -55,15 +54,20 @@ class MemoryCase(unittest.TestCase):
         self.addCleanup(patch.stop)
         return started
 
-    def set_systemd(self, is_available):
-        self.start_patch(mock.patch.object(systemd, "is_available", lambda: is_available))
+    def add_process(self, pid, name, used_gb=0.0, parent=1, claude_pid=0):
+        """claude_pid: the session in the environment of the process."""
+        self.system.processes[pid] = Process(parent, f"start of {pid}", int(used_gb * GIGABYTE))
+        self.system.origins[pid] = Origin(name, claude_pid)
 
-    def add_running_job(self, name, reserved_gb, used_gb=0.0, pid=1001):
-        """A job of another session whose process runs."""
-        self.system.processes[pid] = Process(0, "other", int(used_gb * GIGABYTE))
-        with jobs.hold_queue():
-            running = jobs.find_running_jobs(self.system.list_processes())
-            jobs.add_job(jobs.Job(name, reserved_gb, pid, "other"), running)
+    def add_session(self, pid, name):
+        """A Claude Code process with the file that Claude Code keeps about it."""
+        self.add_process(pid, "claude", 0.4)
+        self.write_session_file(pid, json.dumps({"pid": pid, "name": name}))
+
+    def write_session_file(self, pid, text):
+        path = self.home / ".claude" / "sessions" / f"{pid}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
 
     def run_main(self, module, *arguments):
         """Runs main of the module with the arguments; returns its exit code, output and error output."""
@@ -74,7 +78,14 @@ class MemoryCase(unittest.TestCase):
                 code = module.main()
             except SystemExit as stop:
                 code = stop.code
-        if isinstance(code, str):
-            errors.write(code)
-            code = 1
         return code or 0, output.getvalue(), errors.getvalue()
+
+    def run_hook(self, module, **fields):
+        """Runs the hook with the fields as its input; returns its answer, or None when it stays silent."""
+        text = json.dumps(fields, ensure_ascii=False)
+        # The encoding Python gives stdin on a Windows in English.
+        stdin = io.TextIOWrapper(io.BytesIO(text.encode()), encoding="cp1252")
+        with mock.patch.object(sys, "stdin", stdin):
+            code, output, errors = self.run_main(module)
+        self.assertEqual((code, errors), (0, ""))
+        return json.loads(output) if output else None

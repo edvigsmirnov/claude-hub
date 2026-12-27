@@ -1,48 +1,31 @@
 ---
 name: memory-guard
-description: Queue heavy commands and limit their memory.
-when_to_use: Use for /memory-guard, "turn on the memory limits", "turn off the memory limits", "change the memory limits", "why was my command killed", "which heavy jobs are running", "my computer freezes when Claude runs tests". Sets up the `heavy` command, which starts tests and builds only when enough memory is free.
-argument-hint: "[on | off | status | help]"
+description: Show free memory and what each session runs.
+when_to_use: Use for /memory-guard, "how much memory is free", "what uses the memory", "which sessions run something heavy", "which programs were left open", "why was my command killed", "my computer freezes when Claude runs tests". Reads the memory of the computer and the programs of every Claude Code session with the `heavy` command.
+argument-hint: "[help]"
 ---
 
-# Memory limits
+# Shared memory
 
-`heavy GB COMMAND` starts a command once enough memory is free, counts the jobs of all sessions and ends a job that
-goes over its limit. On Linux with systemd, `on` also limits every ordinary command that Claude Code runs.
-
-`python3 ${CLAUDE_SKILL_DIR}/setup_limits.py <action>` does all changes and prints what it wrote or removed; never
-write or delete those files by hand. On Windows without `python3`, use `python` or `py -3`.
+`heavy --list` prints the free memory and swap, then the programs of each session from 0.25 GB on. `heavy GB COMMAND`
+runs a command and ends it when it uses more than GB. The plugin `memory-guard-plugin` puts `heavy` on the `PATH` of
+the Bash tool; without the plugin, run `python3 ${CLAUDE_SKILL_DIR}/heavy.py` in its place.
 
 ## Actions
 
-The first word of the arguments picks the action; with none, run `status`.
-
-- `on`:
-  1. Run `propose`, and `status` to see limits that are already set. Show the limits in plain words: how much heavy
-     jobs get together, what stays free for the desktop and, on Linux with systemd, the limit of one ordinary command
-     and the swap.
-  2. Ask through AskUserQuestion whether to use these limits or to change one. Skip the question when the request
-     names the values. Raise the jobs value only when one job the user runs needs more than it: what jobs get is
-     missing for the editor, the browser and the other sessions.
-  3. Run `on` with an option for every limit you showed, also for those the user takes as proposed: an option that is
-     left out keeps its earlier value. When it stops because of a file or setting it did not write, show the message
-     and ask before moving anything away.
-  4. Say what is left to do: a `note:` line of the output, and a restart of Claude Code, since the plugin and the
-     limit of ordinary commands apply to sessions that start afterwards.
-- `status`: run `status` and answer from it. A `problem:` line names its fix.
-- `off`: run `off`. Name the file it kept and when to delete it.
 - `help`: output `HELP.md` from this skill's folder verbatim, nothing else.
+- Anything else, also no argument: run `heavy --list` and answer from it: how much is free, which session holds the
+  most and which programs only stay open. "left open" means that the command that started the program has ended.
+  Programs outside Claude Code, such as the browser, are not in the list.
+
+Close a program only when this session started it. For one of another session, send that session one message with
+SendMessage; ask the user about one of a closed session.
 
 ## Why a command ended
 
-- Exit code 75 from `heavy`: there was no room, and nothing started. The message names the running jobs. Do other work
-  and try again, or run the command in the background with `heavy --wait 1800 GB COMMAND`.
-- Exit code 137 or "Killed", and on Linux also 143 when nobody stopped the command: it went over its limit. `status`
-  lists the last ones. Use fewer workers or a smaller part, or reserve more; the same command again ends the same way.
-- `heavy: ENDED at N GB` for a job whose processes need less together: on macOS, Windows and Linux without systemd,
-  memory that the processes share counts once for each of them. Use fewer workers or raise the limit of the job with
-  `heavy --limit GB GB COMMAND`.
-- A command under `--no-limit` that ends at the limit of an ordinary command: on Linux with systemd only a command that
-  starts a systemd group of its own leaves that limit. Reserve the memory without `--no-limit` instead.
-- `GB is a whole number from 1 to N`: the job asks for more than all jobs may use together. Reserve less, or raise the
-  jobs value with `on` when the computer has the memory for it.
+- `heavy: ENDED at N GB, over its limit of M GB`, exit code 137: the command used more than the limit it was given. Use
+  fewer workers or a smaller part, or a higher limit when enough memory is free; the same command again ends the same
+  way. Processes that share memory can count it once each, so a job of many processes needs a higher limit than it
+  really uses.
+- "Killed" or exit code 137 without that line: the system ended the command, most often because the memory of the whole
+  computer ran out. Look at `heavy --list` before trying again.

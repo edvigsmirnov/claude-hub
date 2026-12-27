@@ -1,27 +1,22 @@
-memory-guard: Queue heavy commands and limit their memory.
+memory-guard: Show free memory and what each session runs.
 
 ## Commands
 
 ```
-/memory-guard           show the limits and the running jobs
-/memory-guard on        choose the limits and turn them on
-/memory-guard off       remove the limits
+/memory-guard           free memory, and the programs of each session
 /memory-guard help      this page
-heavy 3 npm test        start a job that needs 3 GB when there is room
-heavy --list            the running jobs of all sessions
+heavy --list            what /memory-guard shows
+heavy 3 npm test        run a command, end it when it uses more than 3 GB
 ```
 
 ## Words
 
-job       a test run, build or other command started with `heavy`
-reserve   the memory a job counts for while it runs, used or not
-limit     the memory at which a job is ended; the reserved GB, or --limit GB
+heavy       a command that Claude uses in its Bash tool
+session     one running Claude Code
+left open   the program still runs, but the command that started it ended
+limit       the memory at which `heavy` ends a command (exit code 137)
 
 ## Examples
 
-heavy --limit 8 6 npm run build       reserve 6 GB, end it at 8 GB
-heavy --wait 1800 5 ./gradlew build   wait up to 30 minutes for room
-
-## Settings
-
-~/.config/memory-guard/settings.json, written by /memory-guard on
+/memory-guard what can be closed?
+/memory-guard why was my build killed?

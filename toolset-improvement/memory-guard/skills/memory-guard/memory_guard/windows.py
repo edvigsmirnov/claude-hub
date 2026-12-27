@@ -1,9 +1,10 @@
 """Memory and processes on Windows, read through its system libraries."""
 import contextlib
 import ctypes
+from collections.abc import Iterable
 from ctypes import wintypes
 
-from memory_guard.systems import Process
+from memory_guard.systems import Memory, Origin, Process
 
 SNAPSHOT_PROCESSES = 0x2
 QUERY_LIMITED_INFORMATION = 0x1000
@@ -65,14 +66,16 @@ class Windows:
             raise ctypes.WinError(ctypes.get_last_error())
         return status
 
-    def get_total_bytes(self) -> int:
-        return self.read_memory_status().total_physical
-
-    def get_available_bytes(self) -> int:
-        return self.read_memory_status().available_physical
+    def read_memory(self) -> Memory:
+        """The swap is estimated: Windows tells how much programs may ask for in all, not what is in its page files."""
+        status = self.read_memory_status()
+        swap_total_bytes = max(0, status.total_page_file - status.total_physical)
+        swap_free_bytes = max(0, status.available_page_file - status.available_physical)
+        return Memory(status.total_physical, status.available_physical, swap_total_bytes,
+                      min(swap_free_bytes, swap_total_bytes))
 
     def list_processes(self) -> dict[int, Process]:
-        processes = {pid: self.read_process(pid, parent) for pid, parent in self.list_parents().items()}
+        processes = {pid: self.read_process(pid, parent) for pid, (parent, _) in self.read_snapshot().items()}
         # Windows keeps the parent id after the parent has ended, and a newer process may have that id by then.
         for pid, process in processes.items():
             parent = processes.get(process.parent)
@@ -80,18 +83,24 @@ class Windows:
                 processes[pid] = Process(0, process.start, process.memory_bytes)
         return processes
 
-    def list_parents(self) -> dict[int, int]:
+    def read_origins(self, pids: Iterable[int]) -> dict[int, Origin]:
+        """Without sessions, since Windows does not show the environment of another process."""
+        snapshot = self.read_snapshot()
+        return {pid: Origin(snapshot[pid][1], 0) for pid in pids if pid in snapshot}
+
+    def read_snapshot(self) -> dict[int, tuple[int, str]]:
+        """The parent and the name of every process."""
         snapshot = self.kernel.CreateToolhelp32Snapshot(SNAPSHOT_PROCESSES, 0)
         if snapshot == INVALID_HANDLE:
             raise ctypes.WinError(ctypes.get_last_error())
-        parents = {}
+        entries = {}
         with contextlib.closing(Handle(self.kernel, snapshot)):
             entry = ProcessEntry(size=ctypes.sizeof(ProcessEntry))
             found = self.kernel.Process32FirstW(snapshot, ctypes.byref(entry))
             while found:
-                parents[entry.pid] = entry.parent
+                entries[entry.pid] = (entry.parent, entry.name)
                 found = self.kernel.Process32NextW(snapshot, ctypes.byref(entry))
-        return parents
+        return entries
 
     def read_process(self, pid: int, parent: int) -> Process:
         """Start "0" and no memory for a process of the system or another user, which Windows does not open."""
