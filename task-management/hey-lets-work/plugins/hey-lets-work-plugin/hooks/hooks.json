@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" hook prompt",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" hook prompt || exit 1",
             "timeout": 5
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" hook stop",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" hook stop || exit 1",
             "timeout": 5
           }
         ]
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" hook stop",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/../hey-lets-work/taskview.py\" hook stop || exit 1",
             "timeout": 5
           }
         ]
