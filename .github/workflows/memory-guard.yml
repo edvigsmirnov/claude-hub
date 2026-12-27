@@ -1,0 +1,31 @@
+# Most of memory-guard differs by operating system, so its tests run on the ones a developer may not have.
+name: memory-guard
+
+on:
+  push:
+    paths: &paths
+      - .github/workflows/memory-guard.yml
+      - toolset-improvement/memory-guard/**
+      - tools/run-tests.py
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-latest, windows-latest]
+        python: ["3.10", "3.14"]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python tools/run-tests.py -v toolset-improvement/memory-guard

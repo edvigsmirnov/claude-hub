@@ -48,7 +48,7 @@ def find_test_folders():
     folders = [ROOT / "tools" / "tests"]
     for category in sorted(ROOT.iterdir()):
         if category.is_dir() and category.name not in SKIPPED_NAMES and not category.name.startswith("."):
-            # A mod's tests/ folder holds only *.test.ts(x) files, which `claude plugin test` runs.
+            # A mod's tests/ folder may hold only *.test.ts(x) files, which `claude plugin test` runs.
             folders.extend(sorted(path for path in category.rglob("tests") if any(path.glob("test_*.py"))))
     return folders
 

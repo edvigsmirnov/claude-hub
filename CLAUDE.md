@@ -39,6 +39,8 @@ follow the flows below.
 
 ## Remove `<item path>`
 
+When the item README names a step to run before removal, run it first, since it needs the installed files.
+
 Delete the item's parts, named by its hub folder, from `<claude dir>/skills/`, `<claude dir>/rules/` and
 `<claude dir>/output-styles/`, and any fallback hook folder and `settings.json` hook entries that point into
 `<claude dir>/hooks/<name>/`. When `outputStyle` names a removed style, ask before resetting it. Ask the user to
@@ -64,6 +66,10 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
 - Audience and style guidance for the model goes in an item's skill or action files, never in its README.
 - A step that changes an item ends, after its checks pass, with the Update flow for the user's installed copy, and its
   report says so: the user works with the installed copy.
+- A skill that starts tests, builds, linters, browsers or other heavy commands tells Claude to start them through
+  `heavy` when the session context holds the note of `memory-guard`, and as they are without it, since
+  `memory-guard` is optional and never goes into another item's `requires`. Pattern: **Memory limits** in the
+  `SKILL.md` of `hey-lets-work`.
 - Help: an item with commands has `HELP.md` in its main skill folder, which the skill's `help` action outputs
   verbatim: a first line `<skill name>: <one sentence>`, then `## Commands` (one code block), `## Words`,
   `## Examples`, optional `## Settings` and `## More`. At most 29 lines and 76 columns, so it fits one 80x40
@@ -78,10 +84,22 @@ When `/plugin` does not list `<name>@skills-dir` after a restart (managed settin
   trial of a skill cannot save task files; judge it by its reply and its tool calls.
 - `claude -p` takes every word between `--add-dir` and the next option as a folder, the prompt too (Claude Code
   2.1.358): put the prompt right after `-p`.
+- A probe folder below the home folder reads `~/.claude/CLAUDE.md` as a project file, also with
+  `--setting-sources project`. To test a skill without the user's own rules, name that file with its absolute path in
+  `claudeMdExcludes` of the probe's `.claude/settings.json`.
 - A plugin's `bin/` folder goes after the system folders on the Bash tool `PATH` (Claude Code 2.1.339), so it
   cannot replace a system tool such as `pkill`.
 - A script that a hook or another skill starts with `python3 -I` does not find a module beside it; it adds its own
   folder to `sys.path` before the import, as `review.py` does for `review_tool/`.
+- Windows facts, seen in runs on GitHub with Python 3.10 and 3.14:
+  - `subprocess.run(["bash", ...])` starts the bash of WSL from the system folder; the one of Git is
+    `bin/bash.exe` in a parent folder of `git.exe`.
+  - `shutil.which` finds no file without an ending, such as `gradlew`, from Python 3.12 on; with `mode=os.F_OK` it
+    does.
+  - Python reads stdin and writes output in the code page of the computer when they are pipes: a hook reads
+    `sys.stdin.buffer`, and a script that prints names or paths sets its output to UTF-8.
+  - `cmd.exe` reads a `.cmd` file in the code page of the computer, so a path with a letter such as ü breaks in it;
+    `%USERPROFILE%` stands for the user folder.
 - Hook facts probed on Claude Code 2.1.347:
   - `CLAUDE_PID` in a hook is the `claude` process, the same value the Bash tool sees, and it holds through `/clear`
     and `/compact`; `/clear` starts a new `session_id`, `/compact` keeps it.

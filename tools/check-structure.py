@@ -19,8 +19,8 @@ CATEGORIES = (
     "projects",
 )
 PROJECTS_CATEGORY = "projects"
-TOP_LEVEL_FILES = {"README.md", "CLAUDE.md", ".gitignore"}
-TOP_LEVEL_FOLDERS = {"tools", *CATEGORIES}
+TOP_LEVEL_FILES = {"README.md", "CLAUDE.md", "LICENSE", ".gitignore"}
+TOP_LEVEL_FOLDERS = {".github", "tools", *CATEGORIES}
 SKIPPED_NAMES = {".git", ".claude", ".idea", ".vscode", "__pycache__", ".pytest_cache"}
 ITEM_ENTRIES = {"README.md", "skills", "plugins", "rules", "output-styles"}
 REQUIRED_HEADINGS = ("## What it does", "## How to use")

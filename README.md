@@ -5,13 +5,15 @@ ones.
 
 ## Use an item
 
-1. Clone this repository (`git clone git@github.com:edvigsmirnov/claude-hub.git`) and
+1. Clone this repository (`git clone https://github.com/edvigsmirnov/claude-hub.git`) and
    start Claude Code in the clone.
 2. Ask Claude to install an item by its folder path: "install `<category>/<item>`".
 
 Each item's README says what it does, what it needs and how to use it. After a pull, ask "update `<item path>`"
 to get the new version; Claude lists your own changes to the installed copy before it replaces them. Ask "remove `<item path>`" to take it out.
 An item installed into a project loads only after you trust that project folder in Claude Code.
+
+The items are under the [MIT License](LICENSE).
 
 ## Layout
 
@@ -53,7 +55,8 @@ An output style applies only in sessions where the user picks it, with `/output-
 4. Run `python3 tools/check-structure.py` (layout, names, READMEs, tests present) and
    `python3 tools/run-tests.py` (all test suites, several processes at once; add an item folder to run only its
    suites). Run the tests with `python3.10` too, the oldest version the hub supports. For a plugin with a mod, also run
-   `claude plugin test <plugin folder>`.
+   `claude plugin test <plugin folder>`. An item whose code differs by operating system gets a workflow in
+   `.github/workflows/`, which runs its tests on the systems you do not have.
 5. Open a pull request.
 
 ## Rules

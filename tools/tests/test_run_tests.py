@@ -210,6 +210,8 @@ class MeetingTest(unittest.TestCase):
         self.write_suite("alpha/item/skills/sample/tests",
                          f"import signal\nimport unittest\n\n\nclass ManyTest(unittest.TestCase):\n{tests}")
         command = [sys.executable, str(self.root / "tools" / "run-tests.py"), "--jobs", "1"]
+        # A background job of a shell script ignores SIGINT, and the runner would inherit that and never end.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
         runner = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                   start_new_session=True)
         self.addCleanup(runner.wait)
