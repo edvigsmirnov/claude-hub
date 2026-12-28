@@ -42,10 +42,12 @@ class ContextGuardTest(unittest.TestCase):
             return None
         return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
 
-    RUN_QUESTION = ("If a check, script, server or other run you started is still going, first ask the user "
-                    "through AskUserQuestion, once per run, whether it finishes in this session or stops now; "
-                    "until the answer, do not stop it, save or clear the context, and when it is to finish, save "
-                    "after its result.")
+    RUN_QUESTION = ("If a check, script, server or other run you started is still going: when the next session of "
+                    "this work starts by itself, ask nothing, since nobody may be there to answer; let a run finish "
+                    "whose result the work needs and save after it, keep open what the user asked to keep or the "
+                    "next step uses, and stop the rest. Otherwise first ask the user through AskUserQuestion, once "
+                    "per run, whether it finishes in this session or stops now; until the answer, do not stop it, "
+                    "save or clear the context, and when it is to finish, save after its result.")
 
     def test_default_threshold_first_note_asks_to_finish_the_change_in_hand(self):
         self.assertIsNone(self.get_note(340_000))

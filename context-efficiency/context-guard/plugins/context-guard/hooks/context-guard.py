@@ -64,9 +64,12 @@ def main():
     else:
         request = "Save the work state now: finish only the current edit, then save and stop."
     note = (f"Context guard: context is about {tokens // 1000}k tokens. {request} If a check, script, server "
-            "or other run you started is still going, first ask the user through AskUserQuestion, once per "
-            "run, whether it finishes in this session or stops now; until the answer, do not stop it, save or "
-            "clear the context, and when it is to finish, save after its result.")
+            "or other run you started is still going: when the next session of this work starts by itself, ask "
+            "nothing, since nobody may be there to answer; let a run finish whose result the work needs and "
+            "save after it, keep open what the user asked to keep or the next step uses, and stop the rest. "
+            "Otherwise first ask the user through AskUserQuestion, once per run, whether it finishes in this "
+            "session or stops now; until the answer, do not stop it, save or clear the context, and when it is "
+            "to finish, save after its result.")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
 
 

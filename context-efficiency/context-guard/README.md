@@ -15,9 +15,13 @@ finish the change in hand:
 
 > Context guard: context is about 360k tokens. Finish the change you are making in all files it belongs to and run
 > its check; start nothing after it. Then save the work state and stop. If a check, script, server or other run you
-> started is still going, first ask the user through AskUserQuestion, once per run, whether it finishes in this
-> session or stops now; until the answer, do not stop it, save or clear the context, and when it is to finish, save
-> after its result.
+> started is still going: when the next session of this work starts by itself, ask nothing, since nobody may be there
+> to answer; let a run finish whose result the work needs and save after it, keep open what the user asked to keep or
+> the next step uses, and stop the rest. Otherwise first ask the user through AskUserQuestion, once per run, whether
+> it finishes in this session or stops now; until the answer, do not stop it, save or clear the context, and when it
+> is to finish, save after its result.
+
+The next session starts by itself when a skill that saves the work has automatic sessions switched on.
 
 A note comes again once per band of `CONTEXT_GUARD_WARNING_STEP` tokens, with the defaults at 400k, 450k and so on.
 These later notes ask Claude to save now: "Save the work state now: finish only the current edit, then save and
