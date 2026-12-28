@@ -84,6 +84,76 @@ class HandoffTest(RepositoryTestCase):
                               "last automatic session started; auto mode stops without progress", error)
                 self.assertEqual(self.take_handoff(), "handoff: none\n")
 
+    def write_reported_review(self, statuses):
+        """Inits a review with its report done, auto on and one finding per id with the given status; returns the
+        work folder."""
+        work = self.write_one_group_review()
+        write_steps(work, ["triage", "baseline", "group-1", "seams", "fixes", "report"])
+        self.env["CLAUDE_CODE_SESSION_ID"] = "session-1"
+        self.write_statuses(work, statuses)
+        self.review("auto", "on")
+        return work
+
+    def write_statuses(self, work, statuses):
+        review = json.loads((work / "review.json").read_text(encoding="utf-8"))
+        findings = [{"id": finding_id, "status": status} for finding_id, status in statuses.items()]
+        review["sections"] = {"correctness": {"findings": findings}}
+        (work / "review.json").write_text(json.dumps(review), encoding="utf-8")
+
+    def test_handoff_after_the_report_goes_on_until_the_picked_fixes_are_made_and_reviewed(self):
+        work = self.write_reported_review({"B1": "open", "B2": "open", "B3": "open"})
+        self.write_statuses(work, {"B1": "fixed", "B2": "open", "B3": "open"})
+
+        self.assertIn("handoff: set;", self.review("handoff", "--fixes", "B2"))
+        self.assertIn("picked fixes still open: B2; continue makes them\n", self.review("status"))
+        self.stop_hook([])
+        self.assertEqual(self.take_handoff(), "handoff: go\n")
+
+        self.write_statuses(work, {"B1": "fixed", "B2": "fixed", "B3": "open"})
+        self.assertNotIn("picked fixes still open", self.review("status"))
+        self.assertIn("handoff: set;", self.review("handoff"))
+
+    def test_handoff_fixes_all_picks_every_open_finding(self):
+        work = self.write_reported_review({"B1": "open", "B2": "open", "B3": "skipped"})
+        self.write_statuses(work, {"B1": "fixed", "B2": "open", "B3": "skipped"})
+
+        self.review("handoff", "--fixes", "all")
+
+        self.assertIn("picked fixes still open: B2; continue makes them\n", self.review("status"))
+
+    def test_handoff_fixes_refuses_an_id_without_an_open_finding(self):
+        self.write_reported_review({"B1": "fixed", "B2": "open"})
+
+        for finding_id in ("B1", "Z9"):
+            with self.subTest(finding_id=finding_id):
+                error = self.read_review_error("handoff", "--fixes", "B2", finding_id)
+
+                self.assertIn(f"--fixes: no open finding {finding_id}", error)
+                self.assertNotIn("picked fixes still open", self.review("status"))
+
+    def test_handoff_after_the_report_refuses_while_the_user_picked_no_fix(self):
+        self.write_reported_review({"B1": "open"})
+
+        error = self.read_review_error("handoff")
+
+        self.assertIn("no handoff: the review is finished; to go on with fixes the user asked for, name them with "
+                      "--fixes", error)
+
+    def test_handoff_holds_only_for_running_tasks_that_are_not_kept(self):
+        running = [{"id": task_id, "type": "shell", "status": "running"} for task_id in ("b1", "b2")]
+        cases = (
+            (["--keep", "b1", "b2"], "handoff: go\n"),
+            (["--keep", "b1"], "handoff: held (1 background run(s) still going)\n"),
+            ([], "handoff: held (2 background run(s) still going)\n"),
+        )
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments):
+                self.start_auto_review()
+                self.review("handoff", *arguments)
+                self.stop_hook(running)
+
+                self.assertEqual(self.take_handoff(), expected)
+
     def test_handoff_goes_after_a_stop_hook_without_background_runs(self):
         self.start_auto_review()
 

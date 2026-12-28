@@ -11,7 +11,7 @@ from pathlib import Path
 from review_tool.errors import ReviewError
 from review_tool.git import SKILL_NAME
 from review_tool.patches import list_ready_fix_ids
-from review_tool.record import list_findings
+from review_tool.record import has_unreviewed_fixes, list_findings, list_open_finding_ids, list_picked_fixes
 from review_tool.work_folder import (
     find_work, get_cache_folder, load_review, load_state, lock_state, read_auto, save_state, write_json_file,
 )
@@ -64,6 +64,8 @@ def count_saved_work(work, state):
         "findings": sum(len(section.get("findings") or []) for section in sections),
         "judged files": sum(len(paths) for areas in judged for paths in areas.values()),
         "test checks": sum(len(section.get("mutations") or []) for section in sections),
+        "applied fixes": len(state["applied"]),
+        "closed findings": len(list_findings(review)) - len(list_open_finding_ids(review)),
     }
 
 
@@ -73,7 +75,9 @@ def get_handoff_refusal(work, state):
     if not auto.get("on"):
         return "automatic sessions are off"
     if "report" in state["steps"]:
-        return "the review is finished"
+        review = load_review(work)
+        if not list_picked_fixes(state, review) and not has_unreviewed_fixes(state, review):
+            return "the review is finished; to go on with fixes the user asked for, name them with --fixes"
     saved_before = auto.get("saved_at_handoff") or {}
     if all(count <= saved_before.get(kind, 0) for kind, count in count_saved_work(work, state).items()):
         return ("no step, fix, finding, judged file or test check saved since the last automatic session started; "
@@ -81,6 +85,18 @@ def get_handoff_refusal(work, state):
     if auto["max"] is not None and auto["sessions"] >= auto["max"]:
         return f"{auto['max']} automatic sessions in a row; run auto on to go on"
     return None
+
+
+def record_picked_fixes(work, ids):
+    """Records which findings the user asked to fix, so that the next session goes on with those still open."""
+    with lock_state(work):
+        state = load_state(work)
+        open_ids = list_open_finding_ids(load_review(work))
+        unknown = [] if ids == ["all"] else [finding_id for finding_id in ids if finding_id not in open_ids]
+        if unknown:
+            raise ReviewError(f"--fixes: no open finding {', '.join(unknown)}")
+        state["picked_fixes"] = open_ids if ids == ["all"] else ids
+        save_state(work, state)
 
 
 def run_handoff(arguments):
@@ -91,10 +107,13 @@ def run_handoff(arguments):
     if not session_id:
         raise ReviewError("handoff runs only inside a Claude Code session (no CLAUDE_CODE_SESSION_ID)")
     work = find_work(arguments)
+    if arguments.fixes:
+        record_picked_fixes(work, arguments.fixes)
     refusal = get_handoff_refusal(work, load_state(work))
     if refusal:
         raise ReviewError(f"no handoff: {refusal}")
-    marker = {"work": str(work), "created": datetime.datetime.now().isoformat(timespec="seconds"), "stop": None}
+    marker = {"work": str(work), "created": datetime.datetime.now().isoformat(timespec="seconds"), "stop": None,
+              "kept": arguments.keep}
     path = get_handoff_path(session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     oldest = time.time() - HANDOFF_MARKER_DAYS * 24 * 3600
@@ -227,7 +246,9 @@ def run_hook(arguments):
             path.unlink()
             return
         tasks = hook_input.get("background_tasks") or []
+        kept = marker.get("kept") or []
         running = sum(1 for task in tasks
-                      if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES)
+                      if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES
+                      and task.get("id") not in kept)
         stop = {"time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "background": running}
         write_json_file(path, {**marker, "stop": stop})

@@ -157,9 +157,11 @@ when managed settings block skills-directory plugins, use `/clear` and `/hey-rev
 
 Automatic sessions are off by default. With `auto on` (or the setup's Sessions answer), a session that reaches its
 stop runs `review.py handoff`; when the turn ends, the plugin clears the context and runs
-`/hey-review-my-work continue`, in the terminal and in the desktop app. It stops and waits for the user on a
-question, warning or manual check, an interrupted or failed turn, a session without a marked step, and after
-the number of sessions in a row that you set when Claude asks for a limit (none by default). It waits for the
-session's background runs to end before it clears. Handoff markers live in `~/.cache/hey-review-my-work/handoff/`.
+`/hey-review-my-work continue`, in the terminal and in the desktop app. It goes on while the fixes you asked for are
+applied and reviewed. It stops and waits for you when the report is done, when the review cannot go on without your
+answer, after an interrupted or failed turn or a session that saved nothing new, and after the number of sessions in
+a row that you set when Claude asks for a limit (none by default). The clear waits for the session's background runs
+to end, except programs kept open. Handoff markers live in `~/.cache/hey-review-my-work/handoff/`. A review that a
+`hey-lets-work` task with automatic sessions runs takes its setup from the task's plan and asks nothing.
 Automatic sessions need the plugin's mod; without it a marker is never taken and the session waits as with
 `auto off`.

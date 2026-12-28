@@ -105,6 +105,30 @@ def list_findings(review):
     return findings
 
 
+def list_open_finding_ids(review):
+    findings = list_findings(review) if isinstance(review, dict) else []
+    return [finding.get("id") for finding in findings if finding.get("status", "open") == "open"]
+
+
+def list_picked_fixes(state, review):
+    """Returns the ids of the findings the user asked to fix whose finding is still open; `handoff --fixes` records
+    them for the sessions after it."""
+    picked_ids = state.get("picked_fixes") or []
+    return [finding_id for finding_id in list_open_finding_ids(review) if finding_id in picked_ids]
+
+
+def has_unreviewed_fixes(state, review):
+    """Returns whether fixes of this review are in the user's files and no review has covered them. A review of
+    applied fixes never needs another one for its own fixes, since reviews of reviews would not end."""
+    return not state.get("fixes_of") and count_applied_fixes(state, review) > 0
+
+
+def count_applied_fixes(state, review):
+    """Returns how many findings have their fix in the user's files, applied from a patch or made by hand."""
+    findings = list_findings(review) if isinstance(review, dict) else []
+    return len({*state["applied"], *(finding.get("id") for finding in findings if finding.get("status") == "fixed")})
+
+
 def has_legacy_ids(review):
     """Returns whether review.json holds an area id or finding letter of the nine areas before the code areas."""
     if not isinstance(review, dict):

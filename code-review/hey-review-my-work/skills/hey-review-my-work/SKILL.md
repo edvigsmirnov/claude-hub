@@ -77,7 +77,8 @@ first:
 
 The words `continue` and `fix <IDs|all>` run § 3 from the next pending step and § 7. When `status` prints `applied
 fixes: not reviewed yet`, `continue` runs § 8; with findings still open, it first asks one question: Review the applied
-fixes (recommended; the open findings stay in the archive), or Fix more first. When `status` shows
+fixes (recommended; the open findings stay in the archive), or Fix more first. With automatic sessions on it does not
+ask: it makes the fixes of a `picked fixes still open:` line (§ 7), and without that line it runs § 8. When `status` shows
 `state: none` with `held:` lines, `continue` first asks one question: Take over the review of session `<id>`, last
 active `<time>`, or Start a new review. Recommend taking over only when that session was last active over 15
 minutes ago, and say in the option that two sessions working on one review overwrite each other's steps, so take
@@ -218,6 +219,12 @@ overview question and run `finish`.
    with the answers applied. Without a dialog tool, post the setup and a numbered list ending `Reply "go" for the
    recommended answers.` A question the request already answers offers that answer as the recommended one. Never ask
    about tools, methods or which areas are checked.
+
+   When a hey-lets-work task with `Sessions: auto` runs this review, ask none of these questions, since a dialog
+   stops the task until somebody answers it. Post the setup and go on with these answers: Scope as the task's plan
+   sets it; Goal from the plan; Classes confirmed for this review; Fields only those with saved criteria, naming the
+   others in the task's `notes/for-user.md`; no skipped area; Checks and Real use as recommended; Report page as the
+   user asked for before, else yes; Sessions automatic, without a limit; Earlier review rechecked.
    - **Scope**, always: "What should the review cover?" The proposed scope (its size in parts and sessions); a
      narrower fit (what it leaves out); "Pick parts" (then the part names as multi-select questions of at most four
      options each).
@@ -330,11 +337,13 @@ still for a whole group. Fixes wait for § 5, after every group is marked. For e
    line of `status` ends in `stop before it` (with `context now: unknown`, compare the context size you see with the
    growth and the budget that line and `status` print). The sessions `status` plans per group are a forecast, not a
    stop. At the stop:
-   - `status` shows `automatic sessions: on`, nothing from this session waits for the user or someone else (a
-     question, an important note or warning, a plan or scope change, a bug found on the way, a manual check) and no
-     check or background run of yours is still going: run `handoff` as the session's last command and post one
-     line, `Review session <k> of <n> done, <d> of <g> parts finished; the next one starts automatically.`, and
-     nothing else. When `handoff` refuses, post its reason and the line below instead.
+   - `status` shows `automatic sessions: on` and the next step can start without the user: run `handoff` as the
+     session's last command and post one line, `Review session <k> of <n> done, <d> of <g> parts finished; the next one starts automatically.`, and
+     nothing else. A note, a warning or a question that can wait is no reason to stop: a question for the user goes
+     into `questions` of `review.json`, anything else into `candidates.md`, and § 6 brings both to the user. Ask
+     nothing about runs still going: let a run finish when the review needs its result, stop the others, and name a
+     program that the user asked to keep or the next step uses with `handoff --keep <ID>`, the ID the Bash tool gave.
+     When `handoff` refuses, post its reason and the line below instead.
    - Otherwise: post what waits for the user, then one line, `Review session <k> of <n> done, <d> of <g> parts
      finished; run /hey-review-my-work-fresh-session (or /clear, then /hey-review-my-work continue).`, and nothing
      else.
@@ -436,7 +445,8 @@ few words, the check. Then read the files of that name in the project folders be
 (`../*/.claude/review-criteria/earlier-misses.md`): when one of them holds the same kind of miss, propose in the chat to
 add the check to the skill's own area file, since a miss in two projects is a gap of the skill and not of a project.
 Leave both questions out when a hey-lets-work task with `Review fixes: auto` runs this review, since a question would
-stop its automatic sessions; the report holds the overview and the checks.
+stop its automatic sessions; the report holds the overview and the checks. When that task has `Sessions: auto` too,
+the entries of `questions` go to its `notes/for-user.md` in place of the dialog.
 Run `mark report`. Apply no fix unless the user asks, or the hey-lets-work task that runs this review has `Review
 fixes: auto` in its plan header; automatic sessions alone are no permission.
 
@@ -460,11 +470,15 @@ all open findings, or the IDs typed in the free-text answer. Read `report.md` be
    on findings whose proof no longer shows the defect, `skipped` on those the user declined, with `skip`: `kind`
    `wrong` when the user calls the finding wrong, `declined` when they do not want it now, and `reason` in the user's
    words. Update `verdict`, `summary` and `verification`, rebuild, and republish a published page.
+   A context-size note during this work ends the session as § 3 step 5 says. With automatic sessions on, name the
+   findings the user asked to fix once, `handoff --fixes <IDs|all>`: `status` then lists those still open, and the
+   next session goes on with them. Under a hey-lets-work task, its own save and handoff carry them instead.
 6. Report applied IDs, proof and check results and anything left open. Never stage or commit. The review stays open
    while a question waits or the user may still pick fixes; after `apply all`, or when the user picks no more:
    - In a review of applied fixes (`status` prints `reviews the applied fixes of:`), run `finish`.
    - In any other review, § 8 follows. Under a hey-lets-work task, go on as its `actions/review.md` § Fixes says.
-     Otherwise close with one line: `Next is the review of the applied fixes; run /hey-review-my-work-fresh-session to
+     Otherwise, with automatic sessions on, run `handoff`, which starts that review in a fresh session; without them
+     close with one line: `Next is the review of the applied fixes; run /hey-review-my-work-fresh-session to
      start it.`
 
 ## 8. Review of the applied fixes

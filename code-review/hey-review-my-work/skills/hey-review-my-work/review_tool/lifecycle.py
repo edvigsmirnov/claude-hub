@@ -7,9 +7,8 @@ from review_tool.checks import get_tree_key, is_saved_criteria
 from review_tool.errors import NoWorkFolderError, ReviewError, ReviewHeldError
 from review_tool.file_classes import Classing, get_file_lens, read_text_sample
 from review_tool.git import list_working_files, run_git
-from review_tool.progress import (
-    count_applied_fixes, count_open_findings, get_review_state, has_unreviewed_fixes, is_unfinished_fix_review,
-)
+from review_tool.progress import count_open_findings, get_review_state, is_unfinished_fix_review
+from review_tool.record import count_applied_fixes, has_unreviewed_fixes
 from review_tool.runner_settings import tomllib
 from review_tool.scope import (
     SESSION_READ_TOKENS, add_reading_sizes, count_sessions, describe_changes, describe_conversion, describe_folder,

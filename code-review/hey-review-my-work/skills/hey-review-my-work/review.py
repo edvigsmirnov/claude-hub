@@ -39,9 +39,13 @@ Commands (run inside the reviewed repository or folder):
   progress           (for the plugin: the steps of this session's review and their states as JSON; writes nothing)
   auto [on [--max N] | off]   (automatic sessions for this review; off by default; at most N in a row,
                       without --max no limit)
-  handoff            (inside a Claude Code session: the plugin clears the context and continues the review when the
-                      turn ends; refused while auto is off, after the report, after --max N in a row, or when nothing new was
-                      saved since the last automatic session: a step, fix, finding, judged file or test check)
+  handoff [--fixes ID ... | --fixes all] [--keep ID ...]
+                     (inside a Claude Code session: the plugin clears the context and continues the review when the
+                      turn ends; refused while auto is off, after --max N in a row, or when nothing new was saved
+                      since the last automatic session: a step, fix, finding, judged file, test check, applied fix
+                      or closed finding. After the report it goes on only while a fix the user asked for is open,
+                      named once with --fixes, or while applied fixes have no review. It waits for running
+                      background work, except the runs named with --keep)
   handoff take --session ID --reason REASON [--empty-answer]  (for the plugin: prints none, go, held or dropped)
   hook stop          (Stop hook: records running background work in the session's handoff marker)
   check record COMMAND RESULT [--log FILE] | check list
@@ -196,6 +200,11 @@ def build_parser():
     handoff.add_argument("--reason", help="take: why the turn ended (answer, aborted, refusal, error), or reload"
                                           " when the plugin was loaded")
     handoff.add_argument("--empty-answer", action="store_true", help="take: the turn ended without answer text")
+    handoff.add_argument("--fixes", nargs="+", metavar="ID",
+                         help="set: the open findings the user asked to fix, or all, for a session that ends while"
+                              " fixes are applied")
+    handoff.add_argument("--keep", nargs="+", default=[], metavar="ID",
+                         help="set: background runs that stay open, by the ID the Bash tool gave, such as a server")
     handoff.set_defaults(handler=run_handoff)
 
     hook = commands.add_parser("hook", help="Claude Code hook: record running background work for a handoff")

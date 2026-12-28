@@ -15,9 +15,9 @@ hey-review-my-work sessions: long reviews and parallel sessions.
   and says which session it was.
 - fresh-session: clears the context and continues the open review.
   Without the plugin: /clear, then /hey-review-my-work continue.
-- auto on: each next session starts by itself. It stops when you are
-  needed (a question, a warning, a manual check), after a session that
-  saved nothing new, and at your limit (`auto on 5`: 5 in a row).
+- auto on: each next session starts by itself, also while fixes are
+  applied. It stops when it cannot go on without you, after a session
+  that saved nothing new, and at your limit (`auto on 5`: 5 in a row).
 - auto off: the default; you start each next session yourself.
 - plan panel: the parts done, in work and ahead, and how many fixes are
   ready, beside the chat. Opens by itself from two sessions on; under

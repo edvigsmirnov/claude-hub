@@ -10,7 +10,10 @@ from review_tool.criteria import get_field_area_id
 from review_tool.errors import NoWorkFolderError, ReviewError
 from review_tool.handoff import format_auto
 from review_tool.patches import list_patch_ids, list_ready_fix_ids
-from review_tool.record import AREAS, list_findings, print_triage_record, summarize_findings, upgrade_review
+from review_tool.record import (
+    AREAS, has_unreviewed_fixes, list_findings, list_picked_fixes, print_triage_record, summarize_findings,
+    upgrade_review,
+)
 from review_tool.sessions import (
     GROUP_STEP, get_session_number, list_done_group_sessions, plan_sessions, print_session_plan, read_context_budget,
     read_session_context_tokens,
@@ -205,18 +208,6 @@ def get_review_state(state, review):
     return "findings-open" if count_open_findings(review) else "fixed"
 
 
-def has_unreviewed_fixes(state, review):
-    """Returns whether fixes of this review are in the user's files and no review has covered them. A review of
-    applied fixes never needs another one for its own fixes, since reviews of reviews would not end."""
-    return not state.get("fixes_of") and count_applied_fixes(state, review) > 0
-
-
-def count_applied_fixes(state, review):
-    """Returns how many findings have their fix in the user's files, applied from a patch or made by hand."""
-    findings = list_findings(review) if isinstance(review, dict) else []
-    return len({*state["applied"], *(finding.get("id") for finding in findings if finding.get("status") == "fixed")})
-
-
 def is_unfinished_fix_review(state):
     """Returns whether this is a review of applied fixes without its report, so those fixes are still unreviewed."""
     return bool(state.get("fixes_of")) and "report" not in state["steps"]
@@ -272,6 +263,9 @@ def run_status(arguments):
     print_session_plan(state, review)
     patches = list_patch_ids(work)
     print(f"patches: {', '.join(patches) or 'none'}; applied: {', '.join(state['applied']) or 'none'}")
+    picked = list_picked_fixes(state, review)
+    if picked:
+        print(f"picked fixes still open: {', '.join(picked)}; continue makes them")
     if state.get("fixes_of"):
         print(f"reviews the applied fixes of: {state['fixes_of']}")
     elif has_unreviewed_fixes(state, review):
