@@ -18,8 +18,8 @@ A project can override rules in `.claude/workflow.md`.
   with their commands, rejected options.
 - notes/4.13.md, notes/4.md, 60 KB each: one file per step or phase:
   findings, research with sources, step decisions, closed plan text.
-- ACTIVE, one line: the task name when the branch does not name the
-  task (outside git, or several tasks on dev or main).
+- notes/for-user.md: what waits for you in automatic sessions.
+- ACTIVE: the task name when the branch does not name the task.
 - .pins/, one file per Claude Code that took a task: the task it works
   on, so /clear and other sessions in the folder never change it, and
   whether it runs a turn; a session waiting for a prompt holds nothing.

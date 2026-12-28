@@ -926,9 +926,9 @@ class HandoffTest(TaskFolderTest):
         (self.folder / "PLAN.md").write_text(plan, encoding="utf-8")
         self.save()
 
-    def handoff(self):
+    def handoff(self, *extra):
         """Run `handoff`; return its exit code, or its message when it exits with one, and its output."""
-        code, out, err = run_main("handoff", "--dir", str(self.root))
+        code, out, err = run_main("handoff", "--dir", str(self.root), *extra)
         self.assertEqual(err, "")
         return code, out
 
@@ -1036,6 +1036,20 @@ class HandoffTest(TaskFolderTest):
         self.stop("completed", "running")
         self.assertEqual(self.take(), "handoff: held (1 background run(s) still going)\n")
         self.assertEqual(self.take(), "handoff: dropped (no Stop hook record for the turn)\n")
+
+    def test_handoff_holds_only_for_running_tasks_that_are_not_kept(self):
+        cases = {
+            "all kept": (("--keep", "b0", "b1"), "handoff: go\n"),
+            "one kept": (("--keep", "b0"), "handoff: held (1 background run(s) still going)\n"),
+            "none kept": ((), "handoff: held (2 background run(s) still going)\n"),
+        }
+        for name, (arguments, expected) in cases.items():
+            with self.subTest(name):
+                self.add_log_entry()
+                self.assertEqual(self.handoff(*arguments)[0], 0)
+                self.stop("running", "running")
+
+                self.assertEqual(self.take(), expected)
 
     def test_held_handoff_goes_after_the_next_stop_without_background_runs(self):
         self.handoff()
@@ -1322,6 +1336,17 @@ class ResumeTest(TaskFolderTest):
     def resume(self, *extra):
         (self.tasks / "ACTIVE").write_text("sample\n")
         return run_main("resume", "--dir", str(self.root), *extra)
+
+    def test_names_the_open_items_for_the_user(self):
+        folder = write_task(self.tasks, "sample")
+        self.assertNotIn("For the user:", self.resume()[1])
+        (folder / "notes").mkdir()
+        (folder / "notes" / "for-user.md").write_text("# For the user\n\n- first\n  continued\n- second\n")
+
+        _, out, _ = self.resume()
+
+        self.assertIn("\nFor the user: 2 open item(s) in notes/for-user.md; show them at the next halt"
+                      " (SKILL.md § For the user).\n", out)
 
     def test_prints_header_current_phase_and_index(self):
         folder = write_task(self.tasks, "sample")

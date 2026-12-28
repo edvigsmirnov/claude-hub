@@ -107,6 +107,7 @@ REVIEW_FIXES_RULES = {
     "auto": "review fixes: auto (apply the saved patches; only an open question waits for the user)",
 }
 SESSIONS_FILE = "sessions.json"
+FOR_USER_FILE = "notes/for-user.md"
 SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]+$")
 SESSION_RECORD_DAYS = 30
 # Background task states that no longer run; any other state, known or not, holds the handoff.
@@ -740,6 +741,10 @@ def parse_inbox(lines):
     return entries
 
 
+def count_items_for_user(folder):
+    return sum(line.startswith("- ") for line in read_lines(folder / FOR_USER_FILE))
+
+
 def shorten(text, width):
     return text if len(text) <= width else text[:width - 3] + "..."
 
@@ -862,6 +867,11 @@ def build_resume(folder, holders, directory, with_status, session_name_line=None
         out += [f"- {entry}" for entry in entries]
         if entries:
             out.append("! Inbox not empty: place each item before the next step (SKILL.md § Inbox).")
+
+    open_items = count_items_for_user(folder)
+    if open_items:
+        out += ["", f"For the user: {open_items} open item(s) in {FOR_USER_FILE}; show them at the next halt"
+                    " (SKILL.md § For the user)."]
 
     log = read_log_entries(folder)
     out += ["", f"# LOG.md, last {LOG_LINES}", *log[-LOG_LINES:]]
@@ -1905,8 +1915,12 @@ def get_handoff_path(session_id):
     return get_cache_folder() / "handoff" / f"{session_id}.json"
 
 
-def build_handoff(directory, requested):
-    """Leave a marker that tells the plugin to clear the context and continue the task when this turn ends."""
+def build_handoff(directory, requested, kept_task_ids):
+    """Leave a marker that tells the plugin to clear the context and continue the task when this turn ends.
+
+    `kept_task_ids` are the background runs that stay open across the clear, such as a server or an emulator; every
+    other running one holds the handoff until it ends.
+    """
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not session_id:
         sys.exit("handoff runs only inside a Claude Code session (no CLAUDE_CODE_SESSION_ID)")
@@ -1918,7 +1932,8 @@ def build_handoff(directory, requested):
     path = get_handoff_path(session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     delete_old_records(path.parent)
-    write_json_file(path, {"task": str(folder), "created": format_utc(get_utc_now()), "stop": None})
+    write_json_file(path, {"task": str(folder), "created": format_utc(get_utc_now()), "stop": None,
+                           "kept": kept_task_ids})
     return ["handoff: set; when this turn ends, the plugin clears the context and runs /hey-lets-work continue"]
 
 
@@ -2019,8 +2034,10 @@ def record_handoff_stop(hook_input):
             path.unlink()
             return
         tasks = hook_input.get("background_tasks") or []
+        kept = marker.get("kept") or []
         running = sum(1 for task in tasks
-                      if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES)
+                      if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES
+                      and task.get("id") not in kept)
         write_json_file(path, {**marker, "stop": {"time": format_utc(get_utc_now()), "background": running,
                                                   "failed": hook_input.get("hook_event_name") == "StopFailure"}})
 
@@ -2281,6 +2298,8 @@ def main(argv=None):
     handoff.add_argument("--reason", help="take: why the turn ended (answer, aborted, refusal, error), or reload"
                                           " when the plugin was loaded")
     handoff.add_argument("--empty-answer", action="store_true", help="take: the turn ended without answer text")
+    handoff.add_argument("--keep", nargs="+", default=[], metavar="ID",
+                         help="set: background runs that stay open, by the ID the Bash tool gave, such as a server")
     args = parser.parse_args(argv)
     if args.command == "phase" and args.steps is not None and args.steps < 1:
         parser.error("phase close --steps needs a count of at least 1")
@@ -2356,7 +2375,7 @@ def main(argv=None):
             out = record_gate(folder, root, args.phase, args.verdict, normalize_scope(root, directory, args.paths))
     elif args.command == "handoff":
         if args.action == "set":
-            out = build_handoff(directory, args.task)
+            out = build_handoff(directory, args.task, args.keep)
         elif not args.session or not args.reason:
             parser.error("handoff take needs --session and --reason")
         else:

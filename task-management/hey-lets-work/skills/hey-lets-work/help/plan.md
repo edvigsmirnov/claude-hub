@@ -19,8 +19,8 @@ Readers: developers, later readers
 - Commit: `at step end` or `on request` (waits for "commit"); Push: yes/no
 - Sync: `at step end` or `on request` (waits for `/hey-lets-work-save`)
 - First estimate: written at setup; an added phase is compared with it.
-- Sessions: `auto` starts the next session by itself when one fills its
-  context, `auto, max 5` at most 5 in a row; `manual` (default) waits.
+- Sessions: `auto` starts the next session by itself and keeps questions
+  for the next stop; `auto, max 5`: 5 in a row; `manual` (default) waits.
 - Review fixes: `ask` (default) stops after a review with findings, so you
   pick what to fix; `auto` fixes them and goes on.
 - Readers: who reads the texts the task writes; asked at setup when the
