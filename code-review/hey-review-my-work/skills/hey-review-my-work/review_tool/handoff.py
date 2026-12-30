@@ -112,9 +112,9 @@ def run_handoff(arguments):
     refusal = get_handoff_refusal(work, load_state(work))
     if refusal:
         raise ReviewError(f"no handoff: {refusal}")
-    marker = {"work": str(work), "created": datetime.datetime.now().isoformat(timespec="seconds"), "stop": None,
-              "kept": arguments.keep}
     path = get_handoff_path(session_id)
+    marker = {"work": str(work), "created": datetime.datetime.now().isoformat(timespec="seconds"), "stop": None,
+              "kept": arguments.keep, "asked": read_handoff_marker(path).get("asked") or []}
     path.parent.mkdir(parents=True, exist_ok=True)
     oldest = time.time() - HANDOFF_MARKER_DAYS * 24 * 3600
     for old_marker in path.parent.glob("*.json"):
@@ -157,9 +157,9 @@ def decide_handoff(path, reason, is_answer_empty):
     if reason == "reload" and marker.get("held") and marker.get("stop") is None:
         return "none"
     refusal = get_marker_refusal(marker, reason, is_answer_empty)
-    if refusal is None and marker["stop"].get("background"):
+    if refusal is None and marker["stop"].get("running"):
         write_json_file(path, {**marker, "stop": None, "held": True})
-        return f"held ({marker['stop']['background']} background run(s) still going)"
+        return f"held (waits for: {'; '.join(marker['stop']['running'])})"
     work = Path(marker.get("work") or "")
     if refusal is None and not (work / "state.json").is_file():
         refusal = f"no review work folder {work}"
@@ -221,19 +221,48 @@ FINISHED_TASK_STATES = {"completed", "failed", "killed", "stopped"}
 # every publish, so a running monitor never holds the handoff.
 WATCHER_TASK_TYPES = {"monitor"}
 
+RUN_NAME_WIDTH = 80
+RUN_COMMAND_WIDTH = 300
+RUNNING_COMMANDS_QUESTION = """Automatic sessions, not a message from the user: the next session starts only after \
+these background commands have ended:
+{runs}
+Decide for each one:
+- Nothing needs its result, as with a hung search or a loop that waits for something finished: stop it with TaskStop.
+- It stays open for the next session, as with a build, a server or an Editor: run `review.py handoff --keep` with the \
+ID of every command that stays open.
+- This session needs its result: leave it running. When the result arrives, save it and run `review.py handoff` again.
+Then end the turn with the same one line as before."""
+
 # A plugin that loads this soon after a turn end stands in for the plugin version it replaced, which could not finish
 # the handoff; a session that is opened again later never goes on by itself.
 RELOAD_AGE_MAX_SECONDS = 60
 HANDOFF_MARKER_DAYS = 30
 
 
+def shorten(text, width):
+    line = " ".join(text.split())
+    return line if len(line) <= width else line[:width - 3] + "..."
+
+
+def get_run_name(run):
+    return shorten(run.get("description") or run.get("command") or run["id"], RUN_NAME_WIDTH)
+
+
+def describe_run(run):
+    command = shorten(run.get("command") or "", RUN_COMMAND_WIDTH)
+    return f"- {run['id']}: {get_run_name(run)}" + (f" | {command}" if command else "")
+
+
 def run_hook(arguments):
-    """Stop hook: records in this session's handoff marker how many background runs are still going, and deletes a
+    """Stop hook: records in this session's handoff marker which background runs are still going, and deletes a
     marker that an earlier turn used.
 
-    Silent and successful in every case, so a session without a marker or with a bad input is never disturbed.
+    Runs that hold the handoff are put to Claude as a question, which prolongs the turn. Each run is asked about once,
+    so that a run Claude leaves running cannot prolong the turn again.
+
+    Successful in every case, and silent without a marker or with a bad input, so that no other session is disturbed.
     """
-    with contextlib.suppress(OSError, ValueError, UnicodeDecodeError, TypeError, AttributeError, ReviewError):
+    with contextlib.suppress(OSError, ValueError, UnicodeDecodeError, TypeError, AttributeError, KeyError, ReviewError):
         hook_input = json.load(sys.stdin)
         session_id = hook_input.get("session_id")
         if not isinstance(session_id, str) or not session_id:
@@ -247,8 +276,14 @@ def run_hook(arguments):
             return
         tasks = hook_input.get("background_tasks") or []
         kept = marker.get("kept") or []
-        running = sum(1 for task in tasks
-                      if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES
-                      and task.get("id") not in kept)
-        stop = {"time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "background": running}
-        write_json_file(path, {**marker, "stop": stop})
+        running = [task for task in tasks
+                   if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES
+                   and task.get("id") not in kept]
+        asked = marker.get("asked") or []
+        unasked = [run for run in running if run["id"] not in asked]
+        stop = {"time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "running": [get_run_name(run) for run in running]}
+        write_json_file(path, {**marker, "asked": asked + [run["id"] for run in unasked], "stop": stop})
+        if unasked:
+            question = RUNNING_COMMANDS_QUESTION.format(runs="\n".join(map(describe_run, unasked)))
+            print(json.dumps({"decision": "block", "reason": question}))

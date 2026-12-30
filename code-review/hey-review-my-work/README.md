@@ -155,13 +155,14 @@ heavy checks, and runs them with fewer workers or a memory limit when it is shor
 `/hey-review-my-work-fresh-session` and the plan panel are parts of a mod and need a Claude Code version with mods; without them, or
 when managed settings block skills-directory plugins, use `/clear` and `/hey-review-my-work continue`.
 
-Automatic sessions are off by default. With `auto on` (or the setup's Sessions answer), a session that reaches its
-stop runs `review.py handoff`; when the turn ends, the plugin clears the context and runs
-`/hey-review-my-work continue`, in the terminal and in the desktop app. It goes on while the fixes you asked for are
-applied and reviewed. It stops and waits for you when the report is done, when the review cannot go on without your
-answer, after an interrupted or failed turn or a session that saved nothing new, and after the number of sessions in
-a row that you set when Claude asks for a limit (none by default). The clear waits for the session's background runs
-to end, except programs kept open. Handoff markers live in `~/.cache/hey-review-my-work/handoff/`. A review that a
-`hey-lets-work` task with automatic sessions runs takes its setup from the task's plan and asks nothing.
+Automatic sessions are off by default. With `auto on` (or the setup's Sessions answer), a session that reaches its stop
+runs `review.py handoff`; when the turn ends, the plugin clears the context and runs `/hey-review-my-work continue`, in
+the terminal and in the desktop app. It goes on while the fixes you asked for are applied and reviewed. It stops and
+waits for you when the report is done, when the review cannot go on without your answer, after an interrupted or failed
+turn or a session that saved nothing new, and after the number of sessions in a row that you set when Claude asks for a
+limit (none by default). When background commands still run at the end of a session, Claude gets their list once and
+stops each one, keeps it open for the next session or waits for its result; while the session waits, a notice names the
+commands. Handoff markers live in `~/.cache/hey-review-my-work/handoff/`. A review that a `hey-lets-work` task with
+automatic sessions runs takes its setup from the task's plan and asks nothing.
 Automatic sessions need the plugin's mod; without it a marker is never taken and the session waits as with
 `auto off`.

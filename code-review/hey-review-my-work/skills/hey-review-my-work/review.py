@@ -47,7 +47,8 @@ Commands (run inside the reviewed repository or folder):
                       named once with --fixes, or while applied fixes have no review. It waits for running
                       background work, except the runs named with --keep)
   handoff take --session ID --reason REASON [--empty-answer]  (for the plugin: prints none, go, held or dropped)
-  hook stop          (Stop hook: records running background work in the session's handoff marker)
+  hook stop          (Stop hook: records running background work in the session's handoff marker and asks Claude
+                      once about each command that holds the handoff)
   check record COMMAND RESULT [--log FILE] | check list
   artifact SLUG VERSION
   worktree create [--base] [--sparse [PATH ...]] | reset | link PATH ... | remove

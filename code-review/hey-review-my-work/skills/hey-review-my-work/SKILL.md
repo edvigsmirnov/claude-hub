@@ -343,7 +343,9 @@ still for a whole group. Fixes wait for § 5, after every group is marked. For e
      into `questions` of `review.json`, anything else into `candidates.md`, and § 6 brings both to the user. Ask
      nothing about runs still going: let a run finish when the review needs its result, stop the others, and name a
      program that the user asked to keep or the next step uses with `handoff --keep <ID>`, the ID the Bash tool gave.
-     When `handoff` refuses, post its reason and the line below instead.
+     Commands still running at the turn end, also ones that Claude Code moved to the background or an earlier session
+     left, come back as a message with their IDs: stop, keep or wait for each as it says, since a hung one holds the
+     next session forever. When `handoff` refuses, post its reason and the line below instead.
    - Otherwise: post what waits for the user, then one line, `Review session <k> of <n> done, <d> of <g> parts
      finished; run /hey-review-my-work-fresh-session (or /clear, then /hey-review-my-work continue).`, and nothing
      else.

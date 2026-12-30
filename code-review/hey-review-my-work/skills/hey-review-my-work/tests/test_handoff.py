@@ -29,6 +29,12 @@ class HandoffTest(RepositoryTestCase):
                                  "background_tasks": background_tasks})
         return self.review("hook", "stop", input_text=hook_input)
 
+    def read_question_runs(self, background_tasks):
+        """Runs the Stop hook, which has to ask Claude; returns the lines of its question that name a command."""
+        answer = json.loads(self.stop_hook(background_tasks))
+        self.assertEqual(answer["decision"], "block")
+        return [line for line in answer["reason"].splitlines() if line.startswith("- b")]
+
     def take_handoff(self, reason="answer", *extra):
         return self.review("handoff", "take", "--session", "session-1", "--reason", reason, *extra)
 
@@ -143,8 +149,8 @@ class HandoffTest(RepositoryTestCase):
         running = [{"id": task_id, "type": "shell", "status": "running"} for task_id in ("b1", "b2")]
         cases = (
             (["--keep", "b1", "b2"], "handoff: go\n"),
-            (["--keep", "b1"], "handoff: held (1 background run(s) still going)\n"),
-            ([], "handoff: held (2 background run(s) still going)\n"),
+            (["--keep", "b1"], "handoff: held (waits for: b2)\n"),
+            ([], "handoff: held (waits for: b1; b2)\n"),
         )
         for arguments, expected in cases:
             with self.subTest(arguments=arguments):
@@ -257,9 +263,45 @@ class HandoffTest(RepositoryTestCase):
         self.review("handoff")
         self.stop_hook([{"id": "b1", "type": "shell", "status": "running", "command": "sleep 30"}])
 
-        self.assertEqual(self.take_handoff(), "handoff: held (1 background run(s) still going)\n")
+        self.assertEqual(self.take_handoff(), "handoff: held (waits for: sleep 30)\n")
 
         self.stop_hook([{"id": "b1", "type": "shell", "status": "completed"}])
+        self.assertEqual(self.take_handoff(), "handoff: go\n")
+
+    def test_stop_hook_asks_claude_about_each_running_command_with_its_id_and_command(self):
+        self.start_auto_review()
+        self.review("handoff", "--keep", "b3")
+
+        runs = self.read_question_runs([
+            {"id": "b1", "type": "shell", "status": "running", "description": "Search the assets",
+             "command": "cd /work;\ncat $(git ls-files)"},
+            {"id": "b2", "type": "shell", "status": "running", "command": "sleep 900"},
+            {"id": "b3", "type": "shell", "status": "running", "command": "make build"},
+            {"id": "b4", "type": "shell", "status": "completed", "command": "make lint"},
+        ])
+
+        self.assertEqual(runs, ["- b1: Search the assets | cd /work; cat $(git ls-files)", "- b2: sleep 900 | sleep 900"])
+
+    def test_stop_hook_asks_only_once_about_a_command_also_after_another_handoff(self):
+        first, second = ({"id": task_id, "type": "shell", "status": "running"} for task_id in ("b1", "b2"))
+        self.start_auto_review()
+        self.review("handoff")
+        self.assertEqual(self.read_question_runs([first]), ["- b1: b1"])
+        self.assertEqual(self.stop_hook([first]), "")
+        self.review("handoff")
+        self.assertEqual(self.stop_hook([first]), "")
+
+        self.assertEqual(self.read_question_runs([first, second]), ["- b2: b2"])
+
+    def test_handoff_goes_when_the_command_was_kept_after_the_question(self):
+        running = [{"id": "b1", "type": "shell", "status": "running"}]
+        self.start_auto_review()
+        self.review("handoff")
+        self.read_question_runs(running)
+        self.review("handoff", "--keep", "b1")
+
+        self.assertEqual(self.stop_hook(running), "")
+
         self.assertEqual(self.take_handoff(), "handoff: go\n")
 
     def test_handoff_goes_while_only_monitors_run(self):
@@ -384,7 +426,7 @@ class HandoffTest(RepositoryTestCase):
         self.start_auto_review()
         self.review("handoff")
         self.stop_hook([{"id": "b1", "status": "running"}])
-        self.assertEqual(self.take_handoff(), "handoff: held (1 background run(s) still going)\n")
+        self.assertEqual(self.take_handoff(), "handoff: held (waits for: b1)\n")
 
         self.assertEqual(self.take_handoff("reload"), "handoff: none\n")
         self.stop_hook([])
