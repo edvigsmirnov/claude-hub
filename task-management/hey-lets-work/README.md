@@ -81,9 +81,10 @@ turn ends, the plugin clears the context and runs `/hey-lets-work continue`, in 
 app. It stops and waits for you at an approval the plan asks for, when no step can go on without your answer or
 permission, after an interrupted or failed turn or a session that added no `LOG.md` line, and after `<n>` sessions
 in a row when the plan says `Sessions: auto, max <n>`; Claude asks whether to set such a limit. Questions, warnings
-and proposals that can wait are collected in the task's `notes/for-user.md` and shown at the next stop. The
-clear waits for the session's background runs to end, except programs kept open for you or the next step. Handoff
-markers live in `~/.cache/hey-lets-work/handoff/`.
+and proposals that can wait are collected in the task's `notes/for-user.md` and shown at the next stop. When
+background commands still run at the end of a session, Claude gets their list once and stops each one, keeps it open
+for the next session or waits for its result; while the session waits, a notice names the commands. Handoff markers
+live in `~/.cache/hey-lets-work/handoff/`.
 
 A review inside a task that finds problems stops and asks which ones to fix, also in automatic sessions. With `Review
 fixes: auto` in the plan header (or the start question's answer), it applies the fixes and goes on. Either way, the

@@ -845,6 +845,19 @@ class HookTest(SessionTaskTest):
         pin = self.own_pin()
         self.assertEqual((pin["busy"], pin["turn_end"]), (False, "2026-12-15T18:33:00"))
 
+    def test_stop_keeps_own_pin_busy_while_it_asks_claude_about_a_running_command(self):
+        self.pin(self.session, "pinned")
+        self.act_as(self.session)
+        marker = taskview.get_handoff_path("session-1")
+        marker.parent.mkdir(parents=True)
+        marker.write_text('{"task": "", "stop": null, "kept": []}\n', encoding="utf-8")
+        hook_input = {"session_id": "session-1", "hook_event_name": "Stop", "cwd": str(self.root),
+                      "background_tasks": [{"id": "b1", "status": "running"}]}
+        with unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(hook_input))):
+            code, out, _ = run_main("hook", "stop")
+
+        self.assertEqual((code, json.loads(out)["decision"], self.own_pin()["busy"]), (0, "block", True))
+
     def test_stop_of_unpinned_session_writes_no_pin(self):
         self.act_as(self.session)
         self.assertIsNone(self.run_hook("stop"))
@@ -933,14 +946,20 @@ class HandoffTest(TaskFolderTest):
         return code, out
 
     def stop(self, *statuses, tasks=None, event="Stop"):
-        """Run the hook of this event with background tasks of these statuses, or with the given task records."""
+        """Run the hook of this event with background tasks of these statuses, or with the given task records; return
+        the question it asks Claude, or None."""
         if tasks is None:
             tasks = [{"id": f"b{n}", "status": status} for n, status in enumerate(statuses)]
         hook_input = {"session_id": "session-1", "hook_event_name": event, "cwd": str(self.root),
                       "background_tasks": tasks}
         with unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(hook_input))):
             code, out, err = run_main("hook", "stop")
-        self.assertEqual((code, out, err), (0, "", ""))
+        self.assertEqual((code, err), (0, ""))
+        if not out:
+            return None
+        answer = json.loads(out)
+        self.assertEqual(answer["decision"], "block")
+        return answer["reason"]
 
     def take(self, reason="answer", *extra):
         code, out, err = run_main("handoff", "take", "--session", "session-1", "--reason", reason, *extra)
@@ -1034,14 +1053,14 @@ class HandoffTest(TaskFolderTest):
     def test_handoff_holds_while_a_background_run_goes_and_keeps_the_marker(self):
         self.handoff()
         self.stop("completed", "running")
-        self.assertEqual(self.take(), "handoff: held (1 background run(s) still going)\n")
+        self.assertEqual(self.take(), "handoff: held (waits for: b1)\n")
         self.assertEqual(self.take(), "handoff: dropped (no Stop hook record for the turn)\n")
 
     def test_handoff_holds_only_for_running_tasks_that_are_not_kept(self):
         cases = {
             "all kept": (("--keep", "b0", "b1"), "handoff: go\n"),
-            "one kept": (("--keep", "b0"), "handoff: held (1 background run(s) still going)\n"),
-            "none kept": ((), "handoff: held (2 background run(s) still going)\n"),
+            "one kept": (("--keep", "b0"), "handoff: held (waits for: b1)\n"),
+            "none kept": ((), "handoff: held (waits for: b0; b1)\n"),
         }
         for name, (arguments, expected) in cases.items():
             with self.subTest(name):
@@ -1050,6 +1069,55 @@ class HandoffTest(TaskFolderTest):
                 self.stop("running", "running")
 
                 self.assertEqual(self.take(), expected)
+
+    def test_stop_hook_asks_claude_about_each_running_command_with_its_id_and_command(self):
+        self.handoff("--keep", "b3")
+        question = self.stop(tasks=[
+            {"id": "b1", "type": "shell", "status": "running", "description": "Search the assets",
+             "command": "cd /work;\ncat $(git ls-files)"},
+            {"id": "b2", "type": "shell", "status": "running", "command": "sleep 900"},
+            {"id": "b3", "type": "shell", "status": "running", "command": "make build"},
+            {"id": "b4", "type": "shell", "status": "completed", "command": "make lint"},
+        ])
+
+        self.assertEqual([line for line in question.splitlines() if line.startswith("- b")],
+                         ["- b1: Search the assets | cd /work; cat $(git ls-files)", "- b2: sleep 900 | sleep 900"])
+
+    def test_held_handoff_names_the_commands_it_waits_for(self):
+        self.handoff()
+        self.stop(tasks=[{"id": "b1", "status": "running", "description": "Search the assets", "command": "grep x"},
+                         {"id": "b2", "status": "running", "command": "x" * 81}])
+
+        self.assertEqual(self.take(), f"handoff: held (waits for: Search the assets; {'x' * 77}...)\n")
+
+    def test_stop_hook_asks_only_once_about_a_command_also_after_another_handoff(self):
+        self.handoff()
+        self.assertIsNotNone(self.stop("running"))
+        self.assertIsNone(self.stop("running"))
+        self.handoff()
+        self.assertIsNone(self.stop("running"))
+
+        question = self.stop("running", "running")
+
+        self.assertEqual([line for line in question.splitlines() if line.startswith("- b")], ["- b1: b1"])
+
+    def test_handoff_goes_when_the_command_was_stopped_or_kept_after_the_question(self):
+        cases = {"stopped": ((), ("killed",)), "kept": (("--keep", "b0"), ("running",))}
+        for name, (arguments, statuses) in cases.items():
+            with self.subTest(name):
+                self.add_log_entry()
+                self.handoff()
+                self.stop("running")
+                if arguments:
+                    self.handoff(*arguments)
+                self.stop(*statuses)
+
+                self.assertEqual(self.take(), "handoff: go\n")
+
+    def test_stop_hook_asks_nothing_after_a_failed_turn(self):
+        self.handoff()
+
+        self.assertIsNone(self.stop("running", event="StopFailure"))
 
     def test_held_handoff_goes_after_the_next_stop_without_background_runs(self):
         self.handoff()
@@ -1155,7 +1223,7 @@ class HandoffTest(TaskFolderTest):
     def test_held_handoff_outlasts_a_plugin_reload_and_goes_at_the_next_turn_end(self):
         self.handoff()
         self.stop("running")
-        self.assertEqual(self.take(), "handoff: held (1 background run(s) still going)\n")
+        self.assertEqual(self.take(), "handoff: held (waits for: b0)\n")
         self.assertEqual(self.take("reload"), "handoff: none\n")
         self.stop("completed")
         self.assertEqual(self.take(), "handoff: go\n")

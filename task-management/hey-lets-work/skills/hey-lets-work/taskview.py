@@ -115,6 +115,17 @@ FINISHED_TASK_STATES = {"completed", "failed", "killed", "stopped"}
 # Monitors watch for events until they are stopped, such as the live-update monitors the artifacts server arms on
 # every publish, so a running monitor never holds the handoff.
 WATCHER_TASK_TYPES = {"monitor"}
+RUN_NAME_WIDTH = 80
+RUN_COMMAND_WIDTH = 300
+RUNNING_COMMANDS_QUESTION = """Automatic sessions, not a message from the user: the next session starts only after \
+these background commands have ended:
+{runs}
+Decide for each one:
+- Nothing needs its result, as with a hung search or a loop that waits for something finished: stop it with TaskStop.
+- It stays open for the next session, as with a build, a server or an Editor: name it in STATUS.md, then run \
+`taskview.py handoff --keep` with the ID of every command that stays open.
+- This session needs its result: leave it running. When the result arrives, save it and run `taskview.py handoff` again.
+Then end the turn with the same one line as before."""
 # A plugin that loads this soon after a turn end stands in for the plugin version it replaced, which could not finish
 # the handoff; a session that is opened again later never goes on by itself.
 RELOAD_AGE_MAX_SECONDS = 60
@@ -1933,7 +1944,7 @@ def build_handoff(directory, requested, kept_task_ids):
     path.parent.mkdir(parents=True, exist_ok=True)
     delete_old_records(path.parent)
     write_json_file(path, {"task": str(folder), "created": format_utc(get_utc_now()), "stop": None,
-                           "kept": kept_task_ids})
+                           "kept": kept_task_ids, "asked": read_handoff_marker(path).get("asked") or []})
     return ["handoff: set; when this turn ends, the plugin clears the context and runs /hey-lets-work continue"]
 
 
@@ -1961,9 +1972,9 @@ def take_handoff(session_id, reason, is_answer_empty):
     folder = Path(marker.get("task") or "")
     has_task = (folder / "PLAN.md").is_file()
     refusal = get_marker_refusal(marker, reason, is_answer_empty)
-    if refusal is None and marker["stop"].get("background"):
+    if refusal is None and marker["stop"].get("running"):
         write_json_file(path, {**marker, "stop": None, "held": True})
-        return [f"handoff: held ({marker['stop']['background']} background run(s) still going)"]
+        return [f"handoff: held (waits for: {'; '.join(marker['stop']['running'])})"]
     if refusal is None and not has_task:
         refusal = f"no task folder {folder}"
     if refusal is None:
@@ -2018,28 +2029,49 @@ def get_marker_refusal(marker, reason, is_answer_empty):
     return None
 
 
+def get_run_name(run):
+    return shorten(" ".join((run.get("description") or run.get("command") or run["id"]).split()), RUN_NAME_WIDTH)
+
+
+def describe_run(run):
+    command = shorten(" ".join((run.get("command") or "").split()), RUN_COMMAND_WIDTH)
+    return f"- {run['id']}: {get_run_name(run)}" + (f" | {command}" if command else "")
+
+
 def record_handoff_stop(hook_input):
-    """Record in this session's handoff marker how many background runs still go at the turn end and whether the turn
-    failed; delete a marker that an earlier turn used. Silent on any bad input, so a session without a marker is never
-    disturbed."""
-    with contextlib.suppress(OSError, ValueError, UnicodeDecodeError, TypeError, AttributeError):
+    """Record in this session's handoff marker which background runs still go at the turn end and whether the turn
+    failed; delete a marker that an earlier turn used.
+
+    Return the question to Claude about the runs that hold the handoff, or None when there is none to ask about. Each
+    run is asked about once, so that a run Claude leaves running cannot prolong the turn again. Silent on any bad
+    input, so a session without a marker is never disturbed.
+    """
+    with contextlib.suppress(OSError, ValueError, UnicodeDecodeError, TypeError, AttributeError, KeyError):
         session_id = hook_input.get("session_id")
         if not isinstance(session_id, str) or not SESSION_ID_PATTERN.match(session_id):
-            return
+            return None
         path = get_handoff_path(session_id)
         if not path.is_file():
-            return
+            return None
         marker = json.loads(path.read_text(encoding="utf-8"))
         if marker.get("taken"):
             path.unlink()
-            return
+            return None
         tasks = hook_input.get("background_tasks") or []
         kept = marker.get("kept") or []
-        running = sum(1 for task in tasks
-                      if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES
-                      and task.get("id") not in kept)
-        write_json_file(path, {**marker, "stop": {"time": format_utc(get_utc_now()), "background": running,
-                                                  "failed": hook_input.get("hook_event_name") == "StopFailure"}})
+        running = [task for task in tasks
+                   if task.get("status") not in FINISHED_TASK_STATES and task.get("type") not in WATCHER_TASK_TYPES
+                   and task.get("id") not in kept]
+        has_failed = hook_input.get("hook_event_name") == "StopFailure"
+        asked = marker.get("asked") or []
+        # Claude Code reads no answer of a hook after a failed turn.
+        unasked = [] if has_failed else [run for run in running if run["id"] not in asked]
+        write_json_file(path, {**marker, "asked": asked + [run["id"] for run in unasked],
+                               "stop": {"time": format_utc(get_utc_now()), "failed": has_failed,
+                                        "running": [get_run_name(run) for run in running]}})
+        if unasked:
+            return RUNNING_COMMANDS_QUESTION.format(runs="\n".join(map(describe_run, unasked)))
+    return None
 
 
 def build_switch(directory, slug):
@@ -2207,8 +2239,10 @@ def build_prompt_hook(hook_input):
 
 def build_stop_hook(hook_input):
     """Mark this session's pin idle: its turn ended and it waits for a prompt, so it holds the task for no one.
-    Record the background runs still going in the session's handoff marker."""
-    record_handoff_stop(hook_input)
+    When background runs hold the session's handoff, ask Claude about them instead, which prolongs the turn."""
+    question = record_handoff_stop(hook_input)
+    if question is not None:
+        return [json.dumps({"decision": "block", "reason": question})]
     tasks, own_pin = read_own_pin(hook_input)
     if own_pin is not None:
         write_pin(tasks, {**own_pin, "busy": False, "turn_end": format_utc(get_utc_now())})
