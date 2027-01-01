@@ -72,7 +72,8 @@ class LinuxTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.proc = Path(folder.name)
-        self.system = Linux(self.proc)
+        self.control_groups = self.proc / "control-groups"
+        self.system = Linux(self.proc, self.control_groups)
 
     def add_process(self, pid, **files):
         folder = self.proc / str(pid)
@@ -84,6 +85,29 @@ class LinuxTest(unittest.TestCase):
         (self.proc / "meminfo").write_text(
             "MemTotal: 16 kB\nMemFree: 1 kB\nMemAvailable: 7 kB\nSwapTotal: 32 kB\nSwapFree: 25 kB\nHugePages_Total: 0\n")
         self.assertEqual(self.system.read_memory(), Memory(16 * 1024, 7 * 1024, 32 * 1024, 25 * 1024))
+
+    def write_pressure(self, path, percent):
+        path.parent.mkdir(parents=True)
+        path.write_text(f"some avg10=90.00 avg60=3.00 avg300=4.00 total=9\n"
+                        f"full avg10={percent} avg60=1.00 avg300=2.00 total=8\n")
+
+    def test_the_memory_pressure_is_that_of_the_user_where_users_have_a_group(self):
+        user_group = "user.slice/user-1000.slice/user@1000.service"
+        self.write_pressure(self.control_groups / user_group / "memory.pressure", "74.02")
+        self.write_pressure(self.proc / "pressure" / "memory", "12.50")
+        cases = {
+            f"/{user_group}/app.slice/run-1.scope": 74.02,
+            f"/{user_group}": 74.02,
+            "/system.slice/ssh.service": 12.5,
+        }
+        (self.proc / "self").mkdir()
+        for group, expected in cases.items():
+            with self.subTest(group=group):
+                (self.proc / "self" / "cgroup").write_text(f"0::{group}\n")
+                self.assertEqual(self.system.read_memory_pressure(), expected)
+
+    def test_the_memory_pressure_is_0_where_the_system_does_not_tell_it(self):
+        self.assertEqual(self.system.read_memory_pressure(), 0.0)
 
     def test_a_process_counts_its_own_and_shared_memory_and_swap_without_files(self):
         stat = f"601 (a) b) S 501 {' '.join(map(str, range(5, 22)))} 8400 0"

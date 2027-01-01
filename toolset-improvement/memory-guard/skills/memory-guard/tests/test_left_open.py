@@ -16,6 +16,7 @@ class ReminderTest(MemoryCase):
         self.start_patch(mock.patch.object(remind_left_open, "get_system", lambda: self.system))
         self.add_session(OWN, "own")
         self.add_session(OTHER, "map-editor")
+        self.system.available_gb = 3.9
 
     def run_reminder(self, now=10_000, **fields):
         """Returns the reason that keeps Claude going, or None when the turn may end."""
@@ -29,6 +30,13 @@ class ReminderTest(MemoryCase):
     def test_a_program_this_session_left_open_is_named_with_its_memory(self):
         self.add_process(601, "Unity", 5.5, claude_pid=OWN)
         self.assertIn("This session left open: Unity (5.5 GB).", self.run_reminder())
+
+    def test_the_question_comes_only_below_a_quarter_of_the_memory(self):
+        self.add_process(601, "Unity", 5.5, claude_pid=OWN)
+        self.system.available_gb = 4
+        self.assertIsNone(self.run_reminder())
+        self.system.available_gb = 3.9
+        self.assertIn("Memory is short: 3.9 of 16.0 GB of memory available", self.run_reminder())
 
     def test_a_reply_in_another_alphabet_does_not_keep_the_question_away(self):
         self.add_process(601, "Unity", 5.5, claude_pid=OWN)

@@ -17,15 +17,20 @@ from memory_guard.systems import GIGABYTE, Memory, Origin, Process
 
 
 class FakeSystem:
-    """16 GB of memory, of which available_gb are free, and 8 GB of swap. No process runs until a test adds one."""
+    """16 GB of memory and 8 GB of swap, available_gb and swap_free_gb of them left. A test adds the processes."""
 
     def __init__(self, available_gb=12.0):
         self.available_gb = available_gb
+        self.swap_free_gb = 6.0
+        self.pressure_percent = 0.0
         self.processes = {}
         self.origins = {}
 
     def read_memory(self):
-        return Memory(16 * GIGABYTE, int(self.available_gb * GIGABYTE), 8 * GIGABYTE, 6 * GIGABYTE)
+        return Memory(16 * GIGABYTE, int(self.available_gb * GIGABYTE), 8 * GIGABYTE, int(self.swap_free_gb * GIGABYTE))
+
+    def read_memory_pressure(self):
+        return self.pressure_percent
 
     def list_processes(self):
         return dict(self.processes)

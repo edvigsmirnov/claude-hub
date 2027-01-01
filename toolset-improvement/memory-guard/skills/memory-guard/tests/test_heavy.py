@@ -52,6 +52,42 @@ class ListTest(HeavyCase):
         ), ""))
 
 
+class ShortageTest(MemoryCase):
+    def find_shortage(self, pressures):
+        """What the watch finds after one reading of the pressure, in percent, each second."""
+        watch = heavy.ShortageWatch(self.system)
+        for second, percent in enumerate(pressures):
+            self.system.pressure_percent = percent
+            watch.update_pressure(second)
+        return watch.find_shortage(len(pressures) - 1)
+
+    def test_memory_runs_out_when_a_tenth_of_both_memory_and_swap_is_left(self):
+        cases = [
+            (1.6, 0.8, "memory was nearly used up: 1.6 of 16.0 GB of memory available, 0.8 of 8.0 GB of swap free"),
+            (1.6, 0.9, None),
+            (1.7, 0.8, None),
+        ]
+        for available_gb, swap_free_gb, expected in cases:
+            with self.subTest(available_gb=available_gb, swap_free_gb=swap_free_gb):
+                self.system.available_gb, self.system.swap_free_gb = available_gb, swap_free_gb
+                self.assertEqual(self.find_shortage([0]), expected)
+
+    def test_memory_runs_out_when_programs_wait_for_it_more_than_half_of_the_time_for_10_seconds(self):
+        self.system.available_gb = 2.0
+        shortage = ("programs waited for memory 74 % of the time: "
+                    "2.0 of 16.0 GB of memory available, 6.0 of 8.0 GB of swap free")
+        cases = {
+            "for 10 seconds": ([74] * 11, shortage),
+            "for 9 seconds": ([74] * 10, None),
+            "exactly half of the time": ([50] * 30, None),
+            "twice for 8 seconds": ([74] * 9 + [50] + [74] * 9, None),
+            "until a second ago": ([74] * 30 + [50], None),
+        }
+        for name, (pressures, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.find_shortage(pressures), expected)
+
+
 class LimitTest(HeavyCase):
     def setUp(self):
         super().setUp()
@@ -79,8 +115,24 @@ class LimitTest(HeavyCase):
         self.system.available_gb = 0
         self.assertEqual(self.run_heavy(2, sys.executable, "-c", "raise SystemExit(7)"), (7, "", ""))
 
+    def test_a_job_over_its_limit_goes_on_while_memory_is_left(self):
+        self.report_memory(1.5)
+        self.system.available_gb = 2.0
+        script = "import time; time.sleep(0.5); raise SystemExit(3)"
+        self.assertEqual(self.run_heavy(1, sys.executable, "-c", script), (3, "", ""))
+
+    def test_a_job_over_its_limit_is_ended_when_programs_wait_for_memory(self):
+        self.report_memory(1.5)
+        self.start_patch(mock.patch.object(heavy, "HIGH_PRESSURE_SECONDS", 0.1))
+        self.system.pressure_percent = 74.0
+        code, _, errors = self.run_heavy(1, sys.executable, "-c", "import time; time.sleep(60)")
+        self.assertEqual(code, 137)
+        self.assertRegex(errors, r"^heavy: ENDED at \d+\.\d GB, over its limit of 1 GB, because programs waited for "
+                                 r"memory 74 % of the time: ")
+
     def test_a_job_over_its_limit_is_ended_with_everything_it_started(self):
         self.report_memory(1.5)
+        self.system.available_gb, self.system.swap_free_gb = 1.5, 0.5
         marker = self.home / "child"
         child = f"import os, time; open({str(marker)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
         parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
@@ -95,12 +147,14 @@ class LimitTest(HeavyCase):
         with mock.patch.object(heavy.subprocess, "Popen", start_with_child):
             code, _, errors = self.run_heavy(1, sys.executable, "-c", parent)
         self.assertEqual(code, 137)
-        self.assertRegex(errors, r"^heavy: ENDED at \d+\.\d GB, over its limit of 1 GB\n$")
+        self.assertRegex(errors, r"^heavy: ENDED at \d+\.\d GB, over its limit of 1 GB, because memory was nearly "
+                                 r"used up: 1\.5 of 16\.0 GB of memory available, 0\.5 of 8\.0 GB of swap free\n$")
         child_pid = int(marker.read_text())
         self.wait_until(lambda: child_pid not in get_system().list_processes(), "end of the child process")
 
-    def test_a_job_within_its_limit_runs_to_its_end(self):
+    def test_a_job_within_its_limit_runs_to_its_end_although_memory_runs_out(self):
         self.report_memory(1.5)
+        self.system.available_gb, self.system.swap_free_gb = 1.5, 0.5
         script = "import time; time.sleep(0.5); raise SystemExit(3)"
         self.assertEqual(self.run_heavy(8, sys.executable, "-c", script), (3, "", ""))
 
@@ -146,7 +200,7 @@ class LimitTest(HeavyCase):
 
 
 class RealProcessTest(MemoryCase):
-    """Starts heavy.py as its users do; the memory is that of the computer the tests run on."""
+    """Runs heavy.py with real processes that use real memory."""
 
     def run_script(self, *arguments):
         command = [sys.executable, "-I", str(SKILL / "heavy.py"), *map(str, arguments)]
@@ -159,9 +213,12 @@ class RealProcessTest(MemoryCase):
 
     def test_a_job_that_takes_more_memory_than_its_limit_is_ended(self):
         script = "import time; data = bytearray(b'x') * (1200 * 1024**2); time.sleep(60)"
-        result = self.run_script(1, sys.executable, "-c", script)
-        self.assertEqual(result.returncode, 137)
-        self.assertRegex(result.stderr, r"^heavy: ENDED at 1\.\d GB, over its limit of 1 GB\n$")
+        system = get_system()
+        self.system.available_gb, self.system.swap_free_gb = 1.5, 0.5
+        with mock.patch.object(type(system), "read_memory", lambda _: self.system.read_memory()):
+            code, _, errors = self.run_main(heavy, 1, sys.executable, "-c", script)
+        self.assertEqual(code, 137)
+        self.assertRegex(errors, r"^heavy: ENDED at 1\.\d GB, over its limit of 1 GB, because memory was ")
 
     def test_a_session_name_in_another_alphabet_is_printed_as_utf8(self):
         script = "import sys; data = bytearray(b'x') * (300 * 1024**2); print('ready', flush=True); sys.stdin.read()"

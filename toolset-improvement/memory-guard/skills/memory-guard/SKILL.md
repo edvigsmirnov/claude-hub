@@ -8,8 +8,9 @@ argument-hint: "[help]"
 # Shared memory
 
 `heavy --list` prints the free memory and swap, then the programs of each session from 0.25 GB on. `heavy GB COMMAND`
-runs a command and ends it when it uses more than GB. The plugin `memory-guard-plugin` puts `heavy` on the `PATH` of
-the Bash tool; without the plugin, run `python3 ${CLAUDE_SKILL_DIR}/heavy.py` in its place.
+runs a command and ends it when it uses more than GB and the memory of the computer runs out; until then it goes on over
+its limit. The plugin `memory-guard-plugin` puts `heavy` on the `PATH` of the Bash tool; without the plugin, run
+`python3 ${CLAUDE_SKILL_DIR}/heavy.py` in its place.
 
 ## Actions
 
@@ -23,9 +24,10 @@ SendMessage; ask the user about one of a closed session.
 
 ## Why a command ended
 
-- `heavy: ENDED at N GB, over its limit of M GB`, exit code 137: the command used more than the limit it was given. Use
-  fewer workers or a smaller part, or a higher limit when enough memory is free; the same command again ends the same
-  way. Processes that share memory can count it once each, so a job of many processes needs a higher limit than it
-  really uses.
+- `heavy: ENDED at N GB, over its limit of M GB, because ...`, exit code 137: the command used more than the limit it was
+  given, and the system was close to ending programs itself. The line goes on with the sign of it: `memory was nearly
+  used up` (at most a tenth of memory and of swap left) or `programs waited for memory` (on Linux, more than half of the
+  time for 10 seconds). Use fewer workers or a smaller part, or run it again when more memory is free. Processes that
+  share memory can count it once each, so a job of many processes needs a higher limit than it really uses.
 - "Killed" or exit code 137 without that line: the system ended the command, most often because the memory of the whole
   computer ran out. Look at `heavy --list` before trying again.

@@ -2,14 +2,17 @@
 """Runs a command with a memory limit, or shows the free memory and the programs of each Claude Code session.
 
 Usage:
-  heavy GB COMMAND [ARGUMENT ...]   ends the command when it uses more than GB
+  heavy GB COMMAND [ARGUMENT ...]   ends the command when it uses more than GB and memory runs out
   heavy --list                      free memory and swap, then the programs of each session
+
+Memory runs out when at most a tenth of both memory and swap is left or, on Linux, when all programs have waited for
+memory more than half of the time for 10 seconds. Until then a command over its limit goes on.
 
 The command starts at once. It is measured every second together with everything it started, so a fast one can pass its
 limit for a moment, and memory that its processes share can count once for each of them. What it leaves running when it
 ends has no limit.
 
-Exit codes: the command's own; 137 when it went over its limit; 126 when it cannot be started.
+Exit codes: the command's own; 137 when it was ended over its limit; 126 when it cannot be started.
 """
 import argparse
 import os
@@ -17,6 +20,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -28,6 +32,10 @@ from memory_guard.systems import GIGABYTE, get_job_tree, get_system, print_utf8
 CANNOT_START_EXIT_CODE = 126
 OVER_LIMIT_EXIT_CODE = 137
 WATCH_SECONDS = 1
+# On Ubuntu, systemd-oomd ends programs of a user after 20 seconds above 50 %; its own default is 30 seconds above 60 %.
+HIGH_PRESSURE_PERCENT = 50
+# The pressure is a mean over 10 seconds and needs up to 7 to fall below 50 % once the command has ended.
+HIGH_PRESSURE_SECONDS = 10
 
 
 def find_program(name: str) -> str | None:
@@ -85,8 +93,37 @@ def end_processes(system, members: dict[int, str]) -> None:
                 continue
 
 
+class ShortageWatch:
+    """Tells that memory runs out, shortly before the system ends programs itself."""
+
+    def __init__(self, system):
+        self.system = system
+        self.pressure_percent = 0.0
+        self.high_pressure_start_seconds: float | None = None
+
+    def update_pressure(self, now_seconds: float) -> None:
+        """Call it every second, also while the command is within its limit, since it measures how long a high pressure
+        lasts."""
+        self.pressure_percent = self.system.read_memory_pressure()
+        if self.pressure_percent <= HIGH_PRESSURE_PERCENT:
+            self.high_pressure_start_seconds = None
+        elif self.high_pressure_start_seconds is None:
+            self.high_pressure_start_seconds = now_seconds
+
+    def find_shortage(self, now_seconds: float) -> str | None:
+        """What shows that memory runs out, None while it does not."""
+        memory = self.system.read_memory()
+        if memory.is_nearly_used_up():
+            return f"memory was nearly used up: {describe_memory(memory)}"
+        start_seconds = self.high_pressure_start_seconds
+        if start_seconds is None or now_seconds - start_seconds < HIGH_PRESSURE_SECONDS:
+            return None
+        return f"programs waited for memory {self.pressure_percent:.0f} % of the time: {describe_memory(memory)}"
+
+
 def run_limited(command: list[str], limit_gb: int, system) -> int:
-    """Runs the command, measures it and everything it started every second, and ends it over the limit."""
+    """Runs the command, measures it and everything it started every second, and ends it when it is over the limit and
+    memory runs out."""
     try:
         process = subprocess.Popen(resolve_command(command))
     except OSError as error:
@@ -99,16 +136,20 @@ def run_limited(command: list[str], limit_gb: int, system) -> int:
         for number in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, lambda received, _: process.send_signal(received))
     members: dict[int, str] = {}
+    watch = ShortageWatch(system)
     while True:
+        now_seconds = time.monotonic()
+        watch.update_pressure(now_seconds)
         processes = system.list_processes()
         if not members and process.pid in processes:
             members = {process.pid: processes[process.pid].start}
         members = get_job_tree(processes, members)
         used_bytes = sum(processes[pid].memory_bytes for pid in members)
-        if used_bytes > limit_gb * GIGABYTE:
+        if used_bytes > limit_gb * GIGABYTE and (shortage := watch.find_shortage(now_seconds)):
             end_processes(system, members)
             process.wait()
-            print(f"heavy: ENDED at {used_bytes / GIGABYTE:.1f} GB, over its limit of {limit_gb} GB", file=sys.stderr)
+            print(f"heavy: ENDED at {used_bytes / GIGABYTE:.1f} GB, over its limit of {limit_gb} GB, "
+                  f"because {shortage}", file=sys.stderr)
             return OVER_LIMIT_EXIT_CODE
         try:
             exit_code = process.wait(timeout=WATCH_SECONDS)

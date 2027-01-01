@@ -74,6 +74,10 @@ class Windows:
         return Memory(status.total_physical, status.available_physical, swap_total_bytes,
                       min(swap_free_bytes, swap_total_bytes))
 
+    def read_memory_pressure(self) -> float:
+        """Always 0: Windows has no such figure."""
+        return 0.0
+
     def list_processes(self) -> dict[int, Process]:
         processes = {pid: self.read_process(pid, parent) for pid, (parent, _) in self.read_snapshot().items()}
         # Windows keeps the parent id after the parent has ended, and a newer process may have that id by then.

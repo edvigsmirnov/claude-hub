@@ -8,10 +8,16 @@ from collections.abc import Iterable
 from pathlib import Path
 
 GIGABYTE = 1024**3
+# Below this share of the memory, another heavy program is likely to push others into swap.
+SHORT_SHARE = 1 / 4
+# With at most this share of both memory and swap left, earlyoom, which some Linux systems run, ends programs.
+NEARLY_USED_UP_SHARE = 1 / 10
 # Claude Code sets it for the commands of its Bash tool, and everything they start inherits it.
 SESSION_VARIABLE = re.compile(r"(?:^|[\0\s])CLAUDE_PID=(\d+)(?=[\0\s]|$)")
 # Some programs write one text over their whole command line: "/opt/chrome --type=gpu" or "nginx: worker process".
 END_OF_PROGRAM_PATH = re.compile(r"\0| -|: ")
+# The control group with all programs of a user, whose memory pressure systemd-oomd watches.
+USER_GROUP = re.compile(r"^0::/(.*?/user@\d+\.service)(?=/|$)", re.MULTILINE)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -22,6 +28,13 @@ class Memory:
     # macOS enlarges its swap when it needs more, so there it is only the current size.
     swap_total_bytes: int
     swap_free_bytes: int
+
+    def is_short(self, needed_bytes: int = 0) -> bool:
+        return self.available_bytes < max(needed_bytes, self.total_bytes * SHORT_SHARE)
+
+    def is_nearly_used_up(self) -> bool:
+        return (self.available_bytes <= self.total_bytes * NEARLY_USED_UP_SHARE
+                and self.swap_free_bytes <= self.swap_total_bytes * NEARLY_USED_UP_SHARE)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -53,10 +66,11 @@ def find_claude_pid(environment: str) -> int:
 
 
 class Linux:
-    def __init__(self, proc: Path = Path("/proc")):
+    def __init__(self, proc: Path = Path("/proc"), control_groups: Path = Path("/sys/fs/cgroup")):
         self.proc = proc
+        self.control_groups = control_groups
 
-    def read_file(self, pid: int, name: str) -> str:
+    def read_file(self, pid: int | str, name: str) -> str:
         """The text, "" when the process has ended or belongs to another user."""
         try:
             return (self.proc / str(pid) / name).read_text(encoding="utf-8", errors="replace")
@@ -66,6 +80,17 @@ class Linux:
     def read_memory(self) -> Memory:
         sizes = parse_kilobytes((self.proc / "meminfo").read_text())
         return Memory(sizes["MemTotal"], sizes["MemAvailable"], sizes["SwapTotal"], sizes["SwapFree"])
+
+    def read_memory_pressure(self) -> float:
+        """Percent of the last 10 seconds in which all programs of the user waited for memory at the same time, or all
+        programs of the computer where users have no group of their own; 0 when the system does not tell."""
+        group = USER_GROUP.search(self.read_file("self", "cgroup"))
+        path = self.control_groups / group[1] / "memory.pressure" if group else self.proc / "pressure" / "memory"
+        try:
+            share = re.search(r"^full avg10=([\d.]+)", path.read_text(), re.MULTILINE)
+        except OSError:
+            return 0.0
+        return float(share[1]) if share else 0.0
 
     def list_processes(self) -> dict[int, Process]:
         processes = {}
@@ -131,6 +156,10 @@ class MacOS:
         total_bytes = int(run_tool("/usr/sbin/sysctl", "-n", "hw.memsize"))
         swap_total_bytes, swap_free_bytes = parse_swap_usage(run_tool("/usr/sbin/sysctl", "-n", "vm.swapusage"))
         return Memory(total_bytes, parse_vm_stat(run_tool("/usr/bin/vm_stat")), swap_total_bytes, swap_free_bytes)
+
+    def read_memory_pressure(self) -> float:
+        """Always 0: macOS has no such figure."""
+        return 0.0
 
     def list_processes(self) -> dict[int, Process]:
         return parse_ps(run_tool("/bin/ps", "-axo", "pid=,ppid=,rss=,lstart="))

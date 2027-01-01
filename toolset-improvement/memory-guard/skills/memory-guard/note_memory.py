@@ -63,14 +63,17 @@ HEAVY_COMMAND = re.compile(
     re.VERBOSE,
 )
 THROUGH_HEAVY = re.compile(r"(?:^|[\s/])heavy\s+(\d+)\s")
-# Below this share of the memory, a heavy command without a limit is likely to push other programs into swap.
-SHORT_SHARE = 1 / 4
 SESSION_NOTE = """Several sessions share the memory of this computer; nothing queues or refuses your commands. Before \
 you start tests, builds, Unity, an emulator or a browser batch, run `heavy --list` in the Bash tool: it shows the free \
 memory and what each session runs. Then decide:
-- Enough is free: start the command as it is.
+- Enough is free: start the command as it is, also beside programs of other sessions, such as the Unity Editor of \
+another project. Ask no session for permission and do not wait for its programs to close.
+- A release build, a full asset import or a performance measurement is running in another session, or you are about to \
+start one: agree on turns with one message, for that run only. Never promise to start nothing until another session \
+writes: work that fits into the free memory goes on.
 - Memory is short: use fewer workers or a smaller part, or start it as `heavy GB COMMAND`, which ends it when it uses \
-more than GB. When it was ended (exit code 137), use fewer workers or a smaller part, not the same command again.
+more than GB and the computer is about to run out of memory. When it was ended (exit code 137), use fewer workers or a \
+smaller part, not the same command again.
 - Another session left a program open and you need its memory: send that session one message with SendMessage that says \
 how much you need. Never end a program of another session yourself. Ask the user about a program of a closed session.
 - One heavy command at a time in this session: no tests, linters and builds side by side.
@@ -115,7 +118,7 @@ def build_short_note(script: str, system) -> str | None:
     if not limits:
         return None
     memory = system.read_memory()
-    if memory.available_bytes >= max(max(limits) * GIGABYTE, memory.total_bytes * SHORT_SHARE):
+    if not memory.is_short(needed_bytes=max(limits) * GIGABYTE):
         return None
     return SHORT_NOTE.format(memory=describe_memory(memory), sessions=describe_sessions(find_sessions(system)))
 
