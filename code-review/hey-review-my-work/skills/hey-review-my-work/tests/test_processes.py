@@ -44,6 +44,32 @@ except processes.StopSignal as stop:
     print("signal", stop.signal_number, "child", child.returncode)
 """
 
+# Runs in a process of its own, since it replaces the signal handler. Sends the stop signal as the child's with block
+# is entered, after start_child has handed the child over.
+STOP_DURING_ENTRY = """
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+from review_tool import processes
+
+children = []
+
+def send_stop_on_entry(frame, event, result):
+    block_name = getattr(getattr(frame.f_locals.get("self"), "gen", None), "__name__", None)
+    if event == "return" and frame.f_code.co_name == "__enter__" and block_name == "start_child":
+        sys.setprofile(None)
+        children.append(result)
+        signal.raise_signal(signal.SIGTERM)
+
+signal.signal(signal.SIGTERM, processes.stop_on_signal)
+sys.setprofile(send_stop_on_entry)
+try:
+    with processes.start_child([sys.executable, "-c", "import time; time.sleep(60)"]):
+        print("block entered")
+except processes.StopSignal as stop:
+    processes.stop_open_children()
+    print("signal", stop.signal_number, "child", children[0].returncode)
+"""
+
 
 class WaitForExitTest(unittest.TestCase):
     def run_script(self, script, *arguments):
@@ -73,6 +99,13 @@ class WaitForExitTest(unittest.TestCase):
 
                 self.assertEqual((result.stdout, result.stderr),
                                  (f"signal {int(signal.SIGTERM)} child {-int(signal.SIGKILL)}\n", ""))
+
+    @unittest.skipIf(os.name == "nt", "Windows has no SIGTERM handler")
+    def test_stop_signal_while_the_block_is_entered_leaves_no_child_running(self):
+        result = self.run_script(STOP_DURING_ENTRY)
+
+        self.assertEqual((result.stdout, result.stderr),
+                         (f"signal {int(signal.SIGTERM)} child {-int(signal.SIGKILL)}\n", ""))
 
 
 if __name__ == "__main__":

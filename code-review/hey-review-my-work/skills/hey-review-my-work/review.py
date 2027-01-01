@@ -112,7 +112,7 @@ from review_tool.listings.structure_listing import run_structure  # noqa: E402
 from review_tool.listings.warnings import run_new_warnings  # noqa: E402
 from review_tool.mutations import run_mutate  # noqa: E402
 from review_tool.patches import run_apply, run_patch  # noqa: E402
-from review_tool.processes import STOP_SIGNALS, StopSignal, stop_on_signal  # noqa: E402
+from review_tool.processes import STOP_SIGNALS, StopSignal, stop_on_signal, stop_open_children  # noqa: E402
 from review_tool.progress import ACTIVITIES, run_now, run_progress, run_status  # noqa: E402
 from review_tool.record import run_earlier  # noqa: E402
 from review_tool.source_tests import run_test_map  # noqa: E402
@@ -358,6 +358,7 @@ def main():
         print(f"error: {error}", file=sys.stderr)
         sys.exit(2)
     except StopSignal as stop:
+        stop_open_children()
         end_by_signal(stop.signal_number)
 
 

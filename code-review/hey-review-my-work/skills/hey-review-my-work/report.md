@@ -4,7 +4,7 @@ The `review.json` contract, its build and the chat summary. Read in `SKILL.md` ย
 
 ## `review.json`
 
-The triage record (`SKILL.md` ยง 1 step 9) stays at the top level; the report adds the rest:
+The triage record (`flows/setup.md` step 9) stays at the top level; the report adds the rest:
 
 ```json
 {

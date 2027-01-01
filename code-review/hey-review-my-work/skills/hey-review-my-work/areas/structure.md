@@ -9,7 +9,7 @@ finding of Design (`design.md`); any other difference stays here as a trade-off 
 
 - Scope `whole` with code-lens files, a new project (`greenfield`), and a change that adds its own folder or module of
   more than a few files. Any other review leaves it out, so a small review stays quick.
-- On the words "review the structure" or "is this well built": this part alone (`SKILL.md` § 1, Structure only).
+- On the words "review the structure" or "is this well built": this part alone (`SKILL.md` § Structure only).
 - A whole review of a few files that form one unit records `{"applies": false, "reason": "..."}`.
 - For a feature, the overview judges the feature's folder and how it joins the project, not the whole project.
 

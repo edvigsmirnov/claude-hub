@@ -28,6 +28,9 @@ STOP_SIGNALS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SI
 # depth counts the open held_stop blocks; signal is the stop signal that arrived inside one.
 STOP_HOLD = {"depth": 0, "signal": None}
 
+# Each child a start_child block has not cleaned up yet, with the function that stops it.
+OPEN_CHILDREN = {}
+
 
 class StopSignal(SystemExit):
     """Raised by the handler of a stop signal, so every finally block runs; main then ends review.py by the signal."""
@@ -68,22 +71,37 @@ def start_child(command, stop=subprocess.Popen.kill, **options):
 
     On leaving the block, by an exception or a stop signal included, a child still running is stopped with
     stop(process), then its pipes are closed and it is waited for. A stop signal that arrives meanwhile takes effect
-    after that, so it cannot leave the child running.
+    after that, so it cannot leave the child running. One that arrives while the block is entered or left can skip
+    this cleanup; the caller that ends the program after a StopSignal calls stop_open_children for that case.
     """
     process = None
     try:
         with held_stop():
             process = subprocess.Popen(command, **options)
+            OPEN_CHILDREN[process] = stop
         yield process
     finally:
         if process is not None:
-            with held_stop():
-                if process.poll() is None:
-                    stop(process)
-                for stream in (process.stdin, process.stdout, process.stderr):
-                    if stream:
-                        stream.close()
-                process.wait()
+            clean_up_child(process)
+
+
+def clean_up_child(process):
+    with held_stop():
+        stop = OPEN_CHILDREN.pop(process, None)
+        if stop is None:
+            return
+        if process.poll() is None:
+            stop(process)
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream:
+                stream.close()
+        process.wait()
+
+
+def stop_open_children():
+    """Stops and waits for every child whose start_child block a stop signal kept from cleaning up."""
+    for process in list(OPEN_CHILDREN):
+        clean_up_child(process)
 
 
 def wait_for_exit(process, timeout_seconds):

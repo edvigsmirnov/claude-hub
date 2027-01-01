@@ -63,7 +63,7 @@ instructions written as strings in code. Comments belong to Comments, shown text
 to Naming.
 
 With the rule `writing-standards` in context, check each text against its criteria for the readers the setup
-names (`SKILL.md` § 1), and name the criterion by number and name (`writing-standards` 3, Result first). Without
+names (`flows/setup.md` step 3), and name the criterion by number and name (`writing-standards` 3, Result first). Without
 the rule, check the first two items below. The third applies in both cases.
 
 With the rule `documentation-standards` in context, also check each technical document in its scope against its
