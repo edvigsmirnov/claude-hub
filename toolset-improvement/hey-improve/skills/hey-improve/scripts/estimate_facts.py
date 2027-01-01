@@ -4,8 +4,9 @@ Usage: estimate_facts.py [--days N] [--output PATH]
 
 Working time runs from a prompt, a Claude message or a tool result to the next Claude message or tool result;
 waits for the user (prompts, answers to questions) and background runs between turns do not count. A step's time
-is the working time between the session's earlier LOG.md append (or the session start) and the append that names
-the step, summed over sessions. Steps of task folders that no longer exist are left out.
+is the working time between the session's earlier LOG.md line (or the session start) and the line that names the
+step, summed over sessions. Claude writes such a line itself or through `taskview.py step close` of hey-lets-work.
+Steps of task folders that no longer exist are left out.
 Prints the path of the written file.
 """
 import argparse
@@ -17,13 +18,16 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from transcripts import get_claude_dir, get_since, list_parts, list_transcripts, read_records
+from transcripts import get_claude_dir, get_since, get_text, list_parts, list_transcripts, read_records
 
 LOG_LINE = re.compile(r"(\d{4}-\d{2}-\d{2}) \| ([^|\n]+?) \|")
 STEP_ID = re.compile(r"\d+\.\d+")
 PHASE_ID = re.compile(r"\d+")
 APPEND_TARGET = re.compile(r">>\s*(\S*LOG\.md)")
 CD_PREFIX = re.compile(r"^\s*cd\s+(\S+)\s*&&")
+# What `taskview.py step close` prints, with the line it has added to LOG.md.
+CLOSED_STEP = re.compile(r"^closed step \S+, logged: (.+)$", re.MULTILINE)
+WORKTREE_GIT_FILE = re.compile(r"^gitdir: (.+)/\.git/worktrees/[^/]+$", re.MULTILINE)
 PHASE_LINE = re.compile(r"^(\d+)\.\s+\[.\]\s+(\w+)")
 PLAN_STEP = re.compile(r"^\s*-\s+(?:\[.\]\s+)?(\d+\.\d+)(?:\s+\[.\])?\s+(.*)$")
 CLAUDE_ESTIMATE = re.compile(r"Claude ~(\d+)(?:\s*[-–]\s*(\d+))?\s*min")
@@ -31,6 +35,7 @@ OLD_ESTIMATE = re.compile(r"(?:about|~)\s*(\d+)(?:\s*[-–]\s*(\d+))?\s*min")
 REPLY_STEP = re.compile(r"^\s*(?:[-*]\s+|\d+\.\s+)?\*\*(\d+\.\d+)\b(.*)$")
 KINDS = ("research", "design", "build", "review")
 RECENT_ESTIMATES = 10
+RECENT_RATIO_STEPS = 30
 
 
 def parse_time(text):
@@ -77,6 +82,30 @@ def find_log_appends(call, cwd):
         path = shlex.split(target.group(1))[0] if target.group(1)[0] in "'\"" else target.group(1)
         return resolve_path(path, base).parent, command.replace("\\n", "\n").splitlines()
     return None
+
+
+def find_tasks_folder(cwd):
+    """The `.claude/tasks` folder of the repository around cwd; a linked worktree uses that of the main worktree."""
+    for folder in (Path(cwd), *Path(cwd).parents):
+        git_file = folder / ".git"
+        worktree = WORKTREE_GIT_FILE.search(git_file.read_text(encoding="utf-8")) if git_file.is_file() else None
+        tasks = (Path(worktree.group(1)) if worktree else folder) / ".claude" / "tasks"
+        if tasks.is_dir():
+            return tasks
+    return None
+
+
+def find_closed_steps(result, cwd):
+    """(task folder, log line) of each step that the command with this result closed with `taskview.py step close`."""
+    steps = []
+    for line in CLOSED_STEP.findall(get_text(result.get("content"))):
+        tasks = find_tasks_folder(cwd) if cwd else None
+        # The output does not name the task, but its log holds the same line.
+        for log in (*tasks.glob("*/LOG.md"), *tasks.glob("_done/*/LOG.md")) if tasks else ():
+            if line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+                steps.append((tasks / log.parent.name, line))
+                break
+    return steps
 
 
 def read_step_ids(lines):
@@ -129,6 +158,9 @@ def read_session(path):
                 ids = read_step_ids(append[1])
                 if ids:
                     events.append((stamp, append[0], ids))
+        for result in list_parts(record, "tool_result"):
+            for folder, line in find_closed_steps(result, record.get("cwd")):
+                events.append((stamp, folder, read_step_ids([line])))
         kind = classify_record(record, question_ids)
         if kind == "work" and work_start is not None and stamp > work_start:
             spans.append((work_start, stamp))
@@ -270,9 +302,12 @@ def build_report(by_kind, compared, sessions, since, today):
     out += ["", "## Plan estimates against measured time", ""]
     if compared:
         ratios = [estimate / max(minutes, 1) for _, _, estimate, _, minutes in compared]
-        out.append(f"{len(compared)} steps; the estimate was {statistics.median(ratios):.1f} times the measured time "
-                   "(median). Source: `Claude` the plan's current format, `about` its older one, `reply` the "
-                   "planning gate reply.")
+        recent = ratios[-RECENT_RATIO_STEPS:]
+        out.append(f"Last {len(recent)} steps: the estimate was {statistics.median(recent):.1f} times the measured "
+                   f"time (median). All {len(ratios)} steps: {statistics.median(ratios):.1f} times. Divide a new estimate "
+                   "that is not taken from the tables above by the first number.")
+        out += ["", "The latest steps. Source: `Claude` the plan's current format, `about` its older one, `reply` the "
+                    "planning gate reply."]
         out += ["", "| Task | Step | Estimate | Source | Measured |", "|---|---|---|---|---|"]
         for task, step, estimate, label, minutes in compared[-RECENT_ESTIMATES:]:
             out.append(f"| {task} | {step} | {format_minutes(estimate)} | {label} | {format_minutes(minutes)} |")

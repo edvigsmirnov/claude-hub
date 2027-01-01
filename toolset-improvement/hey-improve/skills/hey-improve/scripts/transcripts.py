@@ -9,6 +9,7 @@ from pathlib import Path
 EXCERPT_LIMIT = 300
 SKIPPED_LINE_PREFIX = '{"type":"api-request'
 CHARACTERS_PER_TOKEN = 4
+PICTURE_KINDS = ("image", "document")
 
 
 def get_claude_dir():
@@ -95,6 +96,16 @@ def get_text(value):
         texts = [get_text(item.get("text", "") if isinstance(item, dict) else item) for item in value]
         return "\n".join(text for text in texts if text)
     return ""
+
+
+def measure_result(content):
+    """The JSON characters of a tool result without its pictures, and the number of pictures; a PDF counts as one.
+
+    A picture is stored as encoded text many times longer than the tokens it costs."""
+    if not isinstance(content, list):
+        return len(json.dumps(content)), 0
+    texts = [part for part in content if not isinstance(part, dict) or part.get("type") not in PICTURE_KINDS]
+    return len(json.dumps(texts)), len(content) - len(texts)
 
 
 def make_excerpt(text):

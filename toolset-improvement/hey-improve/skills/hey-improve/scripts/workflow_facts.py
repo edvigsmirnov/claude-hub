@@ -16,7 +16,7 @@ from rewrite_rate import classify
 from session_stats import FILE_TOOLS, LARGE_RESULT, get_context, get_prompt
 from shell_edits import get_kind, get_target_class
 from transcripts import (estimate_tokens, get_claude_dir, get_since, get_text, list_parts, list_transcripts,
-                         make_evidence, make_excerpt, read_records)
+                         make_evidence, make_excerpt, measure_result, read_records)
 from until import describe_call
 
 DEFAULT_DAYS = 14
@@ -168,6 +168,7 @@ class SessionScan:
         self.calls = {}
         self.reads = set()
         self.large_results = []
+        self.pictures = collections.Counter()
         self.rereads = []
         self.refusals = []
         self.errors = []
@@ -298,9 +299,11 @@ class SessionScan:
                 self.prompt = get_prompt(record)
             self.add_prompt(record, get_text(record.get("message", {}).get("content")))
         for result in results:
-            size = len(json.dumps(result.get("content")))
+            size, picture_count = measure_result(result.get("content"))
             self.result_chars += size
             call = self.calls.get(result.get("tool_use_id"))
+            if picture_count:
+                self.pictures[call.get("name") if call else "unknown"] += picture_count
             if size > LARGE_RESULT:
                 name, target = describe_call(call) if call else ("unknown", "")
                 evidence = make_evidence(self.session, record, f"{name} {target}")
@@ -397,6 +400,15 @@ def build_context(scans):
     }
 
 
+def build_pictures(scans):
+    tools = sum((scan.pictures for scan in scans), collections.Counter())
+    return {
+        "count": sum(tools.values()),
+        "sessions": sum(1 for scan in scans if scan.pictures),
+        "tools": dict(tools.most_common(5)),
+    }
+
+
 def build_results(scans):
     large = sorted((item for scan in scans for item in scan.large_results), key=lambda item: item[0], reverse=True)
     rereads = collections.defaultdict(list)
@@ -408,6 +420,7 @@ def build_results(scans):
     return {
         "large_results": len(large),
         "large_result_evidence": [dict(evidence, characters=size) for size, evidence in large[:TOP_COUNT]],
+        "pictures": build_pictures(scans),
         "rereads": sum(len(items) for items in rereads.values()),
         "top_rereads": [
             {"path": path, "count": len(items), "evidence": get_recent(items)} for path, items in top_rereads
@@ -651,6 +664,7 @@ def build_baseline(facts):
     for name, summary in context["start_cost_tokens"].items():
         metrics[f"start_tokens_median.{name}"] = summary.get("median", 0)
     metrics["large_results_per_session"] = get_rate(results["large_results"], sessions)
+    metrics["pictures_per_session"] = get_rate(results["pictures"]["count"], sessions)
     metrics["rereads_per_session"] = get_rate(results["rereads"], sessions)
     metrics["tokens_read_before_first_edit_median"] = results["tokens_read_before_first_edit"].get("median", 0)
     for kind, refusal in facts["refusals"].items():

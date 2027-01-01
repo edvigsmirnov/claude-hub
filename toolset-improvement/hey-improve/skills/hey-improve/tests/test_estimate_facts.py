@@ -106,13 +106,78 @@ class EstimateFactsTest(ScriptCase):
         self.run_script("--output", str(self.output))
 
         self.assertEqual(self.read_section("## Plan estimates against measured time"), [
-            "2 steps; the estimate was 3.5 times the measured time (median). Source: `Claude` the plan's current "
-            "format, `about` its older one, `reply` the planning gate reply.",
+            "Last 2 steps: the estimate was 3.5 times the measured time (median). All 2 steps: 3.5 times. Divide a new "
+            "estimate that is not taken from the tables above by the first number.",
+            "The latest steps. Source: `Claude` the plan's current format, `about` its older one, `reply` the planning "
+            "gate reply.",
             "| Task | Step | Estimate | Source | Measured |",
             "|---|---|---|---|---|",
             "| t1 | 1.1 | 12 min | Claude | 4 min |",
             "| t1 | 2.1 | 24 min | reply | 6 min |",
         ])
+
+    def test_the_recent_ratio_is_that_of_the_last_30_steps(self):
+        plan = ["1. [ ] build — the change", *(f"   - 1.{step} [x] part — Claude ~12 min" for step in range(1, 71))]
+        (self.task / "PLAN.md").write_text("\n".join(plan), encoding="utf-8")
+        records = []
+        # The first 40 steps take 1 minute each, the last 30 take 4.
+        minute = 0
+        for step in range(1, 71):
+            records.append(make_prompt("go on", time=at(f"{10 + minute // 60}:{minute % 60:02}:00")))
+            minute += 1 if step <= 40 else 4
+            time = at(f"{10 + minute // 60}:{minute % 60:02}:00")
+            records.append(make_assistant([(f"b{step}", "Bash", append_command(f"1.{step}"))], time=time))
+        self.write_transcript([with_cwd(record, self.repository) for record in records])
+
+        self.run_script("--output", str(self.output))
+
+        self.assertEqual(self.read_section("## Plan estimates against measured time")[0],
+                         "Last 30 steps: the estimate was 3.0 times the measured time (median). All 70 steps: 12.0 "
+                         "times. Divide a new estimate that is not taken from the tables above by the first number.")
+
+    def close_step_from(self, cwd, log_folder):
+        """Writes a session in cwd that closes step 1.1 after 5 minutes of work, with its line in log_folder."""
+        line = "2026-12-02 | 1.1 | 5 min | read the code | notes written | uncommitted"
+        log_folder.mkdir(parents=True, exist_ok=True)
+        (log_folder / "LOG.md").write_text(f"# Log\n\n{line}\n", encoding="utf-8")
+        self.write_transcript([with_cwd(record, cwd) for record in [
+            make_prompt("start step 1.1", time=at("10:00:00")),
+            make_assistant([("b1", "Bash", {"command": "python3 taskview.py step close 1.1"})], time=at("10:04:50")),
+            make_result("b1", f"closed step 1.1, logged: {line}\nPosition: phase 1", time=at("10:05:00")),
+        ]])
+
+    def test_a_step_closed_through_taskview_is_measured(self):
+        worktree = self.home / "worktree"
+        worktree.mkdir()
+        (worktree / ".git").write_text(f"gitdir: {self.repository}/.git/worktrees/worktree\n", encoding="utf-8")
+        for name, cwd in (("repository", self.repository), ("folder inside it", self.task), ("worktree", worktree)):
+            with self.subTest(name):
+                self.close_step_from(cwd, self.task)
+
+                self.run_script("--output", str(self.output))
+
+                self.assertIn("| t1 | 1.1 | 12 min | Claude | 5 min |",
+                              self.read_section("## Plan estimates against measured time"))
+
+    def test_a_step_closed_in_a_finished_task_is_measured(self):
+        done = self.task.parent / "_done" / "t1"
+        done.parent.mkdir()
+        self.task.rename(done)
+        self.close_step_from(self.repository, done)
+
+        self.run_script("--output", str(self.output))
+
+        self.assertIn("| t1 | 1.1 | 12 min | Claude | 5 min |",
+                      self.read_section("## Plan estimates against measured time"))
+
+    def test_a_closed_step_that_no_log_holds_is_left_out(self):
+        self.close_step_from(self.repository, self.task)
+        (self.task / "LOG.md").write_text("# Log\n", encoding="utf-8")
+
+        self.run_script("--output", str(self.output))
+
+        self.assertEqual(self.read_section("## Plan estimates against measured time"),
+                         ["No step with a plan estimate yet."])
 
     def test_wait_for_answer_to_question_is_not_counted(self):
         self.write_transcript([with_cwd(record, self.repository) for record in [

@@ -2,14 +2,15 @@
 
 Usage: session_stats.py <since ISO> [<until ISO>]
 Prints session id, project, start, first-turn context, peak context, assistant turns, tool-result characters,
-results over 20k characters, result characters before the first Edit/Write call, and the first prompt.
+results over 20k characters, pictures, result characters before the first Edit/Write call, and the first prompt.
+Pictures are not part of the characters.
 """
 import glob
 import json
 import os
 import sys
 
-from transcripts import get_home_prefix, get_projects_dir
+from transcripts import get_home_prefix, get_projects_dir, measure_result
 
 LARGE_RESULT = 20000
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -38,6 +39,7 @@ def read_session(path):
     turns = 0
     result_chars = 0
     large_results = 0
+    pictures = 0
     orientation = None
     for line in open(path, encoding="utf-8"):
         try:
@@ -54,9 +56,10 @@ def read_session(path):
             if prompt is None and not results:
                 prompt = get_prompt(record) or None
             for part in results:
-                size = len(json.dumps(part.get("content")))
+                size, picture_count = measure_result(part.get("content"))
                 result_chars += size
                 large_results += size > LARGE_RESULT
+                pictures += picture_count
         elif kind == "assistant":
             calls = [part for part in record.get("message", {}).get("content") or []
                      if isinstance(part, dict) and part.get("type") == "tool_use"]
@@ -70,7 +73,7 @@ def read_session(path):
                 first = context
             peak = max(peak, context)
             turns += 1
-    return start, prompt, first, peak, turns, result_chars, large_results, orientation
+    return start, prompt, first, peak, turns, result_chars, large_results, pictures, orientation
 
 
 def main():
@@ -80,14 +83,15 @@ def main():
     home_prefix = get_home_prefix()
     rows = []
     for path in glob.glob(os.path.join(root, "*", "*.jsonl")):
-        start, prompt, first, peak, turns, result_chars, large_results, orientation = read_session(path)
+        start, prompt, first, peak, turns, result_chars, large_results, pictures, orientation = read_session(path)
         if not start or start < since or start >= until or not turns:
             continue
         project = os.path.basename(os.path.dirname(path)).replace(home_prefix, "", 1)[-28:]
         rows.append((start[:16], os.path.basename(path)[:8], project or "-", first, peak, turns,
-                     result_chars, large_results, orientation, (prompt or "").replace("\n", " ")[:50]))
+                     result_chars, large_results, pictures, orientation, (prompt or "").replace("\n", " ")[:50]))
     rows.sort()
-    print("start | session | project | first | peak | turns | result chars | >20k | before first edit | prompt")
+    print("start | session | project | first | peak | turns | result chars | >20k | pictures | before first edit | "
+          "prompt")
     for row in rows:
         print(*row, sep=" | ")
 

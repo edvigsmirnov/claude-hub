@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from script_case import ScriptCase
-from test_workflow_facts import make_assistant, make_prompt, make_result
+from test_workflow_facts import make_assistant, make_picture, make_prompt, make_result
 
 
 class UntilTest(ScriptCase):
@@ -25,6 +25,16 @@ class UntilTest(ScriptCase):
         output = self.run_script(str(path), "2000")
 
         self.assertEqual(output, '      4 Bash ls -la\n      6 Grep {"pattern": "TODO"}\nCAP 5000\n')
+
+    def test_a_result_with_pictures_shows_their_number_and_the_size_without_them(self):
+        path = self.write_transcript([
+            make_assistant([("r1", "Read", {"file_path": "/src/icon.png"})], context=1000),
+            make_result("r1", [make_picture(), make_picture()]),
+        ])
+
+        output = self.run_script(str(path), "2000")
+
+        self.assertEqual(output, "      2 Read /src/icon.png [pictures: 2]\n")
 
     def test_lists_user_text_over_3000_characters_and_ignores_partial_line(self):
         long_text = "word " * 700

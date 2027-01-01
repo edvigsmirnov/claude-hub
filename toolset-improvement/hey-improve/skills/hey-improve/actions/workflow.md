@@ -34,7 +34,7 @@ A finding needs numbers from at least two sessions. One-off events are not findi
 | Facts section | Finding when | Typical fix |
 |---|---|---|
 | `context` | high first-turn or start cost, frequent compaction | shorter `CLAUDE.md` or skill text, a hook that injects less, a skill split into actions |
-| `results` | large results or rereads repeat on the same paths or tools | a read rule (outline first, ranges), a hook against whole-file reads |
+| `results` | large results or rereads repeat on the same paths or tools, or one tool returns many pictures; `pictures` counts them, PDF files included, and every size leaves them out | a read rule (outline first, ranges), a hook against whole-file reads; for pictures, fewer or smaller ones |
 | `refusals` | a kind or shape repeats | a rule or hook for the refused shape; allowlists come from `fewer-permission-prompts`, not from this report |
 | `shell_edits` | the user's instructions ask for the file-editing tools, and source shell edits still occur in two or more sessions | a hook that enforces the existing rule for the commands in the evidence |
 | `tool_errors` | the same error in many sessions | a rule or a script for the failing call; a grep without a match is normal |

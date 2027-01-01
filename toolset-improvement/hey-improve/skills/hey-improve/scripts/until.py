@@ -1,13 +1,13 @@
 """Every tool result of one session with its size and call, until the context passes a token cap.
 
 Usage: until.py <transcript> <token cap>
-Also lists user text parts over 3000 characters.
+The size leaves pictures out; a line ends with their number. Also lists user text parts over 3000 characters.
 """
 import json
 import sys
 
 from session_stats import get_context
-from transcripts import read_records
+from transcripts import measure_result, read_records
 
 LARGE_TEXT = 3000
 
@@ -34,9 +34,10 @@ def main():
         elif record.get("type") == "user" and isinstance(record["message"]["content"], list):
             for part in record["message"]["content"]:
                 if part.get("type") == "tool_result":
-                    size = len(json.dumps(part.get("content")))
+                    size, picture_count = measure_result(part.get("content"))
                     name, target = calls.get(part["tool_use_id"], ("?", ""))
-                    print(f"{size:>7}", name, target)
+                    pictures = f" [pictures: {picture_count}]" if picture_count else ""
+                    print(f"{size:>7} {name} {target}{pictures}")
                 elif part.get("type") == "text" and len(part["text"]) > LARGE_TEXT:
                     print(f"{len(part['text']):>7}", "TEXT", part["text"][:80].replace("\n", " "))
 

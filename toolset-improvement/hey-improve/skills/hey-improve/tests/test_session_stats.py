@@ -5,9 +5,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from script_case import ScriptCase
-from test_workflow_facts import make_assistant, make_prompt, make_result
+from test_workflow_facts import make_assistant, make_picture, make_prompt, make_result
 
-HEADER = "start | session | project | first | peak | turns | result chars | >20k | before first edit | prompt\n"
+HEADER = ("start | session | project | first | peak | turns | result chars | >20k | pictures | before first edit | "
+          "prompt\n")
 
 
 def make_session(start):
@@ -24,14 +25,15 @@ class SessionStatsTest(ScriptCase):
             make_result("r1", "x" * 98),
             make_assistant([("b1", "Bash", {"command": "make test"})], context=25000),
             make_result("b1", "y" * 20000),
+            make_result("b1", [make_picture()]),
             make_assistant([("e1", "Edit", {"file_path": "src/app.py"})], context=3000),
             make_result("e1", "ok"),
         ])
 
         output = self.run_script("2026-12-01")
 
-        # Result sizes are JSON lengths: 98 + 2 quotes, 20000 + 2 quotes, "ok" + 2 quotes.
-        row = "2026-12-02T10:00 | 11111111 | -work-app | 1000 | 25000 | 3 | 20106 | 1 | 20102 | add a retry\n"
+        # Result sizes are JSON lengths: 98 + 2 quotes, 20000 + 2 quotes, "[]" without the picture, "ok" + 2 quotes.
+        row = "2026-12-02T10:00 | 11111111 | -work-app | 1000 | 25000 | 3 | 20108 | 1 | 1 | 20104 | add a retry\n"
         self.assertEqual(output, HEADER + row)
 
     def test_keeps_sessions_started_from_since_until_before_until(self):

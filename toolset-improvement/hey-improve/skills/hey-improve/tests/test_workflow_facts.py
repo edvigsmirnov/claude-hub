@@ -30,6 +30,10 @@ def make_result(call_id, content, is_error=False, time="2026-12-02T10:00:02.000Z
     return {"type": "user", "timestamp": time, "message": {"role": "user", "content": [part]}}
 
 
+def make_picture(kind="image"):
+    return {"type": kind, "source": {"type": "base64", "media_type": "image/png", "data": "A" * 30000}}
+
+
 def make_attachment(attachment, time="2026-12-02T10:00:00.500Z"):
     return {"type": "attachment", "timestamp": time, "attachment": attachment}
 
@@ -131,6 +135,24 @@ class ResultSignalTest(TranscriptCase):
         self.assertEqual(results["rereads"], 1)
         self.assertEqual(results["top_rereads"][0]["path"], "/work/app/main.py")
         self.assertGreater(results["tokens_read_before_first_edit"]["median"], 7000)
+
+    def test_pictures_are_counted_by_tool_and_left_out_of_every_size(self):
+        text = {"type": "text", "text": "x" * 400}
+        facts = self.collect([
+            make_prompt("look at the screen"),
+            make_assistant([("s1", "Screenshot", {}), ("r1", "Read", {"file_path": "/work/plan.pdf"})]),
+            make_result("s1", [text, make_picture(), make_picture()]),
+            make_result("r1", [make_picture("document")]),
+            make_result("lost", [make_picture()]),
+            make_assistant([("e1", "Edit", {"file_path": "/work/app/main.py"})]),
+        ])
+        results = facts["results"]
+        self.assertEqual(results["pictures"],
+                         {"count": 4, "sessions": 1, "tools": {"Screenshot": 2, "Read": 1, "unknown": 1}})
+        self.assertEqual(results["large_results"], 0)
+        # 430 characters for the list with the text part as JSON, and "[]" for each of the two results without text.
+        self.assertEqual(results["tokens_read_before_first_edit"]["max"], (430 + 2 + 2) // 4)
+        self.assertEqual(workflow_facts.build_baseline(facts)["pictures_per_session"], 4.0)
 
 
 class RefusalSignalTest(TranscriptCase):
