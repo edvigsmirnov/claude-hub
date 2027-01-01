@@ -54,18 +54,19 @@ Templates: `templates/`, with `STEP.md` for a step notes file. Template headings
 
 **Helper:** `python3 ${CLAUDE_SKILL_DIR}/taskview.py <command>`, run from the repository (or with `--dir`); it resolves the task folder like the hook (§ Slug of `actions/files.md`), or takes it from `--task <slug>`.
 
-- `resume [--status]`: pins this Claude Code process to the task, then prints the plan header, Verify, Decide by, Decisions (first lines only when over 3k characters), the current phase in full with the other phases as one line each, inbox, last log lines, and the notes index of the current phase.
-- `section <file> <heading text>`: each section of a task file whose heading contains the text, to the section end. `section <file> --outline` lists headings with line and size.
-- `status`: the `STATUS.md` block the SessionStart hook injects.
-- `state`: `state: none | halted | awaiting-approval | mid-step | all-done` and `stale: yes | no` (a task file changed after the last save, or this session edited, ran a command or started a subagent after it; without the session transcript, any repository file changed after it).
-- `progress`: for the plugin's plan panel, the phases and current steps of the task this session is pinned to as JSON; changes no task file. The panel takes names from the start of each phase and step entry, up to the first dash, colon, semicolon, full stop or parenthesis, so begin each entry with a short name.
-- `switch <slug>`: pins this Claude Code process to the task, prints a `Held by:` line per other session that runs a turn on it, then its `STATUS.md` block. Needs `CLAUDE_PID`, so it runs only through the Bash tool.
-- `list [--pick]`: every task of the repository with its holder, worktree, updated time and phase, and a `! move:` line for a task folder left in a linked worktree; `--pick` prints the 4 most recently saved open tasks as `- <slug> | phase <phase> | <holder>`. The holder is `held by pid <pid>` (another session runs a turn on it), `this session`, `idle: pid <pid> since <time>` (another session pinned to it waits for a prompt) or `free`.
-- `minutes`: Claude's working time in this session since the last `LOG.md` change, read from the session transcript: tool runs count, waits for the user and background runs do not. Prints `? min` when the transcript is not found.
-- `check record "<check>" "<result>" <scope paths>`: appends a run to `checks.jsonl`. `check list [<check>]`: the newest run of each check and either `unchanged` or `changed: <files>` since it; task folders and git-ignored files are never in a scope.
-- `phase start <n> [--at <commit or tree>]` and `phase close <n>`: append the phase's start (commit, tree, planned step count) or close (commit, final step count, `[-]` included) to `phases.jsonl`; `--at` records a start that lay earlier. `phase close` counts the steps in `PLAN.md`, so it runs before they move to the notes; it refuses 0 steps for a phase that planned some, and `--steps <count>` gives the final count when they already moved. `resume` prints the current phase's start commit, or for a build phase without one a `! Phase:` line asking for `phase start`; a `! Plan:` or `! Rules:` line names the file of `actions/` to read before the next step; `resume` and `state` warn about an open build entry with neither `follows:` nor `research:` and a closed build phase that recorded its start but no gate; `resume` also warns when `gate` says due.
-- `step close <id> "<what>" "<result>" [--commit <sha>]`: ticks the step in `PLAN.md` and appends its `LOG.md` line with Claude's working time; without `--commit` the line says `uncommitted`. It refuses a step that is closed or not in the plan and a line over 160 characters, and then changes nothing. `gate`, `state` and `resume` print a `! Steps:` line for a step that `LOG.md` shows as done while `PLAN.md` has it open: tick it by hand when its check passed, since its line is already written.
-- `handoff`: with `Sessions: auto`, leaves a marker so that, when this turn ends, the plugin clears the context and runs `/hey-lets-work continue`. Needs `CLAUDE_CODE_SESSION_ID`. It refuses with `no handoff: <reason>` when sessions are manual, all phases are closed, the task waits for approval, the save is stale, no `LOG.md` line was added since the last automatic session started, or the row reached its limit; a refusal ends the row. The clear waits for the background runs still going, and a message at the turn end lists them once for a decision; `--keep <ID> ...` names those that stay open, by the ID the Bash tool gave (§ New session). `handoff take --session <id> --reason <reason> [--empty-answer]` is the call the plugin makes at the turn end, and with the reason `reload` each time Claude Code loads the plugin. It answers `none`, `go`, `held (<n> background run(s) still going)` or `dropped (<why>)`, which also ends the row.
+| Command | Does |
+|---|---|
+| `resume [--status]` | pins this session to the task and prints the plan, the current phase, the last log lines and the notes index; its `!` lines ask for an action |
+| `section <file> <heading text>`, `section <file> --outline` | prints the matching sections of a task file, or its headings with line and size |
+| `status`, `state`, `list [--pick]`, `switch <slug>` | the saved position; whether the save is fresh; the tasks of the repository; another task |
+| `phase start <n>`, `phase close <n>` | records a phase's start, and its end before its steps move to the notes |
+| `step close <id> "<what>" "<result>" [--commit <sha>]` | ticks the step and writes its log line |
+| `check list [<check>]`, `check record "<check>" "<result>" <scope paths>` | the last run of slow checks and what changed since; records a run |
+| `gate`, `growth`, `minutes` | whether a review is due; the task's size against its first estimate; Claude's working time since the last log line |
+| `handoff [--keep <ID> ...]` | starts the next automatic session when this turn ends |
+
+`actions/helper.md` holds the options, what each command prints and when it refuses. Read it when a command refuses, prints
+something this file does not explain, or needs an option not shown here.
 
 Read task files through the helper, not with `cat` or wide `sed` ranges. Before an Edit, Read only the lines it
 changes, with offset and limit from the `section` header.
@@ -73,6 +74,9 @@ changes, with offset and limit from the `section` header.
 **Project overrides:** a repository can have its own rules in `.claude/workflow.md`. `resume` names the file, or says that there is none, in its `Project rules:` line, so do not look for it yourself; an action that runs without `resume` reads it with `if [ -f .claude/workflow.md ]; then cat .claude/workflow.md; fi`, which does not fail without the file. It wins over this file for verify commands, halt rules, test policy and commit format. Its `§ Worktree` sets where new tasks are worked: `New task: in a worktree | in this checkout | ask` and `Path: <pattern>` with `{repository}` and `{slug}`, for example `../{repository}-{slug}`. A repository with its own pipeline skill does not use this skill for that pipeline.
 
 **Task folder content:** task state and throwaway scratch only. Tools that outlive the task (probes, harnesses, check scripts) live in the repository: `tools/`, or `.claude/tools/` when untracked. Large captures go to `~/.cache/<repository>/` or are deleted at finish.
+
+- **Before writing a script**, read the list of kept scripts: the README of that tools folder, or the document `CLAUDE.md` names for it. Use or extend one that nearly fits, since copies in task folders drift apart and nobody finds the current one.
+- **A script a second task can use** moves to the tools folder in the step that finds this out, with an entry in that list: what it is for, how to call it, and its safeguards (what it refuses, limits, puts back). Documents never point into a task folder, since a cleanup of finished tasks would break them.
 
 ## Phases
 
